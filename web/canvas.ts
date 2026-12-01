@@ -78,6 +78,7 @@ const netKey = (p: Endpoint) => JSON.stringify([p.node, p.pin])
 const samePin = (a: Endpoint, b: Endpoint) => a.node === b.node && a.pin === b.pin
 const drivenInputMessage = 'This input already has a driver. Remove its wire before connecting another output.'
 const JUNCTION_RADIUS = 3.8
+const OVERVIEW_NODE_COLOR = '#405b50'
 
 function lineBounds(path: Point[]): Bounds {
   const b = { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity }
@@ -1289,6 +1290,21 @@ export class CircuitCanvas {
     }
   }
 
+  private viewportPoint({ x, y }: Point): Point {
+    return { x: this.origin.x + x * this.scale, y: this.origin.y + y * this.scale }
+  }
+
+  private overviewNodeRect(node: Component): [number, number, number, number] {
+    if (node.kind === 'LED') {
+      const side = Math.max(1, Math.round(LED_SIDE * componentScale(node) * this.scale))
+      const { x, y } = this.viewportPoint(node)
+      return [Math.round(x - side / 2), Math.round(y - side / 2), side, side]
+    }
+    const box = componentBounds(node, 40)
+    return [this.origin.x + box.left * this.scale, this.origin.y + box.top * this.scale,
+      Math.max(1, (box.right - box.left) * this.scale), Math.max(1, (box.bottom - box.top) * this.scale)]
+  }
+
   /** Below a few pixels per gate, rasterize the visible geometry once per viewport. */
   private makeOverview() {
     if (this.scale >= 0.04 || this.visibleNodes.length < 1000) return null
@@ -1306,21 +1322,14 @@ export class CircuitCanvas {
       for (let i = 1; i < path.length; i++) ctx.lineTo(x(path[i].x), y(path[i].y))
     }
     ctx.stroke()
-    ctx.fillStyle = '#405b50'
+    ctx.fillStyle = OVERVIEW_NODE_COLOR
     const leds = []
     for (const { node } of this.visibleNodes) {
+      const rect = this.overviewNodeRect(node)
       if (node.kind === 'LED') {
-        const side = Math.max(1, Math.round(LED_SIDE * componentScale(node) * this.scale))
-        leds.push({ id: node.id, x: Math.round(x(node.x) - side / 2), y: Math.round(y(node.y) - side / 2), side })
-        continue
-      }
-      const box = componentBounds(node, 40)
-      ctx.fillRect(
-        x(box.left),
-        y(box.top),
-        Math.max(1, (box.right - box.left) * this.scale),
-        Math.max(1, (box.bottom - box.top) * this.scale),
-      )
+        const [x, y, side] = rect
+        leds.push({ id: node.id, x, y, side })
+      } else ctx.fillRect(...rect)
     }
     return { image, leds }
   }
@@ -1373,12 +1382,13 @@ export class CircuitCanvas {
     const ctx = this.ctx
     ctx.save()
     ctx.setLineDash([5, 4])
-    drawWire(ctx, path, value, false)
+    drawWire(ctx, this.overview ? path.map(p => this.viewportPoint(p)) : path, value, false)
     ctx.restore()
     if (tap) {
       ctx.fillStyle = signalColor(value)
       ctx.beginPath()
-      ctx.arc(tap.x, tap.y, JUNCTION_RADIUS, 0, 2 * Math.PI)
+      const point = this.overview ? this.viewportPoint(tap) : tap
+      ctx.arc(point.x, point.y, JUNCTION_RADIUS, 0, 2 * Math.PI)
       ctx.fill()
     }
   }
@@ -1387,9 +1397,7 @@ export class CircuitCanvas {
     if (this.selectedWire === null || (this.gesture?.type === 'move' && this.gesture.moved)) return
     const line = this.visibleLines.find(line => line.index === this.selectedWire)
     if (!line) return
-    const path = this.overview ? line.path.map(({ x, y }) => ({
-      x: this.origin.x + x * this.scale, y: this.origin.y + y * this.scale,
-    })) : line.path
+    const path = this.overview ? line.path.map(p => this.viewportPoint(p)) : line.path
     drawWire(this.ctx, path, this.values[line.source.node]?.[line.source.pin], true)
   }
 
@@ -1447,6 +1455,7 @@ export class CircuitCanvas {
           ctx.fillRect(this.origin.x + node.x * this.scale - 2, this.origin.y + node.y * this.scale - 2, 4, 4)
         }
       }
+      this.drawEditPreview(pointer)
       this.drawMarquee()
       this.drawResizeHandles()
       return
@@ -1477,6 +1486,13 @@ export class CircuitCanvas {
         this.hover,
       )
     }
+    this.drawEditPreview(pointer)
+    this.drawMarquee()
+    this.drawResizeHandles()
+  }
+
+  private drawEditPreview(pointer: Point | null) {
+    const ctx = this.ctx
     if (this.draft && pointer) {
       const draft = this.hover ? this.draftForTarget(this.draft, this.hover) : this.draft
       let path: Point[]
@@ -1510,10 +1526,11 @@ export class CircuitCanvas {
         values = [this.values[start.node]?.[start.pin] ?? 'X'.repeat(start.width)]
         this.drawWirePreview(branch.path, values[0], branch.draft.trunk ? branch.draft.path.at(-1) : undefined)
       }
-      drawNode(ctx, node, pins(node), values, false, false, null)
+      if (this.overview) {
+        ctx.fillStyle = node.kind === 'LED' ? ledColor(values?.[0]) : OVERVIEW_NODE_COLOR
+        ctx.fillRect(...this.overviewNodeRect(node))
+      } else drawNode(ctx, node, pins(node), values, false, false, null)
       ctx.restore()
     }
-    this.drawMarquee()
-    this.drawResizeHandles()
   }
 }

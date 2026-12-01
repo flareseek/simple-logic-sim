@@ -1175,6 +1175,33 @@ await withBrowser(async (page) => {
       'a selected wire is highlighted in the fitted circuit')
     await click(wirePixels.x, wirePixels.y + 2)
     assert.equal(await page.evaluate(() => view.selectedWire), 1, 'nearby parallel wires can be selected independently')
+    if (overview) {
+      const display = await page.context().newCDPSession(page)
+      await display.send('Emulation.setDeviceMetricsOverride',
+        { ...page.viewportSize(), deviceScaleFactor: 2, mobile: false })
+      await page.evaluate(() => view.setTool('wire'))
+      const { x, y } = wirePixels
+      const pixels = (top, height) => canvas.evaluate((el, { x, top, height }) => {
+        const box = el.getBoundingClientRect(), dpr = window.devicePixelRatio
+        return el.getContext('2d').getImageData(Math.floor((x - box.left - 3) * dpr),
+          Math.floor((top - box.top) * dpr), 7 * dpr, height * dpr).data.toString()
+      }, { x, top, height })
+      const branchPixels = () => pixels(y - 44, 32)
+      const placementPixels = () => pixels(y - 51, 7)
+      const emptyBranch = await branchPixels(), emptyPlacement = await placementPixels()
+      await click(x, y)
+      assert.match((await latest('message')).message, /Branch started/)
+      await page.mouse.move(x, y - 48)
+      const branchVisible = await branchPixels() !== emptyBranch
+      await page.keyboard.press('Escape')
+      assert.equal(await branchPixels(), emptyBranch, 'cancelling clears the overview wire preview')
+      await page.evaluate(() => view.setTool('AND'))
+      const gateVisible = await placementPixels() !== emptyPlacement
+      assert.deepEqual({ branchVisible, gateVisible }, { branchVisible: true, gateVisible: true },
+        'the fitted overview paints an active branch and a gate awaiting placement at the pointer')
+      await display.send('Emulation.clearDeviceMetricsOverride')
+      await display.detach()
+    }
   }
   console.log(
     'Canvas passed wire previews, pin and branch routing, editing gestures, and trackpad pan and zoom.',
