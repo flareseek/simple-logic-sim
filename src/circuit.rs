@@ -1,6 +1,6 @@
 use crate::signal::Signal;
 use serde::Deserialize;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(variant_identifier, rename_all = "UPPERCASE")]
@@ -44,14 +44,6 @@ impl Kind {
         match self {
             Self::And | Self::Nand => level.zeros(),
             Self::Or | Self::Nor => level.ones,
-            _ => 0,
-        }
-    }
-
-    fn forced_outputs(self, level: Signal) -> u128 {
-        match self {
-            Self::And | Self::Nor => level.zeros(),
-            Self::Nand | Self::Or => level.ones,
             _ => 0,
         }
     }
@@ -172,6 +164,54 @@ impl Node {
         self.input_width == old.input_width && self.extension_type == old.extension_type
     }
 
+    pub(crate) fn evaluate(
+        &self,
+        read: impl Fn(usize) -> Signal,
+        mut emit: impl FnMut(usize, Signal),
+    ) {
+        let input = |pin: usize| self.inputs[pin].map(&read).unwrap_or(Signal::X);
+        let fold_inputs =
+            |op: fn(Signal, Signal) -> Signal| (1..self.inputs.len()).map(input).fold(input(0), op);
+        let out = match self.kind {
+            Kind::Input | Kind::Clock => self.source,
+            Kind::Output | Kind::Probe | Kind::Led => return,
+            Kind::Not => input(0).invert(),
+            Kind::And => fold_inputs(Signal::and),
+            Kind::Nand => fold_inputs(Signal::and).invert(),
+            Kind::Or => fold_inputs(Signal::or),
+            Kind::Nor => fold_inputs(Signal::or).invert(),
+            Kind::Xor => fold_inputs(Signal::xor),
+            Kind::Xnor => fold_inputs(Signal::xor).invert(),
+            Kind::BitExtender => {
+                let data = input(0);
+                let fill = match self.extension_type {
+                    ExtensionType::Zero => Signal::ZERO,
+                    ExtensionType::One => Signal::ZERO.invert(),
+                    ExtensionType::Sign => data.bit(usize::from(self.input_width - 1)),
+                    ExtensionType::Input => input(1),
+                };
+                data.resize(self.input_width, self.width, fill)
+            }
+            Kind::Splitter => {
+                let bus = input(0);
+                for i in 0..self.outputs() {
+                    emit(self.first + i, bus.bit(i));
+                }
+                return;
+            }
+            Kind::Joiner => {
+                let mut bus = Signal::X;
+                for i in 0..usize::from(self.width) {
+                    let bit = input(i);
+                    bus.ones |= bit.ones << i;
+                    bus.known |= bit.known << i;
+                }
+                bus
+            }
+        };
+        emit(self.first, out);
+    }
+
     pub(crate) fn outputs(&self) -> usize {
         if self.kind == Kind::Splitter {
             self.width.into()
@@ -199,6 +239,7 @@ pub(crate) struct Circuit {
     pub(crate) feedback: Vec<Option<usize>>,
     // Output pin -> (cross-coupled peer, isolated at the component level).
     latch_peers: HashMap<usize, Vec<(usize, bool)>>,
+    latch_groups: HashMap<usize, Vec<usize>>,
 }
 
 impl Circuit {
@@ -315,6 +356,7 @@ impl Circuit {
         }
         let mut feedback = vec![None; nodes.len()];
         let mut latch_peers = HashMap::new();
+        let mut latch_groups = HashMap::new();
         visit_feedback_components(
             nodes.len(),
             |i| nodes[i].inputs.iter().flatten().map(|&slot| owners[slot]),
@@ -345,6 +387,13 @@ impl Circuit {
                         }
                     }
                 }
+                if component.len() > 2
+                    && component
+                        .iter()
+                        .any(|&i| latch_peers.contains_key(&nodes[i].first))
+                {
+                    latch_groups.insert(component[0], component.to_vec());
+                }
             },
         );
         Ok(Self {
@@ -355,6 +404,7 @@ impl Circuit {
             owners,
             feedback,
             latch_peers,
+            latch_groups,
         })
     }
 
@@ -479,6 +529,21 @@ impl Circuit {
         if old_groups.contains(&true) {
             let affected =
                 self.edit_affected_nodes(previous, old_levels, old_pending, &retained, &changed);
+            let old_affected = |j: usize| {
+                self.by_id
+                    .get(&previous.nodes[j].id)
+                    .is_none_or(|&i| affected[i])
+            };
+            let new_fixed = self.fixed_levels(
+                levels,
+                (0..self.nodes.len()).filter(|&i| affected[i]),
+                |i| affected[i],
+            );
+            let old_fixed = previous.fixed_levels(
+                old_levels,
+                (0..previous.nodes.len()).filter(|&j| old_affected(j)),
+                old_affected,
+            );
             for (i, &old) in retained.iter().enumerate() {
                 let Some(j) = old else { continue };
                 if !self.feedback[i].is_some_and(|g| changed[g])
@@ -487,40 +552,18 @@ impl Circuit {
                     continue;
                 }
                 let node = &self.nodes[i];
-                let old_slot = previous.nodes[j].first;
-                let forced_level = node.kind.forced_outputs(old_levels[old_slot]);
-                if forced_level == 0 {
-                    continue;
-                }
-                let mut bits = 0;
-                for (pin, &slot) in node.inputs.iter().enumerate() {
-                    if let Some(slot) = slot
-                        && let Some(&Some(old_input)) = previous.nodes[j].inputs.get(pin)
-                        && self.pin_id(slot) == previous.pin_id(old_input)
-                    {
-                        let mut control =
-                            forced_level & node.kind.controlling_inputs(old_levels[old_input]);
-                        if !affected[self.owners[slot]] {
-                            bits |= control;
-                            continue;
-                        }
-                        while control != 0 {
-                            let bit = control.trailing_zeros() as usize;
-                            if self.stable_wire_lane(slot, bit, levels, |i| !affected[i])
-                                && previous.stable_wire_lane(old_input, bit, old_levels, |j| {
-                                    self.by_id
-                                        .get(&previous.nodes[j].id)
-                                        .is_some_and(|&i| !affected[i])
-                                })
-                            {
-                                bits |= 1 << bit;
-                            }
-                            control &= control - 1;
-                        }
+                for pin in 0..node.outputs() {
+                    let slot = node.first + pin;
+                    let old_slot = previous.nodes[j].first + pin;
+                    let bits = if affected[i] {
+                        new_fixed.get(&slot).copied().unwrap_or_default().known
+                            & old_fixed.get(&old_slot).copied().unwrap_or_default().known
+                    } else {
+                        levels[slot].known
+                    };
+                    if bits != 0 {
+                        blocked.push((slot, old_slot, bits));
                     }
-                }
-                if bits != 0 {
-                    blocked.push((node.first, old_slot, bits));
                 }
             }
         }
@@ -622,53 +665,65 @@ impl Circuit {
             .filter_map(move |(i, &input)| input.map(|driver| (first_pin + i, driver, input_bit)))
     }
 
-    // A wiring adapter can belong to a feedback component while carrying an
-    // independent control on this lane. Every hop must already hold the
-    // driver's level, otherwise a pending transition can still reach the gate.
-    fn stable_wire_lane(
+    // Start uncertain nodes at X and propagate only the bits already at their
+    // committed level. A newly provable bit wakes its consumers. This computes
+    // independent controls for all lanes together without seeding a cycle from
+    // its own stored value or overlooking a transition still in flight.
+    fn fixed_levels(
         &self,
-        mut slot: usize,
-        mut bit: usize,
         levels: &[Signal],
-        stable: impl Fn(usize) -> bool,
-    ) -> bool {
-        let expected = levels[slot].bit(bit);
-        if expected == Signal::X {
-            return false;
-        }
-        let mut seen = HashSet::new();
-        loop {
-            if levels[slot].bit(bit) != expected {
-                return false;
-            }
-            let i = self.owners[slot];
-            if stable(i) {
-                return true;
-            }
+        members: impl Iterator<Item = usize>,
+        uncertain: impl Fn(usize) -> bool,
+    ) -> HashMap<usize, Signal> {
+        let mut queue: VecDeque<_> = members.collect();
+        let mut pending: HashSet<_> = queue.iter().copied().collect();
+        let mut fixed = HashMap::<usize, Signal>::new();
+        let mut changes = Vec::new();
+        while let Some(i) = queue.pop_front() {
+            pending.remove(&i);
             let node = &self.nodes[i];
-            if !matches!(node.kind, Kind::Splitter | Kind::Joiner | Kind::BitExtender)
-                || !seen.insert((slot, bit))
-            {
-                return false;
+            if matches!(node.kind, Kind::Input | Kind::Clock) {
+                continue;
             }
-            if let Some((_, driver, lane)) = self.lane_inputs(slot, bit).next() {
-                (slot, bit) = (driver, lane);
-            } else {
-                return node.kind == Kind::BitExtender
-                    && bit >= usize::from(node.input_width)
-                    && match node.extension_type {
-                        ExtensionType::Zero => expected == Signal::ZERO,
-                        ExtensionType::One => expected == Signal::ZERO.invert(),
-                        _ => false,
-                    };
+            node.evaluate(
+                |slot| {
+                    if uncertain(self.owners[slot]) {
+                        fixed.get(&slot).copied().unwrap_or_default()
+                    } else {
+                        levels[slot]
+                    }
+                },
+                |slot, value| {
+                    let current = levels[slot];
+                    let known = value.known & current.known & !(value.ones ^ current.ones);
+                    if known != 0 && fixed.get(&slot).is_none_or(|s| s.known != known) {
+                        changes.push((
+                            slot,
+                            Signal {
+                                known,
+                                ones: value.ones & known,
+                            },
+                        ));
+                    }
+                },
+            );
+            for (slot, value) in changes.drain(..) {
+                fixed.insert(slot, value);
+                for &(sink, _) in &self.sinks[slot] {
+                    if uncertain(sink) && pending.insert(sink) {
+                        queue.push_back(sink);
+                    }
+                }
             }
         }
+        fixed
     }
 
     pub(crate) fn resolve_latch_races(&self, staged: &mut [(usize, Signal)], levels: &[Signal]) {
         if self.latch_peers.is_empty() {
             return;
         }
+        let mut fixed_groups = HashMap::new();
         for (slot, new) in staged {
             let Some(peers) = self.latch_peers.get(slot) else {
                 continue;
@@ -686,11 +741,18 @@ impl Circuit {
                     .map(|&s| levels[s]);
                 let resolved = signals.fold(0, |mask, s| mask | gate.kind.controlling_inputs(s));
                 let mut ambiguous = new.known & !resolved;
-                if !isolated {
+                if !isolated && ambiguous != 0 {
+                    let group = self.feedback[self.owners[*slot]]
+                        .expect("latch belongs to a feedback group");
+                    let fixed = fixed_groups.entry(group).or_insert_with(|| {
+                        self.fixed_levels(levels, self.latch_groups[&group].iter().copied(), |i| {
+                            self.feedback[i] == Some(group)
+                        })
+                    });
                     let mut bits = ambiguous;
                     while bits != 0 {
                         let bit = bits.trailing_zeros() as usize;
-                        if self.control_depends_on_pair(gate, peer, bit, levels) {
+                        if self.control_depends_on_pair(gate, peer, bit, fixed) {
                             ambiguous &= !(1 << bit);
                         }
                         bits &= bits - 1;
@@ -702,7 +764,13 @@ impl Circuit {
         }
     }
 
-    fn control_depends_on_pair(&self, a: &Node, b: &Node, bit: usize, levels: &[Signal]) -> bool {
+    fn control_depends_on_pair(
+        &self,
+        a: &Node,
+        b: &Node,
+        bit: usize,
+        fixed: &HashMap<usize, Signal>,
+    ) -> bool {
         let group = self.feedback[self.owners[a.first]];
         let mut pending = Vec::new();
         for (gate, peer) in [(a, b), (b, a)] {
@@ -723,14 +791,9 @@ impl Circuit {
             if (slot == a.first || slot == b.first) && lane == bit {
                 return true;
             }
-            let node = &self.nodes[owner];
-            // A controlling lane independent of the pair cuts this return path.
-            let mask = 1u128 << lane;
-            if node.kind.forced_outputs(levels[slot]) & mask != 0
-                && node.inputs.iter().flatten().any(|&s| {
-                    node.kind.controlling_inputs(levels[s]) & mask != 0
-                        && self.stable_wire_lane(s, lane, levels, |i| self.feedback[i] != group)
-                })
+            if fixed
+                .get(&slot)
+                .is_some_and(|s| s.known & (1u128 << lane) != 0)
             {
                 continue;
             }

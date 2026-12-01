@@ -1470,6 +1470,83 @@ fn releasing_a_latch_with_feedback_masked_by_an_extension_lane_loses_its_bit() {
 }
 
 #[test]
+fn cascaded_disabled_feedback_controls_cannot_erase_or_oscillate_a_latch() {
+    for (kind, first, second, buffer, asserted, neutral) in [
+        ("NOR", "AND", "AND", None, "1", "0"),
+        ("NAND", "OR", "OR", None, "0", "1"),
+        ("NOR", "NAND", "AND", Some(("NOT", "")), "1", "0"),
+        ("NAND", "NOR", "OR", Some(("NOT", "")), "0", "1"),
+        ("NOR", "AND", "AND", Some(("XOR", "0")), "1", "0"),
+        ("NAND", "OR", "OR", Some(("XNOR", "1")), "0", "1"),
+        ("NOR", "AND", "AND", Some(("OR", "0")), "1", "0"),
+        ("NAND", "OR", "OR", Some(("AND", "1")), "0", "1"),
+    ] {
+        let mut nodes = vec![
+            input("set", asserted),
+            input("reset", neutral),
+            input("enable", neutral),
+            node("first", first, 1),
+            node("second", second, 1),
+            gate("q", kind, 1, 3),
+            node("nq", kind, 1),
+        ];
+        let mut wires = vec![
+            wire("enable", 0, "first", 0),
+            wire("q", 0, "first", 1),
+            wire("second", 0, "q", 0),
+            wire("reset", 0, "q", 1),
+            wire("nq", 0, "q", 2),
+            wire("set", 0, "nq", 0),
+            wire("q", 0, "nq", 1),
+        ];
+        if let Some((gate, other)) = buffer {
+            nodes.push(node("buffer", gate, 1));
+            wires.extend([
+                wire("first", 0, "buffer", 0),
+                wire("buffer", 0, "second", 0),
+            ]);
+            if !other.is_empty() {
+                nodes.push(input("other", other));
+                wires.push(wire("other", 0, "buffer", 1));
+            }
+        } else {
+            wires.push(wire("first", 0, "second", 0));
+        }
+        let mut run = Run::new(nodes.clone(), wires.clone());
+        run.settle(1);
+        run.set("set", neutral);
+        run.settle(1);
+        assert_eq!((run.value("q"), run.value("nq")), (asserted, neutral));
+
+        nodes[0]["value"] = json!(neutral);
+        wires.push(wire("q", 0, "second", 1));
+        run.sim = run
+            .sim
+            .edited(&json!({"nodes":nodes, "wires":wires}).to_string())
+            .unwrap();
+        assert_eq!(run.settle(1).0["status"], "stable");
+        assert_eq!(
+            (run.value("q"), run.value("nq")),
+            (asserted, neutral),
+            "wiring disabled feedback"
+        );
+
+        run.set("set", asserted);
+        run.set("reset", asserted);
+        run.settle(1);
+        assert_eq!((run.value("q"), run.value("nq")), (neutral, neutral));
+        run.set("set", neutral);
+        run.set("reset", neutral);
+        assert_eq!(
+            run.settle(1).0["status"],
+            "stable",
+            "simultaneous release with feedback disabled"
+        );
+        assert_eq!((run.value("q"), run.value("nq")), ("X", "X"));
+    }
+}
+
+#[test]
 fn gated_jk_feedback_with_both_controls_high_keeps_racing() {
     let mut run = Run::new(
         vec![

@@ -1,4 +1,4 @@
-use crate::circuit::{Circuit, ExtensionType, Kind, Node};
+use crate::circuit::{Circuit, ExtensionType, Kind};
 use crate::signal::Signal;
 use serde::Serialize;
 use serde::ser::{SerializeMap, Serializer};
@@ -157,7 +157,14 @@ impl Engine {
             }
             let i = self.frontier[self.cursor];
             let node = &self.circuit.nodes[i];
-            evaluate(node, &self.levels, &mut self.staged);
+            node.evaluate(
+                |slot| self.levels[slot],
+                |slot, new| {
+                    if self.levels[slot] != new {
+                        self.staged.push((slot, new));
+                    }
+                },
+            );
             evaluated += u32::from(node.kind.is_gate());
             self.cursor += 1;
             if self.cursor == self.frontier.len() {
@@ -270,58 +277,4 @@ fn schedule(i: usize, membership: &mut [bool], list: &mut Vec<usize>) {
         list.push(i);
         membership[i] = true;
     }
-}
-
-fn evaluate(node: &Node, levels: &[Signal], staged: &mut Vec<(usize, Signal)>) {
-    let input = |pin: usize| {
-        node.inputs[pin]
-            .map(|slot| levels[slot])
-            .unwrap_or(Signal::X)
-    };
-    let fold_inputs =
-        |op: fn(Signal, Signal) -> Signal| (1..node.inputs.len()).map(input).fold(input(0), op);
-    let mut emit = |pin: usize, new: Signal| {
-        let slot = node.first + pin;
-        if levels[slot] != new {
-            staged.push((slot, new));
-        }
-    };
-    let out = match node.kind {
-        Kind::Input | Kind::Clock => node.source,
-        Kind::Output | Kind::Probe | Kind::Led => return,
-        Kind::Not => input(0).invert(),
-        Kind::And => fold_inputs(Signal::and),
-        Kind::Nand => fold_inputs(Signal::and).invert(),
-        Kind::Or => fold_inputs(Signal::or),
-        Kind::Nor => fold_inputs(Signal::or).invert(),
-        Kind::Xor => fold_inputs(Signal::xor),
-        Kind::Xnor => fold_inputs(Signal::xor).invert(),
-        Kind::BitExtender => {
-            let data = input(0);
-            let fill = match node.extension_type {
-                ExtensionType::Zero => Signal::ZERO,
-                ExtensionType::One => Signal::ZERO.invert(),
-                ExtensionType::Sign => data.bit(usize::from(node.input_width - 1)),
-                ExtensionType::Input => input(1),
-            };
-            data.resize(node.input_width, node.width, fill)
-        }
-        Kind::Splitter => {
-            let bus = input(0);
-            for i in 0..node.outputs() {
-                emit(i, bus.bit(i));
-            }
-            return;
-        }
-        Kind::Joiner => {
-            let mut bus = Signal::X;
-            for i in 0..usize::from(node.width) {
-                let bit = input(i);
-                bus.ones |= bit.ones << i;
-                bus.known |= bit.known << i;
-            }
-            bus
-        }
-    };
-    emit(0, out);
 }
