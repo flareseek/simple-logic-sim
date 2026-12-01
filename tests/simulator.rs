@@ -803,6 +803,19 @@ fn newly_wired_feedback_cannot_inherit_an_old_combinational_output() {
 }
 
 #[test]
+fn omitted_input_values_default_to_zero_but_explicit_null_is_invalid() {
+    let mut source = node("source", "Input", 3);
+    let mut run = Run::new(vec![source.clone()], vec![]);
+    assert_eq!(run.settle(1).0["status"], "stable");
+    assert_eq!(run.value("source"), "000");
+
+    source["value"] = Value::Null;
+    let invalid = json!({ "nodes": [source], "wires": [] }).to_string();
+    assert!(Simulator::new(&invalid).is_err());
+    assert!(run.sim.edited(&invalid).is_err());
+}
+
+#[test]
 fn bad_topologies_and_input_updates_return_errors() {
     let nodes = vec![
         input("a", "0"),

@@ -124,6 +124,7 @@ struct NodeSpec {
     id: String,
     kind: Kind,
     width: u8,
+    #[serde(default, deserialize_with = "present")]
     value: Option<String>,
     #[serde(default, rename = "inputCount", deserialize_with = "present")]
     input_count: Option<u8>,
