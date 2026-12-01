@@ -2069,6 +2069,112 @@ fn buffered_sr_latches_resolve_only_the_lanes_released_together() {
 }
 
 #[test]
+fn shared_latch_feedback_resolves_only_while_the_peer_drives_the_wire() {
+    for (kind, asserted, neutral, partial, expected) in [
+        ("NOR", "11", "00", "10", ("1X", "0X")),
+        ("NAND", "00", "11", "01", ("0X", "1X")),
+    ] {
+        for driver in ["Controlled Buffer", "Transistor"] {
+            let (enabled, disabled) = if driver == "Transistor" {
+                ("0", "1")
+            } else {
+                ("1", "0")
+            };
+            let mut run = Run::new(
+                vec![
+                    input("s", asserted),
+                    input("r", asserted),
+                    input("enable", enabled),
+                    input("external", "ZZ"),
+                    node("q", kind, 2),
+                    node("nq", kind, 2),
+                    node("pass", driver, 2),
+                    gate("bus", "Resolved Net", 2, 2),
+                ],
+                vec![
+                    wire("s", 0, "nq", 0),
+                    wire("r", 0, "q", 0),
+                    wire("nq", 0, "q", 1),
+                    wire("q", 0, "pass", 0),
+                    wire("enable", 0, "pass", 1),
+                    wire("external", 0, "bus", 0),
+                    wire("pass", 0, "bus", 1),
+                    wire("bus", 0, "nq", 1),
+                ],
+            );
+            run.settle(1);
+            assert_eq!((run.value("q"), run.value("nq")), (neutral, neutral));
+            run.set("s", partial);
+            run.set("r", neutral);
+            assert_eq!(run.settle(1).0["status"], "stable", "{kind} via {driver}");
+            assert_eq!((run.value("q"), run.value("nq")), expected);
+
+            // Disconnect the feedback driver. The external input now decides
+            // the result even when both SR controls release together.
+            run.set("s", asserted);
+            run.set("r", asserted);
+            run.set("enable", disabled);
+            run.set("external", neutral);
+            run.settle(1);
+            run.set("s", neutral);
+            run.set("r", neutral);
+            assert_eq!(run.settle(1).0["status"], "stable");
+            assert_eq!((run.value("q"), run.value("nq")), (neutral, asserted));
+        }
+    }
+}
+
+#[test]
+fn a_switched_branch_keeps_the_direct_latch_path_while_disconnected() {
+    for (source, enable, external, expected) in [
+        ("q", "0", "00", Some(("XX", "XX"))),
+        ("q", "0", "10", Some(("1X", "0X"))),
+        ("q", "1", "ZZ", Some(("XX", "XX"))),
+        ("nq", "0", "00", Some(("XX", "XX"))),
+        ("nq", "0", "10", Some(("1X", "0X"))),
+        ("nq", "1", "ZZ", None),
+    ] {
+        let mut run = Run::new(
+            vec![
+                input("s", "11"),
+                input("r", "11"),
+                input("enable", enable),
+                input("external", external),
+                node("q", "NOR", 2),
+                gate("nq", "NOR", 2, 3),
+                node("pass", "Controlled Buffer", 2),
+                gate("bus", "Resolved Net", 2, 2),
+            ],
+            vec![
+                wire("s", 0, "nq", 0),
+                wire("r", 0, "q", 0),
+                wire("nq", 0, "q", 1),
+                wire("q", 0, "nq", 1),
+                wire(source, 0, "pass", 0),
+                wire("enable", 0, "pass", 1),
+                wire("external", 0, "bus", 0),
+                wire("pass", 0, "bus", 1),
+                wire("bus", 0, "nq", 2),
+            ],
+        );
+        run.settle(1);
+        assert_eq!((run.value("q"), run.value("nq")), ("00", "00"));
+        run.set("s", "00");
+        run.set("r", "00");
+        let result = run.settle(1);
+        if let Some(expected) = expected {
+            assert_eq!(
+                result.0["status"], "stable",
+                "{source} enable={enable} external={external}"
+            );
+            assert_eq!((run.value("q"), run.value("nq")), expected);
+        } else {
+            assert_eq!(result.0["status"], "oscillating", "{result:?}");
+        }
+    }
+}
+
+#[test]
 fn releasing_both_active_low_nand_latch_inputs_yields_an_unknown_bit() {
     let mut run = Run::new(
         vec![

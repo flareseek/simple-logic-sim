@@ -94,7 +94,7 @@ await withBrowser(async (page, _version, origin) => {
   await edit('Address Bits', '2');
   ram.addressBits = 2;
   await image(rom, '0: 2A\n1: C3');
-  await image(ram, '1: 07');
+  await image(ram, '1: 0bc');
   await image(rom, '4: 01', true);
   await connect(address, rom);
   await connect(address, ram);
@@ -114,11 +114,11 @@ await withBrowser(async (page, _version, origin) => {
   await inspectedWord('01010101');
   await signal('Read', '00101010');
   await input('Address', '01');
-  await signal('Read', '00000111');
+  await signal('Read', '10111100');
   await input('Enable', '0');
   await step();
   await step();
-  await signal('Read', '00000111');
+  await signal('Read', '10111100');
   await input('Enable', '1');
   await step();
   await step();
@@ -129,13 +129,13 @@ await withBrowser(async (page, _version, origin) => {
   await signal('Read', '00101010');
   const saved = await save();
   assert.deepEqual(saved.nodes.find(n => n.kind === 'ROM').contents, { '0': '01010101', '1': '11000011' });
-  assert.deepEqual(saved.nodes.find(n => n.kind === 'RAM').contents, { '1': '00000111' });
+  assert.deepEqual(saved.nodes.find(n => n.kind === 'RAM').contents, { '1': '10111100' });
   await open({ ...saved, name: 'Fresh memory' });
   await signal('Read', '00000000');
   await step();
   await signal('Read', '01010101');
   await input('Address', '01');
-  await signal('Read', '00000111');
+  await signal('Read', '10111100');
 
   const reset = node('Reset', 'Input', 96, 120, 1, { value: '0' });
   const q = node('Q', 'Probe', 816, 120);

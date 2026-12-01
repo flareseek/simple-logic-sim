@@ -649,6 +649,14 @@ test('memory editor reports duplicate addresses, invalid rows, and oversized wor
   assert.deepEqual(parseMemoryImage('1: 03', 2, 2), { 1: '11' })
 })
 
+test('lowercase hexadecimal RAM and ROM words beginning with 0b retain their full value', () => {
+  const words = { 0: '0000101110101101', 1: '0000101111101110', 2: '00000000000010X1' }
+  assert.deepEqual(parseMemoryImage('00: 0bad\n01: 0bEe\n02: 0b10x1', 16, 8), words)
+  assert.deepEqual(parseMemoryImage(formatMemoryImage(words, 16, 8), 16, 8), words)
+  assert.throws(() => parseMemoryImage('00: 0bad', 8, 8), /width|bits/i)
+  assert.throws(() => parseMemoryImage('00: 0b1G', 16, 8), /invalid/i)
+})
+
 test('resizing a memory image preserves data and rejects loss of nonzero or unknown bits and addresses', () => {
   const node = { ...component('m', 'RAM', 5), addressBits: 8, contents: { 7: '00X11' } }
   assert.deepEqual(resizeMemory(node, 3, 3), { ...node, width: 3, addressBits: 3, contents: { 7: 'X11' } })

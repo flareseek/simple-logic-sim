@@ -175,6 +175,7 @@ export class CircuitCanvas {
   private junctions: Junction[] = []
   private sources = new Map<string, Endpoint>()
   private wireSources: ReadonlyMap<string, Endpoint> = new Map()
+  private fixedWidthProbes: Set<string> | null = null
   private visibleNodes: Placed[] = []
   private visibleLines: Line[] = []
   private visibleTraces: Trace[] = []
@@ -275,6 +276,7 @@ export class CircuitCanvas {
         ? this.lines.find((line) => line.index === this.selectedWire)?.wire
         : undefined
     this.doc = doc
+    this.fixedWidthProbes = null
     if (wireSources) this.wireSources = wireSources
     else if (!preserveInteraction) this.wireSources = new Map()
     this.items.clear()
@@ -480,7 +482,27 @@ export class CircuitCanvas {
   }
 
   private widthsMatch(a: Pin, b: Pin) {
-    return a.width === b.width || this.items.get(a.node)?.node.kind === 'Probe' || this.items.get(b.node)?.node.kind === 'Probe'
+    if (a.width === b.width) return true
+    const isProbe = (id: string) => this.items.get(id)?.node.kind === 'Probe'
+    if (!isProbe(a.node) && !isProbe(b.node)) return false
+    if (!this.fixedWidthProbes) {
+      // Only probe-only nets can adopt another width. Follow probe-to-probe
+      // links from every probe touching a fixed-width terminal.
+      const fixed = new Set<string>(), neighbors = new Map<string, string[]>()
+      for (const { from, to } of this.doc.wires) {
+        const left = isProbe(from.node), right = isProbe(to.node)
+        if (left && right) {
+          for (const [id, other] of [[from.node, to.node], [to.node, from.node]]) {
+            const adjacent = neighbors.get(id)
+            if (adjacent) adjacent.push(other)
+            else neighbors.set(id, [other])
+          }
+        } else if (left || right) fixed.add(left ? from.node : to.node)
+      }
+      for (const id of fixed) for (const other of neighbors.get(id) ?? []) fixed.add(other)
+      this.fixedWidthProbes = fixed
+    }
+    return (isProbe(a.node) && !this.fixedWidthProbes.has(a.node)) || (isProbe(b.node) && !this.fixedWidthProbes.has(b.node))
   }
 
   private get obstacles() {

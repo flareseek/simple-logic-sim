@@ -194,11 +194,12 @@ export function parseMemoryImage(text: string, width: number, addressBits: numbe
     if (seen.has(address)) throw Error(`${line} contains a duplicate address.`)
     seen.add(address)
 
-    // Lowercase prefixes distinguish binary literals from hex words such as 0B11 or 0X01.
+    // A complete lowercase-prefixed binary literal takes precedence over bare hex.
+    // A word such as 0bad still has B as a hex digit.
     const raw = match[2]
-    const binary = raw.startsWith('0b') && raw.length > 2
+    const binary = /^0b[01Xx]+$/.test(raw)
     const digits = (binary || (raw.startsWith('0x') && raw.length > 2)) ? raw.slice(2) : raw
-    if (!(binary ? /^[01X]+$/i : /^[\dA-FX]+$/i).test(digits))
+    if (!/^[\dA-FX]+$/i.test(digits))
       throw Error(`${line} contains an invalid memory word. Use hex digits, X, or a 0b binary word.`)
     let word: string
     try {

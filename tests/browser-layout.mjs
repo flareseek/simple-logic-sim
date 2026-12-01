@@ -5,6 +5,9 @@ await withBrowser(async (page, _version, origin) => {
   await page.goto(origin);
   await page.evaluate(() => document.fonts.ready);
   const el = selector => page.locator(selector);
+  assert.equal(await page.getByRole('button', { name: 'Select tool', pressed: true }).count(), 1);
+  for (const tool of ['Wire tool', 'Pan tool'])
+    assert.equal(await page.getByRole('button', { name: tool, pressed: false }).count(), 1);
   async function open(circuit) {
     await el('#file').setInputFiles({
       name: 'layout.logic.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(circuit)),

@@ -709,6 +709,26 @@ await withBrowser(async (page, _version, origin) => {
     assert.deepEqual(connected?.from, trunk.from, 'a manual probe connection accepts its source width')
     assert.deepEqual(connected.to, { node: 'v', pin: 0 })
   }
+  const firstProbe = { ...busSink, kind: 'Probe' }, secondProbe = { ...probeNode, width: 4 }
+  const probeLink = { from: { node: 'u', pin: 0, side: 'in' }, to: { node: 'v', pin: 0 }, points: [] }
+  const narrowInput = { ...a, id: 'narrow', y: v.y }, wideInput = { ...busSource, id: 'wide', y: 480 }
+  for (const startAtProbe of [true, false]) {
+    await resetWires([busSource, firstProbe, secondProbe, narrowInput, wideInput], [trunk, probeLink])
+    const start = startAtProbe ? [sinkX, v.y] : [sourceX, v.y]
+    const badEnd = startAtProbe ? [sourceX, v.y] : [sinkX, v.y]
+    await click(...start)
+    await click(...badEnd)
+    assert.equal(await latest('connect'), undefined, 'a probe chained to a fixed-width bus rejects a mismatched pin')
+    assert.match((await latest('message')).message, /widths differ/i)
+    if (startAtProbe) {
+      await click(sourceX, wideInput.y)
+      assert.deepEqual((await latest('connect'))?.from, { node: 'wide', pin: 0 }, 'the draft can finish on a matching bus')
+    }
+  }
+  await resetWires([firstProbe, secondProbe, narrowInput], [probeLink])
+  await click(sourceX, v.y)
+  await click(sinkX, v.y)
+  assert.deepEqual((await latest('connect'))?.to, probeLink.to, 'a probe-only chain still adapts to a new width')
   await resetWires([a, u, v], [trunk])
   await click(sinkX, 132)
   await click(sinkX, 360)
@@ -781,6 +801,18 @@ await withBrowser(async (page, _version, origin) => {
     view.setCircuit(doc)
     return view.lines.at(-1).path.map(p => [p.x, p.y])
   })
+  const trunkSink = { ...u, x: 390, y: 180, rotation: 270 }
+  const branchBuffer = { ...v, kind: 'Controlled Buffer', label: 'B', x: 260, y: 270 }
+  await resetWires([{ ...a, y: 120 }, trunkSink, branchBuffer], [trunk])
+  await click(288, 240)
+  const bufferPin = pointOf(pins(branchBuffer)[0])
+  await page.mouse.move(...bufferPin)
+  const shownBranch = await preview()
+  assert(shownBranch.some(([x, y]) => x === 288 && y === 240), 'the draft leaves the selected trunk at the clicked tap')
+  await click(...bufferPin)
+  assert.deepEqual(await committedPath(), shownBranch, 'a saved branch keeps its tap in the clearance beside a buffer')
+  assert(await page.evaluate(() => view.junctions.some(p => p.x === 288 && p.y === 240)),
+    'the committed junction stays at the selected point')
   // The free passage is narrower than one grid cell beside the two terminals.
   const nearbyInput = { ...a, x: 120, y: 120 }, nearbyOutput = { ...u, x: 216, y: 168 }
   const nearbyGate = { ...captionGate, label: 'AND', x: 204, y: 108 }

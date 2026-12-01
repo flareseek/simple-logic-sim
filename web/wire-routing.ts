@@ -289,6 +289,17 @@ export function toPin(prefix: Point[], pin: Pin, obstacles: readonly RoutingBoun
 /** Reattach saved world-space bends after a rotated pin moves. Skip bends inside either endpoint's body. */
 export function reattachWire(start: Pin, end: Pin, vertices: Point[], endpointBodies: readonly RoutingBounds[]): Point[] {
   if (!vertices.length) return autoRoute(start, end, endpointBodies)
+  // A branch can follow a trunk through the clearance around a symbol. Keep
+  // its explicit turns and junction if the saved path still fits both pins.
+  const saved = compact([start, ...vertices, end])
+  const leavesPin = (pin: Pin, next: Point) => {
+    const across = next.y === pin.y
+    return permits(heading(pin, pin.side === 'in'), across, Math.sign(across ? next.x - pin.x : next.y - pin.y))
+  }
+  if (saved.length > 1 && saved.every((p, i) => !i || p.x === saved[i - 1].x || p.y === saved[i - 1].y) &&
+      leavesPin(start, saved[1]) && leavesPin(end, saved[saved.length - 2]) &&
+      endpointBodies.every(box => !crossesBody(saved, box.component ? symbolFootprint(box.component) : box)))
+    return saved
   // Use the same clearance as the pin-to-pin router. A nearby pin can open a
   // passage inside a terminal's margin, and bends in that passage must survive.
   const bodies = endpointBodies.map(box => obstacleAtPins(box, start, end))

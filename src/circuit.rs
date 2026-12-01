@@ -337,6 +337,64 @@ impl Node {
     }
 }
 
+struct LatchPeer {
+    node: usize,
+    isolated: bool,
+    directions: [Vec<LatchPath>; 2],
+}
+
+#[derive(Default)]
+struct LatchPath {
+    enables: Vec<(usize, Signal)>,
+    other_drivers: Vec<usize>,
+}
+
+impl LatchPath {
+    fn from_feedback_pin(
+        mut slot: usize,
+        parents: &HashMap<usize, usize>,
+        nodes: &[Node],
+        owners: &[usize],
+    ) -> Self {
+        let mut path = Self::default();
+        while let Some(&parent) = parents.get(&slot) {
+            let part = &nodes[owners[slot]];
+            match part.kind {
+                Kind::ControlledBuffer | Kind::Transistor => {
+                    let active = if part.kind == Kind::Transistor
+                        && part.transistor_type == TransistorType::P
+                    {
+                        Signal::ZERO
+                    } else {
+                        Signal::ZERO.invert()
+                    };
+                    path.enables
+                        .push((part.inputs[1].expect("external enable"), active));
+                }
+                Kind::ResolvedNet => path.other_drivers.extend(
+                    part.inputs
+                        .iter()
+                        .flatten()
+                        .copied()
+                        .filter(|&s| s != parent),
+                ),
+                _ => (),
+            }
+            slot = parent;
+        }
+        path
+    }
+
+    fn transparent_bits(&self, levels: &[Signal]) -> u128 {
+        if self.enables.iter().any(|&(en, on)| levels[en] != on) {
+            return 0;
+        }
+        self.other_drivers
+            .iter()
+            .fold(u128::MAX, |mask, &s| mask & levels[s].floating_bits())
+    }
+}
+
 pub(crate) struct Circuit {
     pub(crate) nodes: Vec<Node>,
     pub(crate) by_id: HashMap<String, usize>,
@@ -346,10 +404,10 @@ pub(crate) struct Circuit {
     pub(crate) owners: Vec<usize>,
     /// Members of the same feedback component share a representative node index.
     pub(crate) feedback: Vec<Option<usize>>,
-    // Output pin -> (cross-coupled peer, isolated at the component level).
-    latch_peers: HashMap<usize, Vec<(usize, bool)>>,
-    // Buffered feedback pin -> the NAND/NOR output driving its buffer chain.
-    latch_buffer_sources: HashMap<usize, usize>,
+    // Output pin -> peers and the conditions that make their feedback paths transparent.
+    latch_peers: HashMap<usize, Vec<LatchPeer>>,
+    // Feedback pin -> the NAND/NOR output driving the path.
+    latch_sources: HashMap<usize, usize>,
     latch_groups: HashMap<usize, Vec<usize>>,
 }
 
@@ -523,7 +581,7 @@ impl Circuit {
         }
         let mut feedback = vec![None; nodes.len()];
         let mut latch_peers = HashMap::new();
-        let mut latch_buffer_sources = HashMap::new();
+        let mut latch_sources = HashMap::new();
         let mut latch_groups = HashMap::new();
         visit_feedback_components(
             nodes.len(),
@@ -539,31 +597,57 @@ impl Circuit {
                 for &i in component {
                     feedback[i] = Some(component[0]);
                 }
-                // Buffers delay transitions without changing the stored logic
-                // level. Follow their fanout once, stopping at every other gate.
+                // A feedback path can cross buffers or a shared wire with one
+                // driver in this group. External enables and competing drivers
+                // must be checked at the time the latch releases.
+                let internal = |slot: usize| feedback[owners[slot]] == Some(component[0]);
+                let mut parents = HashMap::new();
+                let mut single_driver_nets = HashMap::new();
                 let mut chain = Vec::new();
                 for &i in component {
                     let gate = &nodes[i];
                     if matches!(gate.kind, Kind::Nand | Kind::Nor) {
                         chain.push(gate.first);
                         while let Some(slot) = chain.pop() {
-                            for &(sink, _) in &sinks[slot] {
+                            for &(sink, pin) in &sinks[slot] {
                                 let next = &nodes[sink];
-                                if next.kind == Kind::Buffer && feedback[sink] == Some(component[0])
-                                {
-                                    latch_buffer_sources.insert(next.first, gate.first);
+                                if !internal(next.first) {
+                                    continue;
+                                }
+                                let pass = match next.kind {
+                                    Kind::Buffer => true,
+                                    Kind::Transistor | Kind::ControlledBuffer => {
+                                        pin == 0 && next.inputs[1].is_some_and(|en| !internal(en))
+                                    }
+                                    Kind::ResolvedNet => {
+                                        *single_driver_nets.entry(sink).or_insert_with(|| {
+                                            next.inputs
+                                                .iter()
+                                                .flatten()
+                                                .all(|&s| s == slot || !internal(s))
+                                        })
+                                    }
+                                    _ => false,
+                                };
+                                if pass && parents.insert(next.first, slot).is_none() {
+                                    latch_sources.insert(next.first, gate.first);
                                     chain.push(next.first);
                                 }
                             }
                         }
                     }
                 }
-                let origin = |slot| latch_buffer_sources.get(&slot).copied().unwrap_or(slot);
+                let origin = |slot| latch_sources.get(&slot).copied().unwrap_or(slot);
                 let isolated = component
                     .iter()
-                    .filter(|&&i| nodes[i].kind != Kind::Buffer)
+                    .filter(|&&i| !parents.contains_key(&nodes[i].first))
                     .count()
-                    == 2;
+                    == 2
+                    && !component.iter().any(|&i| {
+                        let n = &nodes[i];
+                        matches!(n.kind, Kind::Nand | Kind::Nor)
+                            && n.inputs.iter().flatten().any(|&s| origin(s) == n.first)
+                    });
                 for &i in component {
                     let node = &nodes[i];
                     if !matches!(node.kind, Kind::Nand | Kind::Nor) {
@@ -573,10 +657,28 @@ impl Circuit {
                         let peer = owners[origin(slot)];
                         if is_latch_pair(node, &nodes[peer], &origin) {
                             let peers = latch_peers.entry(node.first).or_insert_with(Vec::new);
-                            let pair = (peer, isolated);
-                            if !peers.contains(&pair) {
-                                peers.push(pair);
+                            if peers.iter().any(|link: &LatchPeer| link.node == peer) {
+                                continue;
                             }
+                            let directions =
+                                [(node, &nodes[peer]), (&nodes[peer], node)].map(|(a, b)| {
+                                    a.inputs
+                                        .iter()
+                                        .flatten()
+                                        .copied()
+                                        .filter(|&s| origin(s) == b.first)
+                                        .map(|slot| {
+                                            LatchPath::from_feedback_pin(
+                                                slot, &parents, &nodes, &owners,
+                                            )
+                                        })
+                                        .collect()
+                                });
+                            peers.push(LatchPeer {
+                                node: peer,
+                                isolated,
+                                directions,
+                            });
                         }
                     }
                 }
@@ -597,7 +699,7 @@ impl Circuit {
             owners,
             feedback,
             latch_peers,
-            latch_buffer_sources,
+            latch_sources,
             latch_groups,
         })
     }
@@ -1179,8 +1281,8 @@ impl Circuit {
                 continue;
             };
             let gate = &self.nodes[self.owners[*slot]];
-            for &(peer, isolated) in peers {
-                let peer = &self.nodes[peer];
+            for link in peers {
+                let peer = &self.nodes[link.node];
                 // Either gate can win a race out of the forbidden state (00
                 // for NOR, 11 for NAND) without an assured control or complement.
                 let signals = gate
@@ -1190,8 +1292,17 @@ impl Circuit {
                     .flatten()
                     .map(|&s| levels[s]);
                 let resolved = signals.fold(0, |mask, s| mask | gate.kind.controlling_inputs(s));
-                let mut ambiguous = new.known & !resolved;
-                if !isolated && ambiguous != 0 {
+                // Each gate needs at least one conducting path from its peer on
+                // this bit. A disabled parallel path cannot break a direct wire.
+                let mut ambiguous =
+                    link.directions
+                        .iter()
+                        .fold(new.known & !resolved, |mask, paths| {
+                            mask & paths
+                                .iter()
+                                .fold(0, |bits, path| bits | path.transparent_bits(levels))
+                        });
+                if !link.isolated && ambiguous != 0 {
                     let group = self.feedback[self.owners[*slot]]
                         .expect("latch belongs to a feedback group");
                     let fixed = fixed_groups.entry(group).or_insert_with(|| {
@@ -1230,7 +1341,7 @@ impl Circuit {
                     .iter()
                     .flatten()
                     .filter(|&&s| {
-                        s != peer.first && self.latch_buffer_sources.get(&s) != Some(&peer.first)
+                        s != peer.first && self.latch_sources.get(&s) != Some(&peer.first)
                     })
                     .map(|&s| (s, bit)),
             );
@@ -1384,12 +1495,12 @@ impl Circuit {
 }
 
 fn is_latch_pair(a: &Node, b: &Node, origin: &impl Fn(usize) -> usize) -> bool {
-    if a.kind != b.kind || !matches!(a.kind, Kind::Nor | Kind::Nand) {
+    if a.first == b.first || a.kind != b.kind || !matches!(a.kind, Kind::Nor | Kind::Nand) {
         return false;
     }
     let cross_coupled = |gate: &Node, peer: &Node| {
         let mut inputs = gate.inputs.iter().map(|slot| slot.map(origin));
-        !inputs.clone().any(|s| s == Some(gate.first))
+        !gate.inputs.contains(&Some(gate.first))
             && inputs.clone().any(|s| s == Some(peer.first))
             && inputs.any(|s| s != Some(peer.first))
     };

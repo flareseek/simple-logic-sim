@@ -115,4 +115,26 @@ await withBrowser(async (page, _version, origin) => {
   await step('0'); await outputs('X', 'X', 'simultaneous release through buffered feedback');
   await setInput('R (Reset)', '0'); await step('1'); await outputs('1', '0', 'set recovers the buffered latch');
   await setInput('S (Set)', '0'); await outputs('1', '0', 'buffered latch retains its recovered value');
+
+  const shared = structuredClone(buffered);
+  shared.name = 'Latch with a shared feedback wire';
+  const buffer = shared.nodes.find(n => n.id === 'buf0');
+  buffer.kind = 'Controlled Buffer';
+  shared.nodes.push(
+    { id: 'enable', kind: 'Input', value: '1', width: 1, label: 'Enable return', x: 480, y: 180 },
+    { id: 'external', kind: 'Input', value: 'Z', width: 1, label: 'External driver', x: 720, y: 96 },
+  );
+  shared.wires.push(
+    { from: { node: 'enable', pin: 0 }, to: { node: buffer.id, pin: 1 }, points: [] },
+    { from: { node: 'external', pin: 0 }, to: { node: buffer.id, pin: 0, side: 'out' }, points: [] },
+  );
+  await page.goto(origin);
+  await page.locator('#file').setInputFiles({
+    name: 'shared-latch.logic.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(shared)),
+  });
+  await waitText(page.locator('#project-title'), shared.name);
+  await step('1'); await outputs('1', '0', 'enabled return drives the shared wire');
+  await setInput('R (Reset)', '1'); await outputs('0', '0', 'both controls asserted on the shared latch');
+  await step('0'); await outputs('X', 'X', 'simultaneous release on the shared wire');
+  await setInput('R (Reset)', '0'); await step('1'); await outputs('1', '0', 'shared latch recovers');
 });
