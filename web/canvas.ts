@@ -190,6 +190,7 @@ export class CircuitCanvas {
   private pinch: { startZoom: number; anchor: Point; touchDistance?: number } | null = null
   private space = false
   private activePointer: number | null = null
+  private pendingTouchSelection: (() => void) | null = null
 
   constructor(canvas: HTMLCanvasElement, callbacks: CanvasCallbacks) {
     this.canvas = canvas
@@ -324,6 +325,7 @@ export class CircuitCanvas {
     const id = this.activePointer
     this.gesture = null
     this.activePointer = null
+    this.pendingTouchSelection = null
     if (id !== null && this.canvas.hasPointerCapture(id)) this.canvas.releasePointerCapture(id)
   }
 
@@ -348,7 +350,7 @@ export class CircuitCanvas {
   }
 
   setTool(tool: Tool) {
-    if (this.gesture) this.cancelGesture()
+    if (this.gesture || this.pendingTouchSelection) this.cancelGesture()
     this.tool = tool
     this.draft = null
     this.hover = null
@@ -588,10 +590,16 @@ export class CircuitCanvas {
     return null
   }
 
+  private get visibleSelection() {
+    const drag = this.gesture
+    return drag?.type === 'move' && drag.moved ? drag.ids : this.selection
+  }
+
   private resizableNode() {
-    if (this.tool !== 'select' || this.draft || this.gesture?.type === 'marquee' || this.selection.size !== 1)
+    const ids = this.visibleSelection
+    if (this.tool !== 'select' || this.draft || this.gesture?.type === 'marquee' || ids.size !== 1)
       return null
-    const [id] = this.selection
+    const [id] = ids
     return this.items.get(id)?.node
   }
 
@@ -728,6 +736,21 @@ export class CircuitCanvas {
     this.canvas.focus({ preventScroll: true })
   }
 
+  // A second finger can turn a component or wire press into a pinch.
+  private selectOnPress(event: PointerEvent, ids?: ReadonlySet<string>, line?: Line) {
+    const doc = this.doc
+    const apply = () => {
+      if (ids && ids !== this.selection)
+        this.selectNodes(doc === this.doc ? ids : new Set([...ids].filter(id => this.items.has(id))))
+      const current = line && (doc === this.doc ? line : this.lines.find(({ wire }) =>
+        samePin(wire.from, line.wire.from) && samePin(wire.to, line.wire.to)))
+      this.selectedWire = current?.index ?? null
+      if (current) this.callbacks.message('Wire selected. Press Delete to remove it.')
+    }
+    if (event.pointerType === 'touch') this.pendingTouchSelection = apply
+    else apply()
+  }
+
   private down = (e: PointerEvent) => {
     // R and other editing shortcuts can activate :focus-visible after a pointer click.
     this.canvas.classList.add('pointer-focus')
@@ -765,7 +788,7 @@ export class CircuitCanvas {
         if (this.isDriven(pin)) this.callbacks.message(drivenInputMessage)
         else {
           this.draft = { start: pin, path: [pin], axis: 'h' }
-          this.selectedWire = null
+          this.selectOnPress(e)
           this.gesture = { type: 'startWire', start: screen }
           this.callbacks.message(
             this.items.get(pin.node)?.node.kind === 'Tunnel' ? 'Choose a pin or wire to connect this tunnel.' : pin.side === 'out'
@@ -778,34 +801,31 @@ export class CircuitCanvas {
         const hit = node ? null : this.wireAt(pos)
         if (hit && (this.tool === 'wire' || e.shiftKey)) {
           this.draft = this.branch(hit)
-          this.selectedWire = null
+          this.selectOnPress(e)
           this.gesture = { type: 'startWire', start: screen }
           this.callbacks.message('Branch started. Choose an input pin.')
         } else if (this.tool === 'select' && node) {
-          this.selectedWire = null
           if (e.shiftKey) {
             const ids = new Set(this.selection)
             if (!ids.delete(node.id)) ids.add(node.id)
-            this.selectNodes(ids)
+            this.selectOnPress(e, ids)
           } else {
-            if (!this.selection.has(node.id)) this.selectNodes(new Set([node.id]))
+            const ids = this.selection.has(node.id) ? this.selection : new Set([node.id])
+            this.selectOnPress(e, ids)
             const nodes = [node]
-            for (const id of this.selection) {
+            for (const id of ids) {
               if (id !== node.id) nodes.push(this.items.get(id)!.node)
             }
             this.gesture = {
-              type: 'move', start: pos, ids: this.selection, nodes, delta: { x: 0, y: 0 }, moved: false,
+              type: 'move', start: pos, ids, nodes, delta: { x: 0, y: 0 }, moved: false,
             }
           }
         } else if (hit && this.tool === 'select') {
-          this.selectNodes(new Set())
-          this.selectedWire = hit.line.index
-          this.callbacks.message('Wire selected. Press Delete to remove it.')
+          this.selectOnPress(e, new Set(), hit.line)
         } else if (this.tool === 'select') {
           this.gesture = { type: 'marquee', start: pos, box: null, additive: e.shiftKey }
         } else {
-          this.selectedWire = null
-          this.selectNodes(new Set())
+          this.selectOnPress(e, new Set())
           this.callbacks.message('Start at a pin or click an existing wire to branch.')
         }
       }
@@ -891,6 +911,9 @@ export class CircuitCanvas {
     if (g?.type === 'move' || g?.type === 'marquee' || g?.type === 'resize') this.updateDrag(g, pos)
     this.gesture = null
     this.activePointer = null
+    const pick = this.pendingTouchSelection
+    this.pendingTouchSelection = null
+    pick?.()
     if (g?.type === 'tap') {
       if (document.elementFromPoint(e.clientX, e.clientY) === this.canvas) this.commitTap(pos, e.shiftKey)
     } else if (g?.type === 'move') {
@@ -1304,7 +1327,7 @@ export class CircuitCanvas {
   private isSelected(node: Component) {
     const g = this.gesture
     if (g?.type === 'marquee' && g.box) return inBox(node, g.box) || (g.additive && this.selection.has(node.id))
-    return this.selection.has(node.id)
+    return this.visibleSelection.has(node.id)
   }
 
   private drawResizeHandles() {
@@ -1360,7 +1383,7 @@ export class CircuitCanvas {
   }
 
   private drawSelectedWire() {
-    if (this.selectedWire === null) return
+    if (this.selectedWire === null || (this.gesture?.type === 'move' && this.gesture.moved)) return
     const line = this.visibleLines.find(line => line.index === this.selectedWire)
     if (!line) return
     const path = this.overview ? line.path.map(({ x, y }) => ({
@@ -1409,7 +1432,7 @@ export class CircuitCanvas {
         ctx.fillStyle = ledColor(this.values[id]?.[0])
         ctx.fillRect(x, y, side, side)
       }
-      if (this.selection.size || this.gesture?.type === 'marquee') {
+      if (this.visibleSelection.size || this.gesture?.type === 'marquee') {
         ctx.fillStyle = '#21816b'
         for (const { node } of this.visibleNodes) {
           if (this.isSelected(node))

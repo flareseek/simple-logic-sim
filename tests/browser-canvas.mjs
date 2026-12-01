@@ -422,6 +422,11 @@ await withBrowser(async (page) => {
     'the hover branch ends at the placed probe input with the same bends')
   assert(added.tap.points.some(p => p.x === 288 && p.y === 132), 'the branch leaves the bus at the snapped tap')
 
+  const canvas = page.locator('canvas')
+  const screenPoint = (x, y) => canvas.evaluate((el, p) => {
+    const screen = el.getContext('2d').getTransform().transformPoint(p)
+    return [screen.x, screen.y]
+  }, { x, y })
   const touch = await page.context().newCDPSession(page)
   await touch.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 2 })
   const contact = (type, x, y) => touch.send('Input.dispatchTouchEvent', {
@@ -457,6 +462,52 @@ await withBrowser(async (page) => {
   await contact('touchMove', sinkX, 360)
   await contact('touchEnd')
   assert.deepEqual((await latest('connect'))?.to, { node: 'v', pin: 0 }, 'lifting on the target pin finishes the wire')
+
+  await resetWires([a, u, v], [trunk])
+  await page.evaluate(() => view.setTool('select'))
+  await contact('touchStart', 300, 132)
+  await page.evaluate(() => view.setTool('pan'))
+  await contact('touchEnd')
+  await page.keyboard.press('Delete')
+  assert.equal(await latest('delete'), undefined, 'switching tools before lift cancels the pending wire selection')
+  await page.evaluate(() => view.setTool('select'))
+  await click(u.x, u.y)
+  const cornerPixel = (x, y) => page.evaluate(({ x, y }) =>
+    [...document.querySelector('canvas').getContext('2d').getImageData(x + 52, y + 29, 1, 1).data], { x, y })
+  const grip = await cornerPixel(u.x, u.y)
+  await contact('touchStart', v.x, v.y)
+  await contact('touchMove', v.x + 24, v.y + 24)
+  assert.deepEqual(await cornerPixel(v.x + 24, v.y + 24), grip, 'the moving component displays its selection grip')
+  assert.notDeepEqual(await cornerPixel(u.x, u.y), grip, 'the previous selection drops its grip during a touch drag')
+  await contact('touchEnd')
+  assert.deepEqual(await latest('move'), { action: 'move', ids: ['v'], dx: 24, dy: 24 })
+  await resetWires([a, u, v], [trunk])
+  await page.evaluate(() => view.setTool('select'))
+  await page.keyboard.down('Shift')
+  await click(a.x, a.y)
+  await click(u.x, u.y)
+  await page.keyboard.up('Shift')
+  const pinchAt = async (x, y) => {
+    const pair = (type, distance) => touch.send('Input.dispatchTouchEvent', { type,
+      touchPoints: [{ x, y, id: 0 }, { x: x + distance, y, id: 1 }],
+    })
+    await contact('touchStart', x, y)
+    await pair('touchStart', 96)
+    await pair('touchMove', 144)
+    await contact('touchEnd')
+  }
+  await pinchAt(v.x, v.y)
+  assert((await canvas.evaluate(el => el.getContext('2d').getTransform().a)) > 1, 'spreading the two contacts zooms the circuit')
+  assert.deepEqual((await latest('select')).ids, ['a', 'u'], 'pinching over another component keeps the selected group')
+  await contact('touchStart', ...await screenPoint(300, 132))
+  await contact('touchEnd')
+  await pinchAt(...await screenPoint(v.x, v.y))
+  await page.keyboard.press('Delete')
+  assert.equal((await latest('delete'))?.index, 0, 'pinching over a component keeps the wire selected for Delete')
+  await contact('touchStart', ...await screenPoint(v.x, v.y))
+  await contact('touchEnd')
+  assert.deepEqual((await latest('select')).ids, ['v'], 'a single touch still selects the component')
+  await page.evaluate(() => { view.setCircuit({ version: 1, name: '', nodes: [], wires: [] }); view.fit() })
   await touch.send('Emulation.setTouchEmulationEnabled', { enabled: false })
   await touch.detach()
 
@@ -789,7 +840,6 @@ await withBrowser(async (page) => {
   assert.deepEqual(zoomedTarget, { node: 'obstacle', pin: 1 },
     'at half zoom the closer of two pins in the click tolerance wins')
 
-  const canvas = page.locator('canvas')
   await resetWires([a, v])
   await page.mouse.move(sourceX, 132)
   await page.mouse.down()
@@ -813,10 +863,6 @@ await withBrowser(async (page) => {
   // Fit is also available as a keyboard shortcut while the canvas owns the mouse.
   await resetWires([a, v])
   await page.evaluate(() => view.setTool('select'))
-  const screenPoint = (x, y) => canvas.evaluate((el, p) => {
-    const screen = el.getContext('2d').getTransform().transformPoint(p)
-    return [screen.x, screen.y]
-  }, { x, y })
   const navigation = [() => view.fit(), () => view.zoomBy(0.5)]
   for (const changeView of navigation) {
     await page.mouse.move(...await screenPoint(a.x, a.y))
