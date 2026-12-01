@@ -112,6 +112,19 @@ await withBrowser(async (page, _version, origin) => {
     if (await el('.inspector [data-close]').isVisible()) await el('.inspector [data-close]').click();
   }
 
+  await page.setViewportSize({ width: 1200, height: 850 });
+  const reading = el('[data-signal="wide"]');
+  await reading.click();
+  await reading.dblclick();
+  assert.equal(await page.evaluate(() => window.getSelection().toString()), wideValue,
+    'double-clicking the wrapped monitor reading selects all 128 bits');
+  await page.evaluate(() => document.addEventListener('copy', () => {
+    window.copiedReading = window.getSelection().toString();
+  }, { once: true }));
+  await page.keyboard.press(process.platform === 'darwin' ? 'Meta+c' : 'Control+c');
+  assert.equal(await page.evaluate(() => window.copiedReading), wideValue, 'Copy uses the selected signal text');
+  await page.setViewportSize({ width: 320, height: 568 });
+
   await open({
     version: 1, name: 'Feedback',
     nodes: [

@@ -730,6 +730,7 @@ kbd {
 }
 .value {
   font: 500 11px var(--mono);
+  user-select: text;
   flex-shrink: 0;
   padding: 2px 5px;
   max-width: 65%;

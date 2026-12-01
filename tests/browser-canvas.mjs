@@ -330,6 +330,20 @@ await withBrowser(async (page) => {
     view.setTool('wire')
   }, { nodes, wires })
   const trunk = { from: { node: 'a', pin: 0 }, to: { node: 'u', pin: 0 }, points: [] }
+  const captionGate = { ...u, id: 'caption', kind: 'AND', x: 300, y: 162, label: 'WWWWWWWWWWWWWWWWWWWW' }
+  await resetWires([a, u, captionGate], [trunk])
+  await page.evaluate(() => view.setTool('select'))
+  await click(365, 132)
+  assert.deepEqual((await latest('select')).ids, ['caption'], 'the end of a long gate label selects the gate over a wire')
+  await resetWires([{ ...a, x: 365 - (sourceX - a.x) }, captionGate])
+  await page.evaluate(() => view.setTool('select'))
+  await click(365, 132)
+  assert.deepEqual((await latest('select'))?.ids, ['caption'], 'a pin under the gate label cannot start a wire')
+  await resetWires([a, u, { ...captionGate, label: 'A', rotation: 90, y: 132 }], [trunk])
+  await page.evaluate(() => view.setTool('select'))
+  await click(257, 132)
+  assert.equal(await page.evaluate(() => view.selectedWire), 0, 'the wire beside a short rotated label remains selectable')
+
   await resetWires([a, { ...u, x: 144 }])
   await page.evaluate(() => view.setTool('select'))
   await click(80, 132)

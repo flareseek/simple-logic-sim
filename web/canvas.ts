@@ -27,7 +27,7 @@ import {
   type Junction,
 } from './canvas-geometry'
 import { autoBranch, autoRoute, crossesBody, fromPin, joinBranch, reattachWire, toPin } from './wire-routing'
-import { drawNode, drawWire, ledColor, signalColor } from './canvas-symbols'
+import { drawNode, drawWire, hitsNodeLabel, ledColor, signalColor } from './canvas-symbols'
 
 type Tool = 'select' | 'pan' | 'wire' | Kind
 type WireTap = { from: Endpoint; points: Point[]; via?: Endpoint }
@@ -550,8 +550,8 @@ export class CircuitCanvas {
           distance = d
         }
       }
-      // The foreground body covers any pins drawn underneath it.
-      if (inBox(point, bodyBounds(item.node, 49))) break
+      // The foreground symbol and its caption cover pins on components behind them.
+      if (inBox(point, bodyBounds(item.node, 49)) || (!this.overview && hitsNodeLabel(this.ctx, item.node, point))) break
     }
     return nearest
   }
@@ -564,16 +564,14 @@ export class CircuitCanvas {
         if (inBox(point, body)) return n
         continue
       }
-      const flip = flipLabelSide(n)
       if (verticalPins(n)) {
         body.left -= 4 * scale
         body.right += 4 * scale
-        if ((flip ? point.x >= body.right : point.x <= body.left) && Math.abs(point.y - n.y) <= 8 * scale) return n
       } else {
-        body.top -= (flip ? 4 : 22) * scale
-        body.bottom += (flip ? 22 : 4) * scale
+        body.top -= 4 * scale
+        body.bottom += 4 * scale
       }
-      if (inBox(point, body)) return n
+      if (inBox(point, body) || (!this.overview && hitsNodeLabel(this.ctx, n, point))) return n
     }
     if (this.overview) {
       // Tiny gates are drawn as at least one screen pixel in the overview.

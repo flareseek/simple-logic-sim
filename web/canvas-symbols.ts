@@ -9,6 +9,36 @@ const INK = '#2c4241',
   AMBER = '#98612a'
 const MONO = '"IBM Plex Mono", ui-monospace, SFMono-Regular, Consolas, monospace'
 const SANS = 'Geist, Inter, system-ui, sans-serif'
+const LABEL_FONT = '550 11px ' + SANS
+const LABEL_WIDTH = 155
+
+function labelLayout(node: Component) {
+  const vertical = verticalPins(node), flip = flipLabelSide(node)
+  const bus = node.kind === 'Splitter' || node.kind === 'Joiner'
+  const distance = baseBodyHeight(node) / 2 + (bus ? 3 : node.kind === 'Probe' ? 2 : 0)
+  const offset = flip ? distance : -distance
+  return {
+    x: vertical ? offset : 0, y: vertical ? 0 : offset,
+    align: vertical ? (flip ? 'left' : 'right') : 'center',
+    baseline: vertical ? 'middle' : flip ? 'top' : 'bottom',
+  } as const
+}
+
+export function hitsNodeLabel(ctx: CanvasRenderingContext2D, node: Component, point: Point): boolean {
+  if (node.kind === 'LED' || node.kind === 'Tunnel') return false
+  const layout = labelLayout(node), scale = componentScale(node)
+  const x = (point.x - node.x) / scale - layout.x, y = (point.y - node.y) / scale - layout.y
+  if (Math.abs(y) > 16 || Math.abs(x) > LABEL_WIDTH + 2) return false
+  ctx.save()
+  ctx.font = LABEL_FONT
+  ctx.textAlign = layout.align
+  ctx.textBaseline = layout.baseline
+  const ink = ctx.measureText(node.label || node.kind)
+  ctx.restore()
+  const compression = Math.min(1, LABEL_WIDTH / ink.width)
+  return x >= -ink.actualBoundingBoxLeft * compression - 2 && x <= ink.actualBoundingBoxRight * compression + 2 &&
+    y >= -ink.actualBoundingBoxAscent - 2 && y <= ink.actualBoundingBoxDescent + 2
+}
 
 export function signalColor(value: string | undefined) {
   if (!value || value.includes('X')) return AMBER
@@ -344,30 +374,25 @@ export function drawNode(
   else gate(ctx, node.kind, h)
   ctx.restore()
 
-  const vertical = verticalPins(node)
   if (isTerminal) {
     const reading = values?.[0] ?? (node.kind === 'Input' ? node.value : undefined) ?? 'X'.repeat(node.width)
     const offset = rotateOffset({ x: node.kind === 'Clock' ? 15 : 0, y: 0 }, node.rotation)
     readout(ctx, reading, offset.x, offset.y, 'center', node.rotation)
   }
 
-  ctx.font = '550 11px ' + SANS
+  const layout = labelLayout(node)
+  ctx.font = LABEL_FONT
   ctx.fillStyle = INK
-  const flip = flipLabelSide(node)
-  ctx.textAlign = vertical ? (flip ? 'left' : 'right') : 'center'
-  ctx.textBaseline = vertical ? 'middle' : flip ? 'top' : 'bottom'
+  ctx.textAlign = layout.align
+  ctx.textBaseline = layout.baseline
   const label = node.label || node.kind
-  const labelDistance = h / 2 + (isBus ? 3 : node.kind === 'Probe' ? 2 : 0)
-  const labelOffset = flip ? labelDistance : -labelDistance
-  const labelX = vertical ? labelOffset : 0
-  const labelY = vertical ? 0 : labelOffset
   if (selected || oscillating) {
     // Keep the label legible where the dashed border runs behind it.
     ctx.strokeStyle = PAPER
     ctx.lineWidth = 3
-    ctx.strokeText(label, labelX, labelY, 155)
+    ctx.strokeText(label, layout.x, layout.y, LABEL_WIDTH)
   }
-  ctx.fillText(label, labelX, labelY, 155)
+  ctx.fillText(label, layout.x, layout.y, LABEL_WIDTH)
   for (const pin of nodePins) {
     const px = (pin.x - node.x) / scale,
       py = (pin.y - node.y) / scale
