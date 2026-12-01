@@ -98,6 +98,10 @@ await withBrowser(async (page, _version, origin) => {
   await counts(0, 0);
   await textIs('#engine-status', 'Engine ready');
   await el('#rename').click();
+  await el('#circuit-name').fill('   ');
+  await el('#circuit-name').press('Enter');
+  assert(await el('#rename-dialog').isVisible(), 'a whitespace-only name stays open for correction');
+  assert.equal(await el('#circuit-name').evaluate(field => field.checkValidity()), false);
   await el('#circuit-name').fill('');
   await composing('회로');
   await page.keyboard.press('Escape');

@@ -29,7 +29,7 @@ let commandSelection = selected
 let selectionVersion = 0
 type ComponentCopy = Pick<CircuitDocument, 'nodes' | 'wires'> & { origin: Point; lastPaste: Point }
 let clipboard: ComponentCopy | undefined
-let pendingCopy: Promise<void> | undefined
+let pendingCopy: Promise<boolean> | undefined
 let tool: 'select' | 'wire' | 'pan' | Kind = 'select'
 let values: Record<string, string[]> = Object.create(null)
 const monitor = new Map<string, { row: HTMLButtonElement; label: HTMLElement; output: HTMLElement }>()
@@ -47,7 +47,7 @@ let editIndex = 0
 let timer: number | undefined
 let runGeneration = 0
 let toastTimer: number | undefined
-let commands: Promise<void> | undefined
+let commands: Promise<boolean> | undefined
 let documentGeneration: { closed?: Revision } = {}
 const simulation = new Simulation(engineUnavailable)
 
@@ -67,9 +67,10 @@ function notice(message: string, error = false) {
 }
 
 function enqueue(action: () => void | Promise<void>) {
-  const pending = (commands ?? Promise.resolve()).then(action).catch((error) => {
+  const pending = (commands ?? Promise.resolve()).then(action).then(() => true, (error) => {
     notice(error instanceof Error ? error.message : String(error), true)
     renderProperties()
+    return false
   })
   commands = pending
   void pending.then(() => { if (commands === pending) commands = undefined })
@@ -568,7 +569,7 @@ function renderMonitor() {
   }
   // Preserve row identity during edits so a Worker reply cannot interrupt a click or keyboard focus.
   let next = list.firstElementChild
-  for (const { id, label, width } of watched) {
+  for (const { id, label, kind, width } of watched) {
     let entry = monitor.get(id)
     if (!entry) {
       const row = document.createElement('button'), name = document.createElement('span'), output = document.createElement('code')
@@ -580,8 +581,9 @@ function renderMonitor() {
       entry = { row, label: name, output }
       monitor.set(id, entry)
     }
-    entry.row.title = 'Inspect ' + label
-    entry.label.textContent = label
+    const name = label || kind
+    entry.row.title = 'Inspect ' + name
+    entry.label.textContent = name
     entry.output.textContent = values[id]?.[0] ?? 'X'.repeat(width)
     if (entry.row !== next) list.insertBefore(entry.row, next)
     next = entry.row.nextElementSibling
@@ -822,9 +824,24 @@ el<HTMLInputElement>('file').onchange = (event) => {
       await openCircuit(parsed)
     })
 }
-el('save').onclick = () => {
+function commitInspectorDraft() {
+  const field = document.activeElement
+  if (!(field instanceof HTMLInputElement) || !fieldsWithDrafts.has(field)) return
+  field.blur()
+  return commands
+}
+const saveButton = el('save')
+let saveDraft: Promise<boolean> | undefined
+// Pressing Save can blur the field before click. Keep that specific edit's outcome.
+saveButton.onmousedown = event => {
+  if (event.button === 0) saveDraft = commitInspectorDraft()
+}
+saveButton.onclick = event => {
+  const draft = commitInspectorDraft() ?? (event.detail ? saveDraft : undefined)
+  saveDraft = undefined
   const generation = documentGeneration
-  void enqueue(() => {
+  void enqueue(async () => {
+    if (draft && !(await draft)) return
     // An open may finish before this download, after earlier edits to the visible file.
     const circuit = generation.closed?.doc ?? doc
     const link = document.createElement('a')

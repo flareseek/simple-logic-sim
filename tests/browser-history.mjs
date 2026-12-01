@@ -11,8 +11,8 @@ await withBrowser(async (page, _version, origin) => {
     await el(id).fill(value);
     await el(id).press('Enter');
   };
-  async function saved() {
-    const [download] = await Promise.all([page.waitForEvent('download'), el('#save').click()]);
+  async function saved(activate = () => el('#save').click()) {
+    const [download] = await Promise.all([page.waitForEvent('download'), activate()]);
     const chunks = [];
     for await (const chunk of await download.createReadStream()) chunks.push(chunk);
     return JSON.parse(Buffer.concat(chunks));
@@ -96,5 +96,35 @@ await withBrowser(async (page, _version, origin) => {
   await textIs('#counts', '0 components · 0 wires');
   assert.equal(prompts, 1, 'returning to the saved revision makes it clean');
   assert(await undo.isDisabled() && await redo.isDisabled(), 'the new document starts a new history');
+  const unnamed = { version: 1, name: 'Unnamed terminals', nodes: [
+    { id: 'in', kind: 'Input', label: '', width: 1, x: 120, y: 120, value: '1' },
+    { id: 'out', kind: 'Output', label: '', width: 1, x: 360, y: 120 },
+  ], wires: [{ from: { node: 'in', pin: 0 }, to: { node: 'out', pin: 0 }, points: [] }] };
+  await el('#file').setInputFiles({ name: 'terminals.json', mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify(unnamed)) });
+  await signal('out', '1');
+  const names = () => el('.signal-row span').allTextContents();
+  assert.deepEqual(await names(), ['Input', 'Output'], 'unnamed terminals have the same names in the monitor and on the canvas');
+  await page.getByTitle('Inspect Output', { exact: true }).click();
+  await field('#component-label', 'Result');
+  await page.getByTitle('Inspect Result', { exact: true }).waitFor();
+  await undo.click();
+  assert.deepEqual(await names(), ['Input', 'Output']);
+  assert.deepEqual(await saved(), unnamed, 'display names leave the saved labels intact');
+  await page.getByTitle('Inspect Input', { exact: true }).click();
+  await field('#component-label', 'Enable');
+  await page.getByTitle('Inspect Enable', { exact: true }).waitFor();
+  let exports = 0;
+  page.on('download', () => exports++);
+  await el('#component-value').fill('2');
+  await el('#save').click();
+  assert.match(await el('#toast').innerText(), /binary digits/i, 'Save keeps the validation error visible');
+  const priorPrompts = prompts;
+  await el('#new').click();
+  assert.equal(prompts, priorPrompts + 1, 'a rejected Save leaves other edits unsaved');
+  await el('#component-value').fill('0');
+  const corrected = await saved(() => el('#save').evaluate(button => button.click()));
+  assert.equal(corrected.nodes[0].value, '0', 'Save commits a focused draft even when activation leaves focus in the input');
+  assert.equal(exports, 1, 'only the corrected circuit is downloaded');
   console.log('Document history passed input, layout, wiring, saved revisions, and held latch checks.');
 });
