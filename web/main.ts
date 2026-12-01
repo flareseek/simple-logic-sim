@@ -46,7 +46,7 @@ let timer: number | undefined
 let runGeneration = 0
 let toastTimer: number | undefined
 let commands: Promise<void> | undefined
-let documentGeneration: { finalRevision?: CircuitDocument } = {}
+let documentGeneration: { closed?: Revision } = {}
 const simulation = new Simulation()
 
 function notice(message: string, error = false) {
@@ -144,9 +144,13 @@ function newComponentId() {
   return crypto.randomUUID?.() ?? crypto.getRandomValues(new Uint32Array(4)).join('-')
 }
 
-function availableLabel(base: string, labels: Set<string>) {
+function availableLabel(base: string, labels: Set<string>, nextSuffix?: Map<string, number>) {
   let label = base
-  for (let number = 2; labels.has(label); number++) label = base + ' ' + number
+  if (labels.has(base)) {
+    let number = nextSuffix?.get(base) ?? 2
+    do { label = base + ' ' + number++ } while (labels.has(label))
+    nextSuffix?.set(base, number)
+  }
   labels.add(label)
   return label
 }
@@ -255,12 +259,20 @@ function chooseTool(next: typeof tool) {
 
 function selectNodes(ids: ReadonlySet<string>, allComponents = false) {
   const version = ++selectionVersion
+  const generation = documentGeneration
   const visibleNodes = doc.nodes
   setSelection(ids)
-  void inCurrentDocument(() => {
-    commandSelection = visibleNodes === doc.nodes ? ids
-      : new Set(doc.nodes.filter(node => allComponents || ids.has(node.id)).map(node => node.id))
-    if (version === selectionVersion && commandSelection !== ids) setSelection(commandSelection)
+  void enqueue(() => {
+    const nodes = generation.closed?.doc.nodes ?? doc.nodes
+    const next = visibleNodes === nodes ? ids
+      : new Set(nodes.filter(node => allComponents || ids.has(node.id)).map(node => node.id))
+    if (generation.closed) {
+      // A pending Copy can still read this selection from the outgoing file.
+      generation.closed.selection = next
+      return
+    }
+    commandSelection = next
+    if (version === selectionVersion && next !== ids) setSelection(next)
   })
 }
 
@@ -650,9 +662,8 @@ async function installCircuit(checked: CircuitDocument, mode: 'initial' | 'open'
     edges = 0
   }
   if (mode === 'open') {
-    documentGeneration.finalRevision = doc
+    documentGeneration.closed = { doc, selection: commandSelection }
     documentGeneration = {}
-    pendingCopy = undefined
     monitor.clear()
     el('signals').replaceChildren()
     selected = new Set()
@@ -773,7 +784,7 @@ el('save').onclick = () => {
   const generation = documentGeneration
   void enqueue(() => {
     // An open may finish before this download, after earlier edits to the visible file.
-    const circuit = generation.finalRevision ?? doc
+    const circuit = generation.closed?.doc ?? doc
     const link = document.createElement('a')
     link.href = URL.createObjectURL(
       new Blob([JSON.stringify(circuit, null, 2)], { type: 'application/json' }),
@@ -876,16 +887,20 @@ for (const side of drawerSides) {
 }
 window.addEventListener('keydown', (event) => {
   if (event.defaultPrevented || rename.open || event.altKey) return
-  if ((event.target as HTMLElement).closest('input,select,textarea,[contenteditable="true"]')) return
+  const target = event.target as HTMLElement
+  if (target.closest('input,textarea,[contenteditable="true"]')) return
   // Prefer the printed shortcut on Latin layouts (e.g. QWERTZ). An IME
   // or non-Latin layout can report a jamo or "Process" for that letter.
   const localizedLetter = /^\p{Letter}$/u.test(event.key) && !/^[a-z]$/i.test(event.key)
   const useKeyPosition = localizedLetter || event.key === 'Process' || event.key === 'Unidentified'
   const key = (useKeyPosition && /^Key[A-Z]$/.test(event.code) ? event.code.slice(3) : event.key).toLowerCase()
+  const modifier = event.ctrlKey || event.metaKey
+  const historyShortcut = modifier && (key === 'z' || (key === 'y' && !event.shiftKey))
+  if (target.closest('select') && !historyShortcut) return
   const mayHaveSelection = selected.size > 0 || commands !== undefined
   if (!el('canvas-menu').hidden && key !== 'shift' && key !== 'control' && key !== 'meta') closeCanvasMenu(true)
-  if (event.ctrlKey || event.metaKey) {
-    if (key === 'z' || (key === 'y' && !event.shiftKey)) {
+  if (modifier) {
+    if (historyShortcut) {
       event.preventDefault()
       if (key === 'z' && !event.shiftKey) void undoEdit()
       else void redoEdit()
@@ -934,7 +949,8 @@ window.addEventListener('keydown', (event) => {
       break
     case 'delete':
     case 'backspace':
-      if (mayHaveSelection) {
+      if (view.deleteSelectedWire()) event.preventDefault()
+      else if (mayHaveSelection) {
         event.preventDefault()
         removeNodes()
       }
@@ -958,12 +974,14 @@ function rotateSelection(degrees: 90 | -90) {
 }
 
 function copySelection() {
-  const request = inCurrentDocument(() => {
-    const ids = commandSelection
+  const generation = documentGeneration
+  const request = enqueue(() => {
+    const source = generation.closed?.doc ?? doc
+    const ids = generation.closed?.selection ?? commandSelection
     if (!ids.size) return
-    const nodes = doc.nodes.filter(n => ids.has(n.id))
+    const nodes = source.nodes.filter(n => ids.has(n.id))
     if (nodes.length !== ids.size) return
-    const wires = doc.wires.filter(w => ids.has(w.from.node) && ids.has(w.to.node))
+    const wires = source.wires.filter(w => ids.has(w.from.node) && ids.has(w.to.node))
     const origin = { x: nodes[0].x, y: nodes[0].y }
     for (const n of nodes) {
       origin.x = Math.min(origin.x, n.x)
@@ -984,9 +1002,10 @@ function pasteSelection(at?: Point) {
     const copies = new Map(contents.nodes.map(node => [node.id, newComponentId()]))
     const target = at ?? view.keyboardPasteAnchor(contents.nodes, contents.origin, contents.lastPaste)
     const labels = new Set(doc.nodes.map(n => n.label))
+    const nextSuffix = new Map<string, number>()
     const place = (point: Point) => rebasePoint(point, contents.origin, target)
     const nodes = contents.nodes.map(n => ({
-      ...n, ...place(n), id: copies.get(n.id)!, label: n.kind === 'Tunnel' ? n.label : availableLabel(n.label, labels),
+      ...n, ...place(n), id: copies.get(n.id)!, label: n.kind === 'Tunnel' ? n.label : availableLabel(n.label, labels, nextSuffix),
     }))
     const wires = contents.wires.map(w => ({
       from: { ...w.from, node: copies.get(w.from.node)! }, to: { ...w.to, node: copies.get(w.to.node)! },

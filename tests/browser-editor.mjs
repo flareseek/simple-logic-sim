@@ -292,6 +292,13 @@ await withBrowser(async (page, _version, origin) => {
   const remaining = await save();
   assert.deepEqual(remaining.wires,[parallels.wires[1]],'Queued deletions must remove the selected wires');
 
+  await click(264,240);
+  await el('#fit').click();
+  await page.keyboard.press('Delete');
+  await counts(6, 0);
+  await el('#undo').click();
+  await counts(6, 1);
+
   // Escape still cancels a wire after a zoom button takes focus from the board.
   await tool('wire');
   await click(...pinPosition(parallels.nodes[0], 'out'));
@@ -669,6 +676,24 @@ await withBrowser(async (page, _version, origin) => {
   const survivingSelection = await save();
   assert.equal(survivingSelection.nodes.at(-1).kind, 'Output',
     'copy keeps the surviving component of a selection made during a pending deletion');
+
+  await open({ ...parallels, name: 'Copy source' });
+  await textIs('#project-title', 'Copy source');
+  await holdReply();
+  await open({ version: 1, name: 'Copy destination', nodes: [], wires: [] });
+  await replyHeld();
+  await canvas.focus();
+  await page.keyboard.press(command + '+a');
+  await page.keyboard.press(command + '+c');
+  await el('[data-signal="o0"]').click();
+  await releaseReply();
+  await textIs('#project-title', 'Copy destination');
+  await canvas.focus();
+  await page.keyboard.press(command + '+v');
+  const transferred = await save();
+  assert.deepEqual(transferred.nodes.map(n => n.label), parallels.nodes.map(n => n.label),
+    'copy from the visible outgoing circuit replaces the previous clipboard');
+  assert.equal(transferred.wires.length, parallels.wires.length);
 
   assert.deepEqual(errors, []);
   console.log('Browser editor passed placement, wiring, group moves, file round trips, latch retention, clock and feedback checks.');

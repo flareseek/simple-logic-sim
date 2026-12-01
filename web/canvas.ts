@@ -625,7 +625,7 @@ export class CircuitCanvas {
       }
     }
     const target = junction ?? point
-    const tol = Math.min(16, 6 / this.scale)
+    const tol = Math.max(2, Math.min(16 * this.scale, 6)) / this.scale
     const box = { left: target.x - tol, right: target.x + tol, top: target.y - tol, bottom: target.y + tol }
     const paintOrder = (line: Line) => line.index === this.selectedWire ? Infinity
       : this.sharedPaintOrder.get(netKey(line.source)) ?? line.index
@@ -982,13 +982,18 @@ export class CircuitCanvas {
       this.callbacks.message('')
       return
     }
-    if ((e.key === 'Delete' || e.key === 'Backspace') && this.selectedWire !== null) {
+    if ((e.key === 'Delete' || e.key === 'Backspace') && this.deleteSelectedWire()) {
       e.preventDefault()
       e.stopPropagation()
-      const index = this.selectedWire
-      this.selectedWire = null
-      this.callbacks.deleteWire(index)
     }
+  }
+
+  deleteSelectedWire() {
+    if (this.selectedWire === null) return false
+    const index = this.selectedWire
+    this.selectedWire = null
+    this.callbacks.deleteWire(index)
+    return true
   }
 
   private placeComponent({ node, branch }: Placement) {
@@ -1356,6 +1361,16 @@ export class CircuitCanvas {
     }
   }
 
+  private drawSelectedWire() {
+    if (this.selectedWire === null) return
+    const line = this.visibleLines.find(line => line.index === this.selectedWire)
+    if (!line) return
+    const path = this.overview ? line.path.map(({ x, y }) => ({
+      x: this.origin.x + x * this.scale, y: this.origin.y + y * this.scale,
+    })) : line.path
+    drawWire(this.ctx, path, this.values[line.source.node]?.[line.source.pin], true)
+  }
+
   render() {
     const w = this.canvas.clientWidth,
       h = this.canvas.clientHeight
@@ -1391,6 +1406,7 @@ export class CircuitCanvas {
     }
     if (this.overview) {
       ctx.drawImage(this.overview.image, 0, 0)
+      this.drawSelectedWire()
       for (const { id, x, y, side } of this.overview.leds) {
         ctx.fillStyle = ledColor(this.values[id]?.[0])
         ctx.fillRect(x, y, side, side)
@@ -1420,10 +1436,7 @@ export class CircuitCanvas {
     for (const { source, path } of this.visibleTraces) {
       drawWire(ctx, path, this.values[source.node]?.[source.pin], false)
     }
-    if (this.selectedWire !== null) {
-      const line = this.visibleLines.find((line) => line.index === this.selectedWire)
-      if (line) drawWire(ctx, line.path, this.values[line.source.node]?.[line.source.pin], true)
-    }
+    this.drawSelectedWire()
     for (const j of this.visibleDots) {
       const source = this.sources.get(j.net)!
       ctx.fillStyle = signalColor(this.values[source.node]?.[source.pin])

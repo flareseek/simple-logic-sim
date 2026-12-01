@@ -1082,6 +1082,40 @@ await withBrowser(async (page) => {
   })
   assert.deepEqual(overviewColors, [[112, 229, 107, 255], [36, 53, 45, 255], [197, 139, 67, 255]],
     'a fitted large circuit displays live LED values down to a single screen pixel')
+  for (const overview of [true, false]) {
+    const wirePixels = await page.evaluate(useOverview => {
+      const nodes = view.doc.nodes.filter(n => n.kind === 'LED' && (useOverview || n.id === '0' || n.id === 'distant'))
+        .map(n => n.id === 'distant' ? { ...n, x: 50000 } : n)
+      view.setCircuit({ ...view.doc, nodes, wires: [] })
+      view.fit()
+      view.setTool('select')
+      // Two nearby wires lie halfway between integer mouse coordinates on screen.
+      const row = Math.round(view.origin.y + view.scale * 360) + 0.5
+      const wires = []
+      for (let i = 0; i < 2; i++) {
+        const y = (row + 2 * i - view.origin.y) / view.scale
+        const source = { id: 'source' + i, label: '', kind: 'Input', width: 1, x: 8000, y }
+        const sink = { ...source, id: 'sink' + i, kind: 'Output', x: 44000 }
+        nodes.push(source, sink)
+        wires.push({ from: { node: source.id, pin: 0 }, to: { node: sink.id, pin: 0 }, points: [] })
+      }
+      view.setCircuit({ ...view.doc, nodes, wires: [] })
+      const x = Math.round(view.origin.x + 25000 * view.scale)
+      window.wirePixel = () => [...view.ctx.getImageData(x, Math.floor(row), 1, 1).data]
+      const empty = window.wirePixel()
+      view.setCircuit({ ...view.doc, wires })
+      const box = view.canvas.getBoundingClientRect()
+      return { x: box.left + x, y: box.top + Math.floor(row), empty, painted: window.wirePixel(), overview: !!view.overview }
+    }, overview)
+    assert.equal(wirePixels.overview, overview)
+    assert.notDeepEqual(wirePixels.painted, wirePixels.empty, 'the fitted wire is visible on the board')
+    await click(wirePixels.x, wirePixels.y)
+    assert.equal(await page.evaluate(() => view.selectedWire), 0, 'a fitted wire is selectable at integer mouse coordinates')
+    assert.notDeepEqual(await page.evaluate(() => window.wirePixel()), wirePixels.painted,
+      'a selected wire is highlighted in the fitted circuit')
+    await click(wirePixels.x, wirePixels.y + 2)
+    assert.equal(await page.evaluate(() => view.selectedWire), 1, 'nearby parallel wires can be selected independently')
+  }
   console.log(
     'Canvas passed wire previews, pin and branch routing, editing gestures, and trackpad pan and zoom.',
   )

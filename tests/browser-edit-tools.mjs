@@ -298,5 +298,32 @@ await withBrowser(async (page, _version, origin) => {
     'copying a canvas selection replaces the previously copied output after selecting page text');
   assert.equal(afterTextSelection.nodes.length, 3);
 
+  const gateName = 'Arithmetic gate';
+  const gates = Array.from({ length: 240 }, (_, i) => ({
+    id: 'g' + i, kind: 'AND', width: 1, label: i === 0 ? gateName + ' 3' : gateName,
+    x: 120 * (i % 20), y: 96 * Math.floor(i / 20),
+  }));
+  await open({ version: 1, name: 'Repeated gate labels', nodes: gates, wires: [] });
+  await canvas.focus();
+  await page.keyboard.press(mod + '+a');
+  await page.keyboard.press(mod + '+c');
+  // Count label probes so the performance regression is independent of test-machine speed.
+  await page.evaluate(prefix => {
+    const has = Set.prototype.has;
+    let probes = 0;
+    Set.prototype.has = function (value) {
+      if (typeof value === 'string' && value.startsWith(prefix)) probes++;
+      return has.call(this, value);
+    };
+    window.finishLabelCount = () => { Set.prototype.has = has; return probes; };
+  }, gateName);
+  await page.keyboard.press(mod + '+v');
+  await counts('480 components · 0 wires');
+  const probes = await page.evaluate(() => window.finishLabelCount());
+  assert(probes < gates.length * 4, 'Bulk paste repeated ' + probes + ' label checks for 240 gates');
+  const copyLabels = (await save()).nodes.slice(gates.length).map(n => n.label);
+  assert.deepEqual(copyLabels.slice(0, 3), [gateName + ' 3 2', gateName + ' 2', gateName + ' 4']);
+  assert.equal(new Set(copyLabels).size, gates.length);
+
   console.log('Editor tools passed context actions, keyboard copy/paste, pasted wiring, history, rotation round trip, and latch retention.');
 });

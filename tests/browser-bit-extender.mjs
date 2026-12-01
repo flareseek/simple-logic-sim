@@ -77,10 +77,11 @@ await withBrowser(async (page, _version, origin) => {
   await readProbe('0000X0X1');
   await mode.selectOption('one');
   await readProbe('1111X0X1');
-  await page.locator('#undo').click();
+  const modifier = await page.evaluate(() => /Mac|iPhone|iPad/.test(navigator.platform) ? 'Meta' : 'Control');
+  await mode.press(modifier + '+z');
   await readProbe('0000X0X1');
   assert.equal(await mode.inputValue(), 'zero');
-  await page.locator('#redo').click();
+  await mode.press(modifier + '+Shift+z');
   await readProbe('1111X0X1');
   await edit(outputBits, '2');
   await readProbe('X1');
