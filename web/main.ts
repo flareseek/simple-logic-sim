@@ -11,7 +11,7 @@ import {
   normalizeValue, pinWidths, rebasePoint, resizeComponent, resizeMemory, resolvedDrainSignals, rotateComponents,
   setGateLocation, setTransistorType, supportsInputCount, topology, validateDocument,
 } from './model'
-import type { Component, CircuitDocument, Kind, Point } from './model'
+import type { Component, CircuitDocument, Endpoint, Kind, Point } from './model'
 import { Simulation, type Result } from './simulation'
 
 function el<T extends HTMLElement = HTMLElement>(id: string): T {
@@ -36,6 +36,7 @@ let pendingCopy: Promise<boolean> | undefined
 let tool: 'select' | 'wire' | 'pan' | Kind = 'select'
 let values: Record<string, string[]> = Object.create(null)
 let drainSignals = new Map<string, string>()
+let wireSources = new Map<string, Endpoint>()
 const drainsBySignal = new Map<string, string[]>()
 const monitor = new Map<string, { row: HTMLButtonElement; label: HTMLElement; output: HTMLElement }>()
 let lastResult: Result | undefined
@@ -707,7 +708,9 @@ function renderStatus() {
   badge.querySelector('span')!.textContent = failed ? 'Stopped' : oscillating ? 'Oscillating' : running ? 'Running' : 'Paused'
   const run = el<HTMLButtonElement>('run')
   const action = failed ? (lastResult ? 'Restart' : 'Retry') : running ? 'Pause' : 'Run'
-  run.innerHTML = icon(running ? 'pause' : 'play', 17) + '<span>' + action + '</span>'
+  // Keep the pointer target attached if an edge completes while Pause is pressed.
+  if (run.querySelector('span')!.textContent !== action)
+    run.innerHTML = icon(running ? 'pause' : 'play', 17) + '<span>' + action + '</span>'
   if (failed && lastResult) run.title = 'Restart from the current inputs and reset the clock and stored signals.'
   else run.removeAttribute('title')
   el<HTMLButtonElement>('step').disabled = failed || running || !lastResult || oscillating
@@ -770,7 +773,8 @@ function loadTopology(next: CircuitDocument) {
 }
 
 async function installCircuit(checked: CircuitDocument, mode: 'initial' | 'open' | 'edit' | 'restart') {
-  const circuit = topology(checked)
+  const nextWireSources = new Map<string, Endpoint>()
+  const circuit = topology(checked, nextWireSources)
   let result: Result
   try {
     result = await simulation.send({ op: mode === 'edit' && lastResult ? 'edit' : 'load', circuit })
@@ -795,6 +799,7 @@ async function installCircuit(checked: CircuitDocument, mode: 'initial' | 'open'
     if (memoryDialog.open) memoryDialog.close()
   }
   doc = checked
+  wireSources = nextWireSources
   drainSignals = resolvedDrainSignals(circuit)
   drainsBySignal.clear()
   for (const [drain, id] of drainSignals) {
@@ -817,7 +822,7 @@ async function installCircuit(checked: CircuitDocument, mode: 'initial' | 'open'
 }
 
 function displayDocument(preserveInteraction: boolean) {
-  view.setCircuit(doc, preserveInteraction, drainSignals)
+  view.setCircuit(doc, preserveInteraction, wireSources)
   view.setSelection(selected)
   el('empty').hidden = !!doc.nodes.length || tool !== 'select'
   el('project-title').textContent = doc.name

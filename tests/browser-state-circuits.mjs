@@ -98,4 +98,21 @@ await withBrowser(async (page, _version, origin) => {
     console.log(design.name + ': placed ' + design.nodes.length + ' components and wired ' +
       design.wires.length + ' connections. All monitor readings matched on the canvas build and the linked example.');
   }
+
+  const buffered = structuredClone(gatedSr);
+  const gates = buffered.nodes.filter(n => n.kind === 'NOR');
+  for (const [i, gate] of gates.entries()) {
+    const feedback = buffered.wires.find(w => w.from.node === gate.id && w.to.node === gates[1 - i].id);
+    const buffer = { id: 'buf' + i, kind: 'Buffer', label: 'Return ' + i, width: 1, x: 720, y: i ? 552 : 252 };
+    buffered.nodes.push(buffer);
+    buffered.wires.push({ from: feedback.from, to: { node: buffer.id, pin: 0 }, points: [] });
+    feedback.from = { node: buffer.id, pin: 0 };
+    feedback.points = [];
+  }
+  await build(buffered);
+  await step('1'); await outputs('1', '0', 'buffered latch sets Q');
+  await setInput('R (Reset)', '1'); await outputs('0', '0', 'both NOR controls asserted');
+  await step('0'); await outputs('X', 'X', 'simultaneous release through buffered feedback');
+  await setInput('R (Reset)', '0'); await step('1'); await outputs('1', '0', 'set recovers the buffered latch');
+  await setInput('S (Set)', '0'); await outputs('1', '0', 'buffered latch retains its recovered value');
 });

@@ -171,7 +171,7 @@ export class CircuitCanvas {
   private sharedPaintOrder = new Map<string, number>()
   private junctions: Junction[] = []
   private sources = new Map<string, Endpoint>()
-  private drainSignals: ReadonlyMap<string, string> = new Map()
+  private wireSources: ReadonlyMap<string, Endpoint> = new Map()
   private visibleNodes: Placed[] = []
   private visibleLines: Line[] = []
   private visibleTraces: Trace[] = []
@@ -266,14 +266,14 @@ export class CircuitCanvas {
     this.render()
   }
 
-  setCircuit(doc: CircuitDocument, preserveInteraction = false, drainSignals?: ReadonlyMap<string, string>) {
+  setCircuit(doc: CircuitDocument, preserveInteraction = false, wireSources?: ReadonlyMap<string, Endpoint>) {
     const selected =
       preserveInteraction && this.selectedWire !== null
         ? this.lines.find((line) => line.index === this.selectedWire)?.wire
         : undefined
     this.doc = doc
-    if (drainSignals) this.drainSignals = drainSignals
-    else if (!preserveInteraction) this.drainSignals = new Map()
+    if (wireSources) this.wireSources = wireSources
+    else if (!preserveInteraction) this.wireSources = new Map()
     this.items.clear()
     for (const node of doc.nodes) this.items.set(node.id, this.makeItem(node))
     this.selectedWire = null
@@ -478,8 +478,13 @@ export class CircuitCanvas {
     })
   }
 
+  private netSource(source: Endpoint) {
+    return this.wireSources.get(source.node) ?? source
+  }
+
   private netKey(source: Endpoint) {
-    return JSON.stringify([this.drainSignals.get(source.node) ?? source.node, source.pin])
+    const { node, pin } = this.netSource(source)
+    return JSON.stringify([node, pin])
   }
 
   private widthsMatch(a: Pin, b: Pin) {
@@ -1213,7 +1218,9 @@ export class CircuitCanvas {
         !same(this.autoWire.start, start)) {
       // A new branch must leave its own trunk at the chosen tap, including
       // when the tapped segment turns a corner there.
-      const tracks = this.traces.filter(trace => axis || !samePin(trace.source, from)).map(trace => trace.path)
+      const driver = this.netSource(from)
+      const tracks = this.traces.filter(trace => axis || !samePin(this.netSource(trace.source), driver))
+        .map(trace => trace.path)
       const obstacles = placed ? [...this.obstacles, routingBounds(placed)] : this.obstacles
       const path = axis
         ? autoBranch(start, axis, to, obstacles, tracks)

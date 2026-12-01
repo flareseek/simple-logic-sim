@@ -1930,6 +1930,51 @@ fn simultaneous_nor_latch_release_loses_only_the_ambiguous_bits() {
 }
 
 #[test]
+fn buffered_sr_latches_resolve_only_the_lanes_released_together() {
+    for (kind, asserted, neutral) in [("NOR", "11", "00"), ("NAND", "00", "11")] {
+        for paths in [[0, 1], [1, 1], [1, 3]] {
+            let mut nodes = vec![
+                input("s", asserted),
+                input("r", asserted),
+                node("q", kind, 2),
+                node("nq", kind, 2),
+            ];
+            let mut wires = vec![wire("r", 0, "q", 0), wire("s", 0, "nq", 0)];
+            for ((source, target), depth) in [("q", "nq"), ("nq", "q")].into_iter().zip(paths) {
+                let mut last = source.to_owned();
+                for index in 0..depth {
+                    let id = format!("{source}-{index}");
+                    nodes.push(node(&id, "Buffer", 2));
+                    wires.push(wire(&last, 0, &id, 0));
+                    last = id;
+                }
+                wires.push(wire(&last, 0, target, 1));
+            }
+            let mut run = Run::new(nodes, wires);
+            assert_eq!(run.settle(1).0["status"], "stable");
+            assert_eq!((run.value("q"), run.value("nq")), (neutral, neutral));
+            // The high lane remains set while both controls of the low lane release.
+            let partial_set = if kind == "NOR" { "10" } else { "01" };
+            run.set("s", partial_set);
+            run.set("r", neutral);
+            assert_eq!(run.settle(1).0["status"], "stable", "{kind} {paths:?}");
+            let expected = if kind == "NOR" {
+                ("1X", "0X")
+            } else {
+                ("0X", "1X")
+            };
+            assert_eq!((run.value("q"), run.value("nq")), expected);
+            run.set("r", asserted);
+            run.set("s", neutral);
+            run.settle(1);
+            run.set("r", neutral);
+            assert_eq!(run.settle(1).0["status"], "stable");
+            assert_eq!((run.value("q"), run.value("nq")), (neutral, asserted));
+        }
+    }
+}
+
+#[test]
 fn releasing_both_active_low_nand_latch_inputs_yields_an_unknown_bit() {
     let mut run = Run::new(
         vec![
@@ -2291,8 +2336,8 @@ fn a_canceled_xor_return_allows_an_sr_latch_to_resolve_a_simultaneous_release() 
 
 #[test]
 fn gated_jk_feedback_with_both_controls_high_keeps_racing() {
-    let mut run = Run::new(
-        vec![
+    for buffered in [false, true] {
+        let mut nodes = vec![
             input("jk", "0"),
             input("reset", "1"),
             node("r", "AND", 1),
@@ -2300,8 +2345,8 @@ fn gated_jk_feedback_with_both_controls_high_keeps_racing() {
             node("force", "OR", 1),
             node("q", "NOR", 1),
             node("nq", "NOR", 1),
-        ],
-        vec![
+        ];
+        let mut wires = vec![
             wire("jk", 0, "r", 0),
             wire("q", 0, "r", 1),
             wire("jk", 0, "s", 0),
@@ -2309,18 +2354,27 @@ fn gated_jk_feedback_with_both_controls_high_keeps_racing() {
             wire("r", 0, "force", 0),
             wire("reset", 0, "force", 1),
             wire("force", 0, "q", 0),
-            wire("nq", 0, "q", 1),
             wire("s", 0, "nq", 0),
-            wire("q", 0, "nq", 1),
-        ],
-    );
-    assert_eq!(run.settle(1).0["status"], "stable");
-    run.set("reset", "0");
-    assert_eq!(run.settle(1).0["status"], "stable");
-    assert_eq!(run.value("q"), "0");
-    assert_eq!(run.value("nq"), "1");
-    run.set("jk", "1");
-    assert_eq!(run.settle(1).0["status"], "oscillating");
+        ];
+        for (source, target) in [("q", "nq"), ("nq", "q")] {
+            if buffered {
+                let id = format!("buffer-{source}");
+                nodes.push(node(&id, "Buffer", 1));
+                wires.push(wire(source, 0, &id, 0));
+                wires.push(wire(&id, 0, target, 1));
+            } else {
+                wires.push(wire(source, 0, target, 1));
+            }
+        }
+        let mut run = Run::new(nodes, wires);
+        assert_eq!(run.settle(1).0["status"], "stable");
+        run.set("reset", "0");
+        assert_eq!(run.settle(1).0["status"], "stable");
+        assert_eq!(run.value("q"), "0");
+        assert_eq!(run.value("nq"), "1");
+        run.set("jk", "1");
+        assert_eq!(run.settle(1).0["status"], "oscillating");
+    }
 }
 
 #[test]

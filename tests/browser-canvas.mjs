@@ -459,6 +459,20 @@ await withBrowser(async (page, _version, origin) => {
   assert.deepEqual((await latest('select')).ids, ['u'], 'clicking the visible body selects it above a hidden pin')
   const probeNode = { ...v, kind: 'Probe' }
   const probeTool = () => page.evaluate(() => view.setTool('Probe'))
+  const tunnelFork = await page.evaluate(async ({ source, sink }) => {
+    const { topology } = await import('/web/model.ts')
+    const tunnel = { ...sink, id: 't', kind: 'Tunnel', label: 'T', y: source.y }
+    const doc = { version: 1, name: 'Tunnel fork', nodes: [source, tunnel, sink], wires: [
+      { from: { node: source.id, pin: 0 }, to: { node: tunnel.id, pin: 0 }, points: [] },
+      { from: { node: tunnel.id, pin: 0 }, to: { node: sink.id, pin: 0 },
+        points: [{ x: 288, y: source.y }, { x: 288, y: sink.y }] },
+    ] }
+    const aliases = new Map()
+    topology(doc, aliases)
+    view.setCircuit(doc, false, aliases)
+    return view.junctions.map(({ x, y }) => [x, y])
+  }, { source: a, sink: probeNode })
+  assert.deepEqual(tunnelFork, [[288, a.y]], 'the common trunk feeding a tunnel and its wired probe shows a junction')
   const busSource = { ...a, width: 4, value: '10X1' }
   const busSink = { ...u, width: 4 }
   const draftStroke = () => page.evaluate(() => window.previewStroke)

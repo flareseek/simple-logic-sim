@@ -112,8 +112,9 @@ export function normalizeValue(raw: string, width: number): string {
   const trimmed = raw.trim()
   const text = trimmed.toUpperCase()
   let bits = text.replace(/^0B/, '')
-  // A leading 0X can also be two binary digits, as in the bus value 0X01.
-  if (trimmed.startsWith('0x') || (text.startsWith('0X') && /[2-9A-F]/.test(text.slice(2)))) {
+  // "0X01" can be binary. Prefer that reading when its X still fits on the bus.
+  const uppercaseHex = trimmed.startsWith('0X') && (text.length - 1 > width || /[2-9A-F]/.test(text.slice(2)))
+  if (trimmed.startsWith('0x') || uppercaseHex) {
     if (!/^[0-9A-FXZ]+$/.test(text.slice(2))) throw Error('Use hexadecimal digits after 0x.')
     bits = [...text.slice(2)]
       .map((c) => (c === 'X' || c === 'Z' ? c.repeat(4) : parseInt(c, 16).toString(2).padStart(4, '0')))
@@ -589,7 +590,9 @@ interface EngineCircuit {
   wires: { from: Endpoint; to: Endpoint }[]
 }
 
-export function topology(doc: CircuitDocument): EngineCircuit {
+/** Optionally collect the source pin that identifies each shared physical net on the canvas. */
+export function topology(doc: CircuitDocument, wireSources?: Map<string, Endpoint>): EngineCircuit {
+  wireSources?.clear()
   const nodes: EngineNode[] = doc.nodes.map(({ id, kind, width, inputCount, inputWidth, extensionType, transistorType,
     flipFlopType, addressBits, contents, value }) => ({
     id,
@@ -621,9 +624,14 @@ export function topology(doc: CircuitDocument): EngineCircuit {
     let driver = net.drivers[0]
     if (!driver) {
       const tunnels = net.sinks.filter(e => byId.get(e.node)!.kind === 'Tunnel')
-      if (tunnels.length === net.sinks.length) continue
+      const first = tunnels.reduce((a, b) => a.node < b.node ? a : b)
+      if (tunnels.length === net.sinks.length) {
+        if (wireSources && tunnels.length > 1)
+          for (const tunnel of tunnels) wireSources.set(tunnel.node, first)
+        continue
+      }
       // A pin wired to an undriven tunnel reads X even when it has a different disconnected default.
-      const id = internalId('@undriven:' + tunnels.map(e => e.node).sort()[0])
+      const id = internalId('@undriven:' + first.node)
       const width = net.width!
       nodes.push({ id, kind: 'Input', width, value: 'X'.repeat(width) })
       driver = { node: id, pin: 0 }
@@ -633,10 +641,16 @@ export function topology(doc: CircuitDocument): EngineCircuit {
       // One physical drain belongs to exactly one net, even when it has many wires.
       const id = internalId('@resolved:' + net.drivers[0].node)
       nodes.push({ id, kind: 'Resolved Net', width: net.width!, inputCount: net.drivers.length })
-      net.drivers.forEach((from, pin) => wires.push({ from, to: { node: id, pin } }))
       driver = { node: id, pin: 0 }
+      net.drivers.forEach((from, pin) => {
+        wires.push({ from, to: { node: id, pin } })
+        wireSources?.set(from.node, driver)
+      })
     }
-    for (const to of net.sinks) wires.push({ from: driver, to })
+    for (const to of net.sinks) {
+      wires.push({ from: driver, to })
+      if (wireSources && byId.get(to.node)!.kind === 'Tunnel') wireSources.set(to.node, driver)
+    }
   }
   return { nodes, wires }
 }

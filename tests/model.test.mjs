@@ -37,6 +37,13 @@ test('uppercase hexadecimal input accepts unambiguous digits and preserves binar
   assert.equal(normalizeValue('0X01', 4), '0X01')
   assert.throws(() => normalizeValue('0X1FF', 8), /width/i)
 })
+test('uppercase hexadecimal inputs with 0 and 1 work when their binary spelling exceeds the bus', () => {
+  assert.equal(normalizeValue('0X1', 1), '1')
+  assert.equal(normalizeValue('0X01', 2), '01')
+  assert.equal(normalizeValue('0X01', 3), 'X01')
+  assert.equal(normalizeValue('0X0', 2), 'X0')
+  assert.throws(() => normalizeValue('0X11', 2), /exceeds/)
+})
 test('wide buses preserve bit 127 and partial unknowns through file and pin validation', () => {
   const value = normalizeValue('0x8' + '0'.repeat(15) + 'X' + 'F'.repeat(15), 128)
   assert.equal(value, '1' + '0'.repeat(63) + 'XXXX' + '1'.repeat(60))
@@ -389,6 +396,23 @@ test('physical tunnel links join named nets transitively regardless of wire dire
   assert.equal(doc.wires.length, 5)
 })
 
+test('wire branches share a source across tunnels and retain distinct splitter pins and floating nets', () => {
+  const doc = { ...circuit(), nodes: [
+    component('split', 'Splitter', 4), tunnel('tx', 'High'), tunnel('rx', 'High'), tunnel('low', 'Low'),
+    tunnel('a', 'Float'), tunnel('b', 'Float'), tunnel('c', ''), tunnel('separate', ''),
+    component('q', 'Probe'),
+  ], wires: [line('split', 'tx', 3), line('split', 'low'), line('b', 'c'), line('separate', 'q')] }
+  const sources = new Map()
+  topology(validateDocument(doc), sources)
+  assert.deepEqual(sources.get('tx'), endpoint('split', 3))
+  assert.deepEqual(sources.get('rx'), endpoint('split', 3))
+  assert.deepEqual(sources.get('low'), endpoint('split'))
+  assert.deepEqual(sources.get('a'), endpoint('a'))
+  assert.deepEqual(sources.get('b'), sources.get('a'))
+  assert.deepEqual(sources.get('c'), sources.get('a'))
+  assert.notDeepEqual(sources.get('separate'), sources.get('a'))
+})
+
 test('tunnels diagnose width conflicts, invalid pins and duplicate physical wires', () => {
   const doc = { ...circuit(), nodes: [tunnel('a', 'DATA', 4), tunnel('b', 'DATA', 8)] }
   assert.throws(() => validateDocument(doc), /width|bits/i)
@@ -449,7 +473,8 @@ test('joined transistor drains resolve once across shared inputs, tunnels, and e
   const saved = validateDocument(JSON.parse(JSON.stringify(doc)))
   assert.deepEqual(saved.wires, doc.wires)
   assert.equal(saved.nodes.find(n => n.id === 'tap').width, 4)
-  const compiled = topology(saved)
+  const wireSources = new Map()
+  const compiled = topology(saved, wireSources)
   const [joined] = compiled.nodes.filter(n => n.kind === 'Resolved Net')
   assert(joined)
   assert.equal(joined.width, 4)
@@ -461,6 +486,7 @@ test('joined transistor drains resolve once across shared inputs, tunnels, and e
     ['a', 'next', 'q', 'remote', 'remote sink', 'tap'])
   const aliases = resolvedDrainSignals(compiled)
   for (const id of ['p', 'n', 'n2', 'a', 'remote']) assert.equal(aliases.get(id), joined.id)
+  for (const id of ['p', 'n', 'n2', 'a', 'remote']) assert.deepEqual(wireSources.get(id), endpoint(joined.id))
   assert.equal(aliases.has('next'), false, 'a transistor source is electrically separate from its drain')
   const reversed = topology({ ...saved, wires: [...saved.wires].reverse() })
   assert.deepEqual(reversed.nodes.find(n => n.kind === 'Resolved Net'), joined)

@@ -767,9 +767,16 @@ await withBrowser(async (page, _version, origin) => {
   await signal('clk', '1');
   await page.clock.runFor(199);
   assert.equal(await el('#edge-count').textContent(), 'Edge 1');
+  const pauseLabel = await el('#run span').boundingBox();
+  await page.mouse.move(pauseLabel.x + pauseLabel.width / 2, pauseLabel.y + pauseLabel.height / 2);
+  await page.mouse.down();
   await page.clock.runFor(1);
   await textIs('#edge-count', 'Edge 2');
   await signal('clk', '0');
+  await page.mouse.up();
+  assert.equal(await el('#run span').textContent(), 'Run', 'Pause registers a click spanning a clock edge');
+  await page.clock.runFor(500);
+  assert.equal(await el('#edge-count').textContent(), 'Edge 2');
 
   assert.deepEqual(errors, []);
   console.log('Browser editor passed placement, wiring, group moves, file round trips, latch retention, clock and feedback checks.');

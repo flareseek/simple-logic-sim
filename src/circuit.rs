@@ -343,6 +343,8 @@ pub(crate) struct Circuit {
     pub(crate) feedback: Vec<Option<usize>>,
     // Output pin -> (cross-coupled peer, isolated at the component level).
     latch_peers: HashMap<usize, Vec<(usize, bool)>>,
+    // Buffered feedback pin -> the NAND/NOR output driving its buffer chain.
+    latch_buffer_sources: HashMap<usize, usize>,
     latch_groups: HashMap<usize, Vec<usize>>,
 }
 
@@ -516,6 +518,7 @@ impl Circuit {
         }
         let mut feedback = vec![None; nodes.len()];
         let mut latch_peers = HashMap::new();
+        let mut latch_buffer_sources = HashMap::new();
         let mut latch_groups = HashMap::new();
         visit_feedback_components(
             nodes.len(),
@@ -531,23 +534,48 @@ impl Circuit {
                 for &i in component {
                     feedback[i] = Some(component[0]);
                 }
+                // Buffers delay transitions without changing the stored logic
+                // level. Follow their fanout once, stopping at every other gate.
+                let mut chain = Vec::new();
+                for &i in component {
+                    let gate = &nodes[i];
+                    if matches!(gate.kind, Kind::Nand | Kind::Nor) {
+                        chain.push(gate.first);
+                        while let Some(slot) = chain.pop() {
+                            for &(sink, _) in &sinks[slot] {
+                                let next = &nodes[sink];
+                                if next.kind == Kind::Buffer && feedback[sink] == Some(component[0])
+                                {
+                                    latch_buffer_sources.insert(next.first, gate.first);
+                                    chain.push(next.first);
+                                }
+                            }
+                        }
+                    }
+                }
+                let origin = |slot| latch_buffer_sources.get(&slot).copied().unwrap_or(slot);
+                let isolated = component
+                    .iter()
+                    .filter(|&&i| nodes[i].kind != Kind::Buffer)
+                    .count()
+                    == 2;
                 for &i in component {
                     let node = &nodes[i];
                     if !matches!(node.kind, Kind::Nand | Kind::Nor) {
                         continue;
                     }
                     for &slot in node.inputs.iter().flatten() {
-                        let peer = owners[slot];
-                        if is_latch_pair(node, &nodes[peer]) {
+                        let peer = owners[origin(slot)];
+                        if is_latch_pair(node, &nodes[peer], &origin) {
                             let peers = latch_peers.entry(node.first).or_insert_with(Vec::new);
-                            let pair = (peer, component.len() == 2);
+                            let pair = (peer, isolated);
                             if !peers.contains(&pair) {
                                 peers.push(pair);
                             }
                         }
                     }
                 }
-                if component.len() > 2
+                if !isolated
                     && component
                         .iter()
                         .any(|&i| latch_peers.contains_key(&nodes[i].first))
@@ -564,6 +592,7 @@ impl Circuit {
             owners,
             feedback,
             latch_peers,
+            latch_buffer_sources,
             latch_groups,
         })
     }
@@ -1190,7 +1219,9 @@ impl Circuit {
                 gate.inputs
                     .iter()
                     .flatten()
-                    .filter(|&&s| s != peer.first)
+                    .filter(|&&s| {
+                        s != peer.first && self.latch_buffer_sources.get(&s) != Some(&peer.first)
+                    })
                     .map(|&s| (s, bit)),
             );
         }
@@ -1340,14 +1371,15 @@ impl Circuit {
     }
 }
 
-fn is_latch_pair(a: &Node, b: &Node) -> bool {
+fn is_latch_pair(a: &Node, b: &Node, origin: &impl Fn(usize) -> usize) -> bool {
     if a.kind != b.kind || !matches!(a.kind, Kind::Nor | Kind::Nand) {
         return false;
     }
     let cross_coupled = |gate: &Node, peer: &Node| {
-        !gate.inputs.contains(&Some(gate.first))
-            && gate.inputs.contains(&Some(peer.first))
-            && gate.inputs.iter().any(|&slot| slot != Some(peer.first))
+        let mut inputs = gate.inputs.iter().map(|slot| slot.map(origin));
+        !inputs.clone().any(|s| s == Some(gate.first))
+            && inputs.clone().any(|s| s == Some(peer.first))
+            && inputs.any(|s| s != Some(peer.first))
     };
     cross_coupled(a, b) && cross_coupled(b, a)
 }
