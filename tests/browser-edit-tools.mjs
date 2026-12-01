@@ -26,8 +26,15 @@ await withBrowser(async (page, _version, origin) => {
     });
     await page.getByRole('heading', { name: doc.name, exact: true }).waitFor();
   }
+  const recentDownloads = [];
   async function save() {
+    // Chromium can drop the eleventh download within a second, even with a user click.
+    if (recentDownloads.length === 10) {
+      const delay = recentDownloads.shift() + 1000 - performance.now();
+      if (delay > 0) await new Promise(resolve => setTimeout(resolve, delay));
+    }
     const [download] = await Promise.all([page.waitForEvent('download'), page.locator('#save').click()]);
+    recentDownloads.push(performance.now());
     const chunks = [];
     for await (const chunk of await download.createReadStream()) chunks.push(chunk);
     return JSON.parse(Buffer.concat(chunks));
