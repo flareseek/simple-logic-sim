@@ -37,6 +37,11 @@ Open the local URL printed by Vite. The build script installs the Rust WASM targ
 - Scroll with two fingers to pan in any direction. Pinch to zoom around the pointer. With a mouse, use Ctrl+wheel to zoom or Shift+wheel to scroll horizontally. Space-drag also pans, and F fits the whole circuit. V selects, W wires, and H pans.
 - **Save** downloads a versioned `.logic.json` file containing the layout, input settings and routed connections. **Open** validates the file, starts clocks low and recomputes from unknown internal signals. Moving a component preserves its live signals. Renaming a tunnel updates its connections immediately.
 
+## Buffer examples
+
+- In **Examples → Buffered bus receiver**, the 8-bit input starts at `0xA5`. Set **Drive enable** to 0. **Raw bus** reads `ZZZZZZZZ` and **Received byte** reads `XXXXXXXX`. Set it back to 1 to see the data and its two end bits again.
+- In **Examples → Buffered clock pipeline**, press **Step** once. Q1 captures `1010` and Q2 holds `0000`. Change **Data** to `0011` while the clock is high. Both outputs hold through the next falling edge. On the following rising edge, Q1 captures `0011` and Q2 captures the previous `1010`.
+
 ## Memory
 
 - **Flip-Flop** stores one bit and provides Q and its complement. Choose D to capture data, T to toggle when T is high, JK to set, reset, or toggle, or SR to set or reset. Asserting S and R together on a rising edge produces `X`.

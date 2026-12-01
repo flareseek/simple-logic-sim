@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "name": "Buffered clock pipeline",
+  "nodes": [
+    { "id": "data", "kind": "Input", "label": "Data", "width": 4, "value": "1010", "x": 84, "y": 156 },
+    { "id": "clock", "kind": "Clock", "label": "Clock", "width": 1, "x": 84, "y": 336 },
+    { "id": "clock-buffer", "kind": "Buffer", "label": "Clock buffer", "width": 1, "x": 240, "y": 336 },
+    { "id": "stage1", "kind": "Register", "label": "Stage 1", "width": 4, "x": 432, "y": 192 },
+    { "id": "stage2", "kind": "Register", "label": "Stage 2", "width": 4, "x": 684, "y": 228 },
+    { "id": "q1", "kind": "Output", "label": "Q1", "width": 4, "x": 684, "y": 84 },
+    { "id": "q2", "kind": "Output", "label": "Q2", "width": 4, "x": 912, "y": 228 },
+    { "id": "buffered-clock", "kind": "Probe", "label": "Buffered clock", "width": 1, "x": 912, "y": 336 }
+  ],
+  "wires": [
+    { "from": { "node": "data", "pin": 0 }, "to": { "node": "stage1", "pin": 0 }, "points": [] },
+    { "from": { "node": "stage1", "pin": 0 }, "to": { "node": "stage2", "pin": 0 }, "points": [] },
+    { "from": { "node": "stage1", "pin": 0 }, "to": { "node": "q1", "pin": 0 }, "points": [{ "x": 540, "y": 192 }, { "x": 540, "y": 84 }] },
+    { "from": { "node": "stage2", "pin": 0 }, "to": { "node": "q2", "pin": 0 }, "points": [] },
+    { "from": { "node": "clock", "pin": 0 }, "to": { "node": "clock-buffer", "pin": 0 }, "points": [] },
+    { "from": { "node": "clock-buffer", "pin": 0 }, "to": { "node": "buffered-clock", "pin": 0 }, "points": [] },
+    { "from": { "node": "clock-buffer", "pin": 0 }, "to": { "node": "stage1", "pin": 1 }, "points": [{ "x": 324, "y": 336 }, { "x": 324, "y": 180 }] },
+    { "from": { "node": "clock-buffer", "pin": 0 }, "to": { "node": "stage2", "pin": 1 }, "points": [{ "x": 588, "y": 336 }, { "x": 588, "y": 216 }] }
+  ]
+}

@@ -20,6 +20,17 @@ await withBrowser(async (page, _version, origin) => {
   const output = value => page.locator('[data-signal="q"]').getByText(value, { exact: true }).waitFor();
   const tool = name => page.locator('[data-tool="' + name + '"]').click();
 
+  // Open the saved demonstrations through the editor and observe their initial outputs.
+  for (const [id, readings] of [
+    ['buffer-bus-receiver', { raw: '10100101', received: '10100101', msb: '1', lsb: '1' }],
+    ['buffer-clock-pipeline', { q1: '0000', q2: '0000' }],
+  ]) {
+    await page.locator('#examples').click();
+    await page.locator('[data-example="' + id + '"]').click();
+    for (const [node, expected] of Object.entries(readings))
+      await page.locator('[data-signal="' + node + '"]').getByText(expected, { exact: true }).waitFor();
+  }
+
   async function open(doc) {
     await page.locator('#file').setInputFiles({
       name: 'gate.logic.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(doc)),

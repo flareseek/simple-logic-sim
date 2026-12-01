@@ -6,6 +6,7 @@ await withBrowser(async (page, _version, origin) => {
     const { openSimulator } = await import('/bench/worker-client.js');
     const { adder, latch } = await import('/web/examples.ts');
     const { checkAdder } = await import('/tests/browser-adder.mjs');
+    const { checkBufferExamples } = await import('/tests/browser-buffer-cases.mjs');
     const sim = openSimulator();
     let values = Object.create(null), checks = 0;
     function equal(actual, expected, description) {
@@ -49,6 +50,9 @@ await withBrowser(async (page, _version, origin) => {
       }
     }
     try {
+      await checkBufferExamples({
+        load, input, pin, step: () => send({ op: 'step' }), edit: circuit => send({ op: 'edit', circuit }),
+      });
       await load(gates(1, '0', '0'));
       for (const a of alphabet) {
         await input('a', a);
@@ -175,7 +179,7 @@ await withBrowser(async (page, _version, origin) => {
       return checks;
     } finally { sim.close(); }
   });
-  console.log('Browser WASM/Worker passed ' + result + ' assertions, including all 512 adder inputs and a two-stage shift register.');
+  console.log('Browser WASM/Worker passed ' + result + ' assertions, including all 512 adder inputs, 256 bus bytes, and buffered clock capture.');
 
   const el = selector => page.locator(selector);
   const textIs = (selector, text) => el(selector).getByText(text, {exact: true}).waitFor();

@@ -4,6 +4,8 @@ import dLatch from '../examples/d-latch.logic.json';
 import dFlipFlop from '../examples/d-flip-flop.logic.json';
 import cmosInverter from '../examples/cmos-inverter.logic.json';
 import romToRam from '../examples/rom-to-ram.logic.json';
+import bufferBusReceiver from '../examples/buffer-bus-receiver.logic.json';
+import bufferClockPipeline from '../examples/buffer-clock-pipeline.logic.json';
 
 export function exampleDocument(id: string | null | undefined) {
   switch (id) {
@@ -12,6 +14,8 @@ export function exampleDocument(id: string | null | undefined) {
     case 'd-flip-flop': return dFlipFlop;
     case 'cmos-inverter': return cmosInverter;
     case 'rom-to-ram': return romToRam;
+    case 'buffer-bus-receiver': return bufferBusReceiver;
+    case 'buffer-clock-pipeline': return bufferClockPipeline;
     case 'adder': return adder();
     case 'latch': return latch();
   }

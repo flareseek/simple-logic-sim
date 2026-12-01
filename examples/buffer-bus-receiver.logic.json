@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "name": "Buffered bus receiver",
+  "nodes": [
+    { "id": "data", "kind": "Input", "label": "Data", "width": 8, "value": "10100101", "x": 96, "y": 240 },
+    { "id": "enable", "kind": "Input", "label": "Drive enable", "width": 1, "value": "1", "x": 96, "y": 108 },
+    { "id": "driver", "kind": "Transistor", "label": "Bus driver", "width": 8, "transistorType": "n", "gateLocation": "top", "x": 264, "y": 240 },
+    { "id": "raw", "kind": "Probe", "label": "Raw bus", "width": 8, "x": 480, "y": 108 },
+    { "id": "buffer", "kind": "Buffer", "label": "Receiver", "width": 8, "x": 480, "y": 240 },
+    { "id": "received", "kind": "Output", "label": "Received byte", "width": 8, "x": 792, "y": 108 },
+    { "id": "split", "kind": "Splitter", "label": "Bit breakout", "width": 8, "x": 720, "y": 240 },
+    { "id": "lsb", "kind": "Output", "label": "Bit 0 (LSB)", "width": 1, "x": 960, "y": 156 },
+    { "id": "msb", "kind": "Output", "label": "Bit 7 (MSB)", "width": 1, "x": 960, "y": 324 }
+  ],
+  "wires": [
+    { "from": { "node": "data", "pin": 0 }, "to": { "node": "driver", "pin": 0 }, "points": [] },
+    { "from": { "node": "enable", "pin": 0 }, "to": { "node": "driver", "pin": 1 }, "points": [{ "x": 264, "y": 108 }] },
+    { "from": { "node": "driver", "pin": 0 }, "to": { "node": "buffer", "pin": 0 }, "points": [] },
+    { "from": { "node": "driver", "pin": 0 }, "to": { "node": "raw", "pin": 0 }, "points": [{ "x": 360, "y": 240 }, { "x": 360, "y": 108 }] },
+    { "from": { "node": "buffer", "pin": 0 }, "to": { "node": "split", "pin": 0 }, "points": [] },
+    { "from": { "node": "buffer", "pin": 0 }, "to": { "node": "received", "pin": 0 }, "points": [{ "x": 600, "y": 240 }, { "x": 600, "y": 108 }] },
+    { "from": { "node": "split", "pin": 0 }, "to": { "node": "lsb", "pin": 0 }, "points": [] },
+    { "from": { "node": "split", "pin": 7 }, "to": { "node": "msb", "pin": 0 }, "points": [] }
+  ]
+}
