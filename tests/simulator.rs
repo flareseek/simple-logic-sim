@@ -344,38 +344,43 @@ fn newly_closing_an_enabled_return_through_a_shared_drain_starts_unknown() {
 }
 
 #[test]
-fn feedback_diagnostics_follow_a_single_gate_bit_across_a_wide_transistor() {
-    let mut run = Run::new(
-        vec![
-            input("enable", "0"),
-            input("vdd", &"1".repeat(128)),
-            input("gnd", &"0".repeat(128)),
-            node("control", "AND", 1),
-            node("p", "Transistor", 128),
-            json!({"id":"n","kind":"Transistor","width":128,"transistorType":"n"}),
-            gate("drain", "Resolved Net", 128, 2),
-            node("split", "Splitter", 128),
-        ],
-        vec![
-            wire("enable", 0, "control", 0),
-            wire("split", 127, "control", 1),
-            wire("vdd", 0, "p", 0),
-            wire("gnd", 0, "n", 0),
-            wire("control", 0, "p", 1),
-            wire("control", 0, "n", 1),
-            wire("p", 0, "drain", 0),
-            wire("n", 0, "drain", 1),
-            wire("drain", 0, "split", 0),
-        ],
-    );
-    assert_eq!(run.settle(16).0["status"], "stable");
-    assert_eq!(run.value("drain"), "1".repeat(128));
-    run.set("enable", "1");
-    let report = run.settle(16).0;
-    assert_eq!(
-        report["loopNodes"],
-        json!(["control", "p", "n", "drain", "split"])
-    );
+fn feedback_diagnostics_follow_a_single_control_across_wide_bus_drivers() {
+    for low_driver in [
+        json!({"id":"n","kind":"Transistor","width":128,"transistorType":"n"}),
+        node("n", "Controlled Buffer", 128),
+    ] {
+        let mut run = Run::new(
+            vec![
+                input("enable", "0"),
+                input("vdd", &"1".repeat(128)),
+                input("gnd", &"0".repeat(128)),
+                node("control", "AND", 1),
+                node("p", "Transistor", 128),
+                low_driver,
+                gate("drain", "Resolved Net", 128, 2),
+                node("split", "Splitter", 128),
+            ],
+            vec![
+                wire("enable", 0, "control", 0),
+                wire("split", 127, "control", 1),
+                wire("vdd", 0, "p", 0),
+                wire("gnd", 0, "n", 0),
+                wire("control", 0, "p", 1),
+                wire("control", 0, "n", 1),
+                wire("p", 0, "drain", 0),
+                wire("n", 0, "drain", 1),
+                wire("drain", 0, "split", 0),
+            ],
+        );
+        assert_eq!(run.settle(16).0["status"], "stable");
+        assert_eq!(run.value("drain"), "1".repeat(128));
+        run.set("enable", "1");
+        let report = run.settle(16).0;
+        assert_eq!(
+            report["loopNodes"],
+            json!(["control", "p", "n", "drain", "split"])
+        );
+    }
 }
 
 #[test]
@@ -823,6 +828,95 @@ fn a_probe_reports_each_changed_source_pin_in_the_same_wave() {
         }
     }
     assert_eq!(run.value("high"), "X");
+}
+
+#[test]
+fn controlled_buffers_arbitrate_each_shared_bus_lane() {
+    let width = 128;
+    let mut run = Run::new(
+        vec![
+            input("a", &"01XZ".repeat(32)),
+            input("b", &"0011".repeat(32)),
+            input("en_a", "0"),
+            input("en_b", "0"),
+            node("drive_a", "Controlled Buffer", width),
+            node("drive_b", "Controlled Buffer", width),
+            node("open", "Controlled Buffer", width),
+            gate("bus", "Resolved Net", width, 2),
+            node("q", "Output", width),
+        ],
+        vec![
+            wire("a", 0, "drive_a", 0),
+            wire("en_a", 0, "drive_a", 1),
+            wire("b", 0, "drive_b", 0),
+            wire("en_b", 0, "drive_b", 1),
+            wire("drive_a", 0, "bus", 0),
+            wire("drive_b", 0, "bus", 1),
+            wire("bus", 0, "q", 0),
+        ],
+    );
+    for (ena, enb, expect_a, bus) in [
+        ("0", "0", "ZZZZ", "ZZZZ"),
+        ("1", "0", "01XX", "01XX"),
+        ("1", "1", "01XX", "0XXX"),
+        ("Z", "1", "ZZZZ", "0011"),
+        ("X", "1", "XXXX", "XXXX"),
+        ("0", "1", "ZZZZ", "0011"),
+    ] {
+        run.set("en_a", ena);
+        run.set("en_b", enb);
+        assert_eq!(run.settle(1).0["status"], "stable");
+        assert_eq!(run.value("open"), "Z".repeat(128));
+        assert_eq!(run.value("drive_a"), expect_a.repeat(32));
+        assert_eq!(run.value("q"), bus.repeat(32));
+        assert_eq!(run.value("a"), "01XZ".repeat(32));
+    }
+}
+
+#[test]
+fn a_released_driver_can_join_and_leave_a_held_latch_feedback_wire() {
+    let nodes = vec![
+        input("set", "1"),
+        input("reset", "0"),
+        node("q", "NOR", 1),
+        node("nq", "NOR", 1),
+    ];
+    let mut wires = vec![
+        wire("set", 0, "nq", 0),
+        wire("reset", 0, "q", 0),
+        wire("nq", 0, "q", 1),
+    ];
+    let mut original = wires.clone();
+    original.push(wire("q", 0, "nq", 1));
+    let mut run = Run::new(nodes.clone(), original.clone());
+    run.settle(1);
+    run.set("set", "0");
+    run.settle(1);
+    assert_eq!((run.value("q"), run.value("nq")), ("1", "0"));
+    let mut nodes = nodes;
+    nodes[0]["value"] = json!("0");
+    let original = json!({"nodes": nodes,"wires":original});
+    nodes.push(gate("bus", "Resolved Net", 1, 2));
+    let mut with_buffer = nodes.clone();
+    with_buffer.push(node("spare", "Controlled Buffer", 1));
+    nodes.push(input("spare", "Z"));
+    wires.extend([
+        wire("q", 0, "bus", 0),
+        wire("spare", 0, "bus", 1),
+        wire("bus", 0, "nq", 1),
+    ]);
+    let with_input = json!({"nodes":nodes,"wires":wires});
+    wires.push(wire("nq", 0, "spare", 0));
+    for circuit in [
+        with_input,
+        original.clone(),
+        json!({"nodes":with_buffer,"wires":wires}),
+        original,
+    ] {
+        run.sim = run.sim.edited(&circuit.to_string()).unwrap();
+        assert_eq!(run.settle(1).0["status"], "stable");
+        assert_eq!((run.value("q"), run.value("nq")), ("1", "0"));
+    }
 }
 
 #[test]

@@ -9,6 +9,7 @@ export const kinds = [
   'AND',
   'OR',
   'Buffer',
+  'Controlled Buffer',
   'NOT',
   'NAND',
   'NOR',
@@ -57,8 +58,8 @@ export interface Endpoint {
   node: string
   pin: number
 }
-// A missing side addresses an input, preserving the original document format.
-// An explicit output side addresses a transistor drain.
+// Legacy wires run from an output to an input. Persist a side only for the other direction.
+export type WireSource = Endpoint & { side?: 'in' }
 export type WireTarget = Endpoint & { side?: 'out' }
 export interface Component extends Point {
   id: string
@@ -78,7 +79,7 @@ export interface Component extends Point {
   value?: string
 }
 export interface Wire {
-  from: Endpoint
+  from: WireSource
   to: WireTarget
   points: Point[]
 }
@@ -142,7 +143,7 @@ export function pinWidths(node: Component, side: 'from' | 'to'): number[] {
     const address = node.addressBits ?? MEMORY_DEFAULTS.addressBits
     return kind === 'RAM' ? [address, width, 1, 1] : [address]
   }
-  if (kind === 'Transistor') return [width, 1]
+  if (kind === 'Transistor' || kind === 'Controlled Buffer') return [width, 1]
   if (kind === 'Joiner') return Array(width).fill(1)
   if (kind === 'Bit Extender') {
     const dataWidth = node.inputWidth ?? BIT_EXTENDER_DEFAULTS.inputWidth
@@ -334,38 +335,31 @@ export function moveComponents(doc: CircuitDocument, ids: ReadonlySet<string>, d
   return { ...doc, nodes, wires }
 }
 
-function endpoint(v: unknown, target = false): WireTarget {
+type PinSide = 'in' | 'out'
+
+function endpoint<S extends PinSide>(v: unknown, nonDefault: S): Endpoint & { side?: S } {
   if (!record(v) || typeof v.node !== 'string' || typeof v.pin !== 'number' || !Number.isInteger(v.pin))
     throw Error('Invalid wire endpoint.')
-  const pin = { node: v.node, pin: v.pin }
-  if (v.side === undefined) return pin
-  if (v.side !== 'out') throw Error('Invalid wire endpoint side.')
-  return target ? { ...pin, side: 'out' } : pin
+  if (v.side !== undefined && v.side !== 'in' && v.side !== 'out') throw Error('Invalid wire endpoint side.')
+  return v.side === nonDefault ? { node: v.node, pin: v.pin, side: nonDefault } : { node: v.node, pin: v.pin }
 }
 
-function checkPins(nodes: Map<string, Component>, from: Endpoint, to: WireTarget) {
-  const source = nodes.get(from.node),
-    sink = nodes.get(to.node)
-  if (!source || !sink) throw Error('A wire references a missing component.')
-  if (to.side === 'out' && (sink.kind !== 'Transistor' || (source.kind !== 'Transistor' && source.kind !== 'Tunnel')))
-    throw Error('A transistor drain can join another drain or a tunnel pin.')
-  const sourceWidth = pinWidths(source, 'from')[from.pin],
-    sinkWidth = pinWidths(sink, to.side === 'out' ? 'from' : 'to')[to.pin]
-  if (sourceWidth === undefined || sinkWidth === undefined)
-    throw Error('Choose an output pin and an input pin to connect.')
-  if (sourceWidth !== sinkWidth && sink.kind !== 'Probe')
-    throw Error(`Width mismatch. The output is ${sourceWidth} bit(s) and the input is ${sinkWidth} bit(s).`)
-  return { sink, sourceWidth }
+export function terminalKey(e: Endpoint, side: PinSide): string {
+  return JSON.stringify([e.node, e.pin, side])
 }
-const pinKey = (e: Endpoint) => JSON.stringify([e.node, e.pin])
-const occupiedMessage = 'This input already has a driver. Remove its wire before reconnecting it.'
+
+function terminalWidth(node: Component, at: Endpoint, side: PinSide) {
+  const width = pinWidths(node, side === 'out' ? 'from' : 'to')[at.pin]
+  if (width === undefined) throw Error('Choose an existing pin on each component.')
+  return width
+}
 
 interface NetPin {
   index: number
   endpoint: Endpoint
   component: Component
-  role: 'driver' | 'sink' | 'tunnel'
-  incomingWires: number
+  side: PinSide
+  width: number
   parent?: NetPin
 }
 
@@ -385,21 +379,21 @@ function joinPins(a: NetPin, b: NetPin) {
 interface ElectricalNet {
   drivers: Endpoint[]
   sinks: Endpoint[]
-  width?: number
-  widthConflict: boolean
-  sharedInput: boolean
+  width: number
 }
 
-/** Each physical pin belongs to one net. Tunnel pins also join their named net. */
-function electricalNets(nodes: Map<string, Component>, wires: Wire[]) {
+/** Physical connections are undirected. A tunnel has one pin in both directions. */
+function electricalNets(nodes: Map<string, Component>, wires: Wire[]): ElectricalNet[] {
   const pins = new Map<string, NetPin>()
-  function terminal(e: Endpoint, side: 'driver' | 'sink') {
-    const component = nodes.get(e.node)!
-    const role = component.kind === 'Tunnel' ? 'tunnel' : side
-    const key = JSON.stringify([e.node, e.pin, role])
+  function terminal(e: Endpoint, side: PinSide) {
+    const component = nodes.get(e.node)
+    if (!component) throw Error('A wire references a missing component.')
+    if (component.kind === 'Tunnel') side = 'in'
+    const key = terminalKey(e, side)
     let pin = pins.get(key)
     if (!pin) {
-      pin = { index: pins.size, component, endpoint: { node: e.node, pin: e.pin }, role, incomingWires: 0 }
+      const width = terminalWidth(component, e, side)
+      pin = { index: pins.size, component, endpoint: { node: e.node, pin: e.pin }, side, width }
       pins.set(key, pin)
     }
     return pin
@@ -408,71 +402,89 @@ function electricalNets(nodes: Map<string, Component>, wires: Wire[]) {
   const byLabel = new Map<string, NetPin>()
   for (const { id, kind, label, width } of nodes.values()) {
     if (kind !== 'Tunnel') continue
-    const pin = terminal({ node: id, pin: 0 }, 'driver')
+    const pin = terminal({ node: id, pin: 0 }, 'in')
     if (!label.trim()) continue
     const named = byLabel.get(label)
     if (!named) byLabel.set(label, pin)
     else {
-      if (named.component.width !== width)
-        throw Error(`Tunnels named “${label}” must use the same Data Bits (${named.component.width} and ${width}).`)
+      if (named.width !== width)
+        throw Error(`Tunnels named “${label}” must use the same Data Bits (${named.width} and ${width}).`)
       joinPins(named, pin)
     }
   }
 
   const links = new Set<string>()
   for (const { from, to } of wires) {
-    const a = terminal(from, 'driver'), b = terminal(to, to.side === 'out' ? 'driver' : 'sink')
+    const a = terminal(from, from.side ?? 'out'), b = terminal(to, to.side ?? 'in')
     if (a === b) throw Error('A pin cannot connect to itself.')
-    // Physical wires are undirected, including tunnel links and direct drain joins.
     const key = Math.min(a.index, b.index) + ',' + Math.max(a.index, b.index)
-    if (links.has(key)) throw Error('These pins are already connected to the same driver.')
+    if (links.has(key)) throw Error('These pins are already connected by a wire.')
     links.add(key)
-    b.incomingWires++
     joinPins(a, b)
   }
 
-  const nets = new Map<NetPin, ElectricalNet>()
+  const groups = new Map<NetPin, ElectricalNet>()
   for (const pin of pins.values()) {
     const root = rootPin(pin)
-    let net = nets.get(root)
+    let net = groups.get(root)
     if (!net) {
-      net = { drivers: [], sinks: [], widthConflict: false, sharedInput: false }
-      nets.set(root, net)
+      net = { drivers: [], sinks: [], width: 0 }
+      groups.set(root, net)
     }
-    const { endpoint, component, role } = pin
-    if (role === 'driver') net.drivers.push(endpoint)
-    else net.sinks.push(endpoint) // Each physical tunnel is an engine Probe.
-    if (role === 'sink' && pin.incomingWires > 1) net.sharedInput = true
-    if (role !== 'sink') {
-      const width = pinWidths(component, 'from')[endpoint.pin]
-      net.width ??= width
-      if (net.width !== width) net.widthConflict = true
-    }
+    if (pin.side === 'out') net.drivers.push(pin.endpoint)
+    else net.sinks.push(pin.endpoint)
+    if (pin.component.kind === 'Probe') continue
+    if (net.width && net.width !== pin.width) throw Error('Width mismatch. All pins on a shared net must use the same Data Bits.')
+    net.width = pin.width
   }
-  for (const net of nets.values()) {
-    if (net.sharedInput || net.drivers.length > 1) {
-      const allDrains = net.drivers.length > 0 && net.drivers.every(e => nodes.get(e.node)!.kind === 'Transistor')
-      if (!allDrains) throw Error(net.sharedInput ? occupiedMessage :
-        'This net has multiple drivers. Only transistor drains can share a driven net.')
-    }
-    if (net.widthConflict) throw Error('Width mismatch. All pins on a shared net must use the same Data Bits.')
+  for (const net of groups.values()) {
+    // A chain of probes alone retains the largest visible width until it joins a fixed-width pin.
+    if (!net.width) net.width = net.sinks.reduce((width, pin) => Math.max(width, nodes.get(pin.node)!.width), 1)
   }
-  return nets.values()
+  return [...groups.values()]
 }
 
-function usesElectricalNets(node: Component) {
-  return node.kind === 'Tunnel' || node.kind === 'Transistor'
+// Most circuits are just fan-out trees, with one incoming wire per sink and no aliases.
+function needsElectricalNets(nodes: Iterable<Component>, wires: Wire[]): boolean {
+  for (const node of nodes) if (node.kind === 'Tunnel') return true
+  const inputs = new Set<string>()
+  for (const { from, to } of wires) {
+    if (from.side || to.side) return true
+    const key = terminalKey(to, 'in')
+    if (inputs.has(key)) return true
+    inputs.add(key)
+  }
+  return false
 }
 
-export function connectPins(doc: CircuitDocument, source: Endpoint, target: WireTarget, points: Point[]): Wire {
-  const from = endpoint(source)
-  const to = endpoint(target, true)
-  const nodes = new Map(doc.nodes.map(n => [n.id, n]))
-  checkPins(nodes, from, to)
-  const wire = { from, to, points: points.map(point) }
-  if (doc.nodes.some(usesElectricalNets)) electricalNets(nodes, [...doc.wires, wire])
-  else if (doc.wires.some(w => w.to.node === to.node && w.to.pin === to.pin))
-    throw Error(occupiedMessage)
+function checkWires(nodes: Map<string, Component>, wires: Wire[], inferProbeWidths: boolean) {
+  if (needsElectricalNets(nodes.values(), wires)) {
+    const nets = electricalNets(nodes, wires)
+    if (inferProbeWidths) {
+      for (const net of nets) {
+        for (const sink of net.sinks) {
+          const node = nodes.get(sink.node)!
+          if (node.kind === 'Probe') node.width = net.width
+        }
+      }
+    }
+    return
+  }
+  for (const { from, to } of wires) {
+    const source = nodes.get(from.node), sink = nodes.get(to.node)
+    if (!source || !sink) throw Error('A wire references a missing component.')
+    const width = terminalWidth(source, from, 'out'), targetWidth = terminalWidth(sink, to, 'in')
+    if (sink.kind === 'Probe') {
+      if (inferProbeWidths) sink.width = width
+    } else if (targetWidth !== width) {
+      throw Error(`Width mismatch. The output is ${width} bit(s) and the input is ${targetWidth} bit(s).`)
+    }
+  }
+}
+
+export function connectPins(doc: CircuitDocument, source: WireSource, target: WireTarget, points: Point[]): Wire {
+  const wire = { from: endpoint(source, 'in'), to: endpoint(target, 'out'), points: points.map(point) }
+  checkWires(new Map(doc.nodes.map(n => [n.id, n])), [...doc.wires, wire], false)
   return wire
 }
 
@@ -482,7 +494,6 @@ export function validateDocument(data: unknown): CircuitDocument {
   if (typeof data.name !== 'string' || !Array.isArray(data.nodes) || !Array.isArray(data.wires))
     throw Error('The file must contain a circuit name, components, and wires.')
   const nodes = new Map<string, Component>()
-  let hasElectricalNets = false
   for (const raw of data.nodes) {
     if (!record(raw) || typeof raw.id !== 'string' || !raw.id.trim() || nodes.has(raw.id))
       throw Error('Component IDs must be unique, nonempty strings.')
@@ -552,23 +563,12 @@ export function validateDocument(data: unknown): CircuitDocument {
       node.value = raw.value
     }
     nodes.set(node.id, node)
-    if (usesElectricalNets(node)) hasElectricalNets = true
   }
-  const driven = new Set<string>()
   const wires = data.wires.map((raw) => {
     if (!record(raw) || !Array.isArray(raw.points)) throw Error('A wire is missing its route.')
-    const from = endpoint(raw.from),
-      to = endpoint(raw.to, true)
-    const { sink, sourceWidth } = checkPins(nodes, from, to)
-    if (!hasElectricalNets) {
-      const key = pinKey(to)
-      if (driven.has(key)) throw Error(occupiedMessage)
-      driven.add(key)
-    }
-    if (sink.kind === 'Probe') sink.width = sourceWidth
-    return { from, to, points: raw.points.map(point) }
+    return { from: endpoint(raw.from, 'in'), to: endpoint(raw.to, 'out'), points: raw.points.map(point) }
   })
-  if (hasElectricalNets) electricalNets(nodes, wires)
+  checkWires(nodes, wires, true)
   return { version: 1, name: data.name, nodes: [...nodes.values()], wires }
 }
 
@@ -590,7 +590,7 @@ interface EngineCircuit {
   wires: { from: Endpoint; to: Endpoint }[]
 }
 
-/** Optionally collect the source pin that identifies each shared physical net on the canvas. */
+/** Map connected physical terminals to the engine output whose value appears on the wire. */
 export function topology(doc: CircuitDocument, wireSources?: Map<string, Endpoint>): EngineCircuit {
   wireSources?.clear()
   const nodes: EngineNode[] = doc.nodes.map(({ id, kind, width, inputCount, inputWidth, extensionType, transistorType,
@@ -611,7 +611,16 @@ export function topology(doc: CircuitDocument, wireSources?: Map<string, Endpoin
     }),
     ...(kind === 'Input' && { value }),
   }))
-  if (!doc.nodes.some(usesElectricalNets)) return { nodes, wires: doc.wires.map(({ from, to }) => ({ from, to })) }
+  if (!needsElectricalNets(doc.nodes, doc.wires)) {
+    const wires = doc.wires.map(({ from, to }) => {
+      if (wireSources) {
+        wireSources.set(terminalKey(from, 'out'), from)
+        wireSources.set(terminalKey(to, 'in'), from)
+      }
+      return { from, to }
+    })
+    return { nodes, wires }
+  }
 
   const byId = new Map(doc.nodes.map(n => [n.id, n]))
   function internalId(base: string) {
@@ -619,51 +628,32 @@ export function topology(doc: CircuitDocument, wireSources?: Map<string, Endpoin
     while (byId.has(id)) id = '#' + id
     return id
   }
+  const comparePins = (a: Endpoint, b: Endpoint) =>
+    a.node < b.node ? -1 : a.node > b.node ? 1 : a.pin - b.pin
   const wires: EngineCircuit['wires'] = []
   for (const net of electricalNets(byId, doc.wires)) {
     let driver = net.drivers[0]
     if (!driver) {
-      const tunnels = net.sinks.filter(e => byId.get(e.node)!.kind === 'Tunnel')
-      const first = tunnels.reduce((a, b) => a.node < b.node ? a : b)
-      if (tunnels.length === net.sinks.length) {
-        if (wireSources && tunnels.length > 1)
-          for (const tunnel of tunnels) wireSources.set(tunnel.node, first)
-        continue
-      }
-      // A pin wired to an undriven tunnel reads X even when it has a different disconnected default.
-      const id = internalId('@undriven:' + first.node)
-      const width = net.width!
-      nodes.push({ id, kind: 'Input', width, value: 'X'.repeat(width) })
+      const first = net.sinks.reduce((a, b) => comparePins(a, b) < 0 ? a : b)
+      const id = internalId('@undriven:' + terminalKey(first, 'in'))
+      nodes.push({ id, kind: 'Input', width: net.width, value: 'Z'.repeat(net.width) })
       driver = { node: id, pin: 0 }
     } else if (net.drivers.length > 1) {
-      // Sort to preserve resolver identity and pin assignments on reorder or reroute.
-      net.drivers.sort((a, b) => a.node < b.node ? -1 : a.node > b.node ? 1 : 0)
-      // One physical drain belongs to exactly one net, even when it has many wires.
-      const id = internalId('@resolved:' + net.drivers[0].node)
-      nodes.push({ id, kind: 'Resolved Net', width: net.width!, inputCount: net.drivers.length })
+      // Keep resolver identity and input order stable across rerouting, including split bus pins.
+      net.drivers.sort(comparePins)
+      const id = internalId('@resolved:' + terminalKey(net.drivers[0], 'out'))
+      nodes.push({ id, kind: 'Resolved Net', width: net.width, inputCount: net.drivers.length })
       driver = { node: id, pin: 0 }
-      net.drivers.forEach((from, pin) => {
-        wires.push({ from, to: { node: id, pin } })
-        wireSources?.set(from.node, driver)
-      })
+      net.drivers.forEach((from, pin) => wires.push({ from, to: { node: id, pin } }))
     }
+    if (wireSources) for (const from of net.drivers) wireSources.set(terminalKey(from, 'out'), driver)
     for (const to of net.sinks) {
       wires.push({ from: driver, to })
-      if (wireSources && byId.get(to.node)!.kind === 'Tunnel') wireSources.set(to.node, driver)
+      if (wireSources) {
+        wireSources.set(terminalKey(to, 'in'), driver)
+        if (byId.get(to.node)!.kind === 'Tunnel') wireSources.set(terminalKey(to, 'out'), driver)
+      }
     }
   }
   return { nodes, wires }
-}
-
-/** Shared drain and probe readings use the resolved net instead of an individual drive. */
-export function resolvedDrainSignals(circuit: EngineCircuit): Map<string, string> {
-  const sources = new Map<string, string>()
-  const resolvers = new Set(circuit.nodes.filter(n => n.kind === 'Resolved Net').map(n => n.id))
-  if (!resolvers.size) return sources
-  const probes = new Set(circuit.nodes.filter(n => n.kind === 'Probe').map(n => n.id))
-  for (const { from, to } of circuit.wires) {
-    if (resolvers.has(to.node)) sources.set(from.node, to.node)
-    if (resolvers.has(from.node) && probes.has(to.node)) sources.set(to.node, from.node)
-  }
-  return sources
 }

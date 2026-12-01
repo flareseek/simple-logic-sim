@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "name": "Shared bus with controlled buffers",
+  "nodes": [
+    { "id": "a", "kind": "Input", "label": "Data A", "width": 4, "value": "1010", "x": 96, "y": 96 },
+    { "id": "en-a", "kind": "Input", "label": "Enable A", "width": 1, "value": "1", "x": 96, "y": 192 },
+    { "id": "driver-a", "kind": "Controlled Buffer", "label": "Driver A", "width": 4, "x": 336, "y": 96 },
+    { "id": "b", "kind": "Input", "label": "Data B", "width": 4, "value": "1100", "x": 96, "y": 312 },
+    { "id": "en-b", "kind": "Input", "label": "Enable B", "width": 1, "value": "0", "x": 96, "y": 408 },
+    { "id": "driver-b", "kind": "Controlled Buffer", "label": "Driver B", "width": 4, "x": 336, "y": 312 },
+    { "id": "bus", "kind": "Output", "label": "Shared bus", "width": 4, "x": 672, "y": 96 }
+  ],
+  "wires": [
+    { "from": { "node": "a", "pin": 0 }, "to": { "node": "driver-a", "pin": 0 }, "points": [] },
+    { "from": { "node": "en-a", "pin": 0 }, "to": { "node": "driver-a", "pin": 1 }, "points": [{ "x": 336, "y": 192 }] },
+    { "from": { "node": "b", "pin": 0 }, "to": { "node": "driver-b", "pin": 0 }, "points": [] },
+    { "from": { "node": "en-b", "pin": 0 }, "to": { "node": "driver-b", "pin": 1 }, "points": [{ "x": 336, "y": 408 }] },
+    { "from": { "node": "driver-a", "pin": 0 }, "to": { "node": "bus", "pin": 0 }, "points": [] },
+    { "from": { "node": "driver-b", "pin": 0 }, "to": { "node": "bus", "pin": 0 }, "points": [{ "x": 504, "y": 312 }, { "x": 504, "y": 96 }] }
+  ]
+}

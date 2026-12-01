@@ -16,6 +16,7 @@ const paths: Record<string, string> = {
   XOR: '<path d="M6 5q4 7 0 14 10 1 15-7Q16 4 6 5zM3 5q4 7 0 14M1 8h3.5M1 16h3.5M21 12h2"/>',
   XNOR: '<path d="M5 5q4 7 0 14 9 1 13-7Q14 4 5 5zM2 5q4 7 0 14M.5 8h3M.5 16h3M22 12h1"/><circle cx="20" cy="12" r="2"/>',
   Buffer: '<path d="M5 4.5 19 12 5 19.5zM1 12h4m14 0h4"/>',
+  'Controlled Buffer': '<path d="M5 3.5 19 11 5 18.5zM1 11h4m14 0h4m-11 3.75V22"/>',
   NOT: '<path d="M5 4.5 17 12 5 19.5zm-4 7.5h4m16 0h2"/><circle cx="19" cy="12" r="2"/>',
   Splitter: '<path d="M1 12h7l8-7m-8 7 8 7m-8-7h14M16 5h6m-6 14h6"/><circle cx="8" cy="12" r="1.7" fill="currentColor" stroke="none"/>',
   Joiner: '<path d="M1 5h6l8 7-8 7H1m0-7h22"/><circle cx="15" cy="12" r="1.7" fill="currentColor" stroke="none"/>',

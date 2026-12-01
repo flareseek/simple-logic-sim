@@ -6,6 +6,7 @@ import cmosInverter from '../examples/cmos-inverter.logic.json';
 import romToRam from '../examples/rom-to-ram.logic.json';
 import bufferBusReceiver from '../examples/buffer-bus-receiver.logic.json';
 import bufferClockPipeline from '../examples/buffer-clock-pipeline.logic.json';
+import controlledBufferBus from '../examples/controlled-buffer-bus.logic.json';
 
 export function exampleDocument(id: string | null | undefined) {
   switch (id) {
@@ -16,6 +17,7 @@ export function exampleDocument(id: string | null | undefined) {
     case 'rom-to-ram': return romToRam;
     case 'buffer-bus-receiver': return bufferBusReceiver;
     case 'buffer-clock-pipeline': return bufferClockPipeline;
+    case 'controlled-buffer-bus': return controlledBufferBus;
     case 'adder': return adder();
     case 'latch': return latch();
   }

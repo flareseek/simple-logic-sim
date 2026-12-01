@@ -298,7 +298,7 @@ export function reattachWire(start: Pin, end: Pin, vertices: Point[], endpointBo
   const path: Point[] = [start]
   for (const [index, next] of [...bends, end].entries()) {
     const last = path[path.length - 1]
-    const departure = index === 0 ? heading(start) : 'any'
+    const departure = index === 0 ? heading(start, start.side === 'in') : 'any'
     const arrival = index === bends.length ? heading(end, end.side === 'out') : 'any'
     const leg = betweenLeads(last, next, departure, arrival, bodies)
     path.push(...leg.slice(1))
@@ -306,11 +306,11 @@ export function reattachWire(start: Pin, end: Pin, vertices: Point[], endpointBo
   return compact(path)
 }
 
-/** A new pin-to-pin wire, ordered from output to input. */
+/** Route outwards from either physical pin, including two pins facing the same way. */
 export function autoRoute(start: RoutedPoint, end: RoutedPoint, obstacles: readonly RoutingBounds[], foreign: readonly Track[] = []): Point[] {
   if (same(start, end)) return [{ x: start.x, y: start.y }]
-  if (start.rotation || end.rotation || end.side === 'out')
-    return betweenLeads(start, end, heading(start), heading(end, end.side === 'out'), obstacles, foreign)
+  if (start.rotation || end.rotation || start.side === 'in' || end.side === 'out')
+    return betweenLeads(start, end, heading(start, start.side === 'in'), heading(end, end.side === 'out'), obstacles, foreign)
   let direct: Point[]
   if (end.x > start.x) {
     const x = between(start.x, end.x)
@@ -332,6 +332,12 @@ export function autoBranch(tap: Point, axis: Axis, end: RoutedPoint, obstacles: 
   if (axis === 'v' ? first.x !== tap.x : first.y !== tap.y)
     direct = detour(tap, end, after(Math.max(tap.y, end.y)), axis)
   return clearPath(direct, axis, obstacles, foreign)
+}
+
+/** Leave both clicked segments on their perpendicular axes. */
+export function betweenTaps(start: Point, departure: Axis, end: Point, arrival: Axis,
+  obstacles: readonly RoutingBounds[], foreign: readonly Track[]): Point[] {
+  return betweenLeads(start, end, departure, arrival, obstacles, foreign)
 }
 
 /** Join the tapped wire to a manual waypoint and any bends already drawn from the input. */

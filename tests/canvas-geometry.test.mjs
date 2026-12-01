@@ -131,6 +131,25 @@ test('the low bit is the first numbered splitter and joiner pin', () => {
   }
 })
 
+test('the controlled buffer routes its one-bit enable perpendicular to the data path', () => {
+  for (const sizePercent of [50, 100, 300]) {
+    const scale = sizePercent / 100
+    for (const [rotation, dx, dy] of [[0, 1, 0], [90, 0, 1], [180, -1, 0], [270, 0, -1]]) {
+      const node = { id: 'b', kind: 'Controlled Buffer', width: 128, x: 120, y: 96, sizePercent, rotation }
+      const ends = pins(node), box = selectionBounds(node), body = symbolFootprint(node)
+      assert.deepEqual(ends.map(p => [p.side, p.pin, p.width, p.x, p.y, p.rotation ?? 0]), [
+        ['in', 0, 128, node.x - 42 * scale * dx, node.y - 42 * scale * dy, rotation],
+        ['in', 1, 1, node.x - 24 * scale * dy, node.y + 24 * scale * dx, (rotation + 270) % 360],
+        ['out', 0, 128, node.x + 42 * scale * dx, node.y + 42 * scale * dy, rotation],
+      ])
+      for (const p of ends) {
+        assert(box.left < p.x && p.x < box.right && box.top < p.y && p.y < box.bottom)
+        assert(p.x < body.left || p.x > body.right || p.y < body.top || p.y > body.bottom)
+      }
+    }
+  }
+})
+
 test('a bit extender keeps the data pins centered and rotates its optional fill pin and lead together', () => {
   const extender = { id: 'ext', label: 'Extend', kind: 'Bit Extender', inputWidth: 6, width: 13,
     x: 120, y: 120, sizePercent: 150 }

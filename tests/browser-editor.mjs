@@ -256,15 +256,15 @@ await withBrowser(async (page, _version, origin) => {
   await tool('select'); await click(120, 168);
   await signal(inverted, '0'); await signal(tapped, '1');
 
-  // Width and driver diagnostics leave the original connections in place.
+  // A width mismatch or an exact duplicate leaves the original connections in place.
   await place('Splitter', 660, 336);
   const splitter = (await save()).nodes.find(n => n.kind === 'Splitter');
   await tool('wire');
   await click(...inputPin); await click(...pinPosition(splitter, 'in'));
   await textMatches('#toast', /width|bits/i);
   await page.keyboard.press('Escape');
-  await click(...pinPosition(inverter, 'out')); await click(...branchSink);
-  await textMatches('#toast', /driver/);
+  await click(...inputPin); await click(...branchSink);
+  await textMatches('#toast', /already|duplicate/i);
   await counts(5, 3);
   await page.keyboard.press('Escape');
   await tool('select'); await click(660, 336);

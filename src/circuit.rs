@@ -20,6 +20,8 @@ pub(crate) enum Kind {
     Not,
     #[serde(rename = "Buffer")]
     Buffer,
+    #[serde(rename = "Controlled Buffer")]
+    ControlledBuffer,
     Nand,
     Nor,
     Xor,
@@ -73,18 +75,16 @@ impl Kind {
         matches!(self, Self::Output | Self::Probe | Self::Led)
     }
 
-    pub(crate) fn is_gate(self) -> bool {
+    fn has_interchangeable_inputs(self) -> bool {
         matches!(
             self,
-            Self::And
-                | Self::Or
-                | Self::Not
-                | Self::Buffer
-                | Self::Nand
-                | Self::Nor
-                | Self::Xor
-                | Self::Xnor
+            Self::And | Self::Or | Self::Nand | Self::Nor | Self::Xor | Self::Xnor
         )
+    }
+
+    pub(crate) fn is_gate(self) -> bool {
+        self.has_interchangeable_inputs()
+            || matches!(self, Self::Not | Self::Buffer | Self::ControlledBuffer)
     }
 
     fn ram_write_pin(self, pin: usize) -> bool {
@@ -102,7 +102,7 @@ impl Kind {
         if after.clone().all(|edge| existing.any(|old| old == edge)) {
             return true;
         }
-        if !self.is_gate() && self != Self::ResolvedNet {
+        if !self.has_interchangeable_inputs() && self != Self::ResolvedNet {
             return false;
         }
         // Gate pins are interchangeable. A repeated driver is idempotent for
@@ -138,7 +138,7 @@ impl Kind {
                 .ok_or("A resolved net requires at least two driver pins");
         }
         if let Some(count) = count {
-            if !self.is_gate() || matches!(self, Self::Not | Self::Buffer) {
+            if !self.has_interchangeable_inputs() {
                 return Err("Input count is fixed for this component");
             }
             if !(2..=32).contains(&count) {
@@ -255,6 +255,11 @@ impl Node {
             Kind::FlipFlop | Kind::Register | Kind::Ram | Kind::Rom => unreachable!(),
             Kind::Not => input(0).invert(),
             Kind::Buffer => input(0).logic_value(),
+            Kind::ControlledBuffer => match self.inputs[1].map(&read) {
+                Some(enable) if enable.ones() != 0 => input(0).logic_value(),
+                Some(Signal::X) => Signal::X,
+                _ => Signal::floating(self.width),
+            },
             Kind::And => fold_inputs(Signal::and),
             Kind::Nand => fold_inputs(Signal::and).invert(),
             Kind::Or => fold_inputs(Signal::or),
@@ -482,7 +487,7 @@ impl Circuit {
                 sink.input_width = width;
             }
             let input_width = match (sink.kind, wire.to.pin) {
-                (Kind::BitExtender | Kind::Transistor, 1)
+                (Kind::BitExtender | Kind::Transistor | Kind::ControlledBuffer, 1)
                 | (Kind::Register, 1..)
                 | (Kind::Ram, 2..) => 1,
                 (Kind::Ram, 1) => sink.width,
@@ -616,26 +621,20 @@ impl Circuit {
         (&node.id, slot - node.first)
     }
 
-    /// A shared drain represents a wiring junction in the editable circuit.
+    /// A resolved net represents a wiring junction in the editable circuit.
     /// Compare its physical drivers when a live edit inserts or removes it.
-    fn drain_drivers(&self, slot: usize) -> Option<&[Option<usize>]> {
+    fn net_drivers(&self, slot: usize) -> Option<&[Option<usize>]> {
         let node = &self.nodes[self.owners[slot]];
-        (node.kind == Kind::ResolvedNet
-            && node
-                .inputs
-                .iter()
-                .flatten()
-                .all(|&s| self.nodes[self.owners[s]].kind == Kind::Transistor))
-        .then_some(&node.inputs)
+        (node.kind == Kind::ResolvedNet).then_some(&node.inputs)
     }
 
     fn physical_drivers(&self, slot: usize) -> impl Iterator<Item = usize> + Clone {
-        let drains = self.drain_drivers(slot);
-        drains
+        let drivers = self.net_drivers(slot);
+        drivers
             .is_none()
             .then_some(slot)
             .into_iter()
-            .chain(drains.unwrap_or_default().iter().flatten().copied())
+            .chain(drivers.unwrap_or_default().iter().flatten().copied())
     }
 
     // Adding a driver to an ordinary unconnected pin refines X and cannot invalidate
@@ -667,7 +666,10 @@ impl Circuit {
                             node.inputs[pin].is_none_or(|t| self.pin_id(t) != previous.pin_id(s))
                         }
                         None => {
-                            node.kind == Kind::Transistor && pin == 0 && node.inputs[pin].is_some()
+                            matches!(
+                                (node.kind, pin),
+                                (Kind::Transistor, 0) | (Kind::ControlledBuffer, 1)
+                            ) && node.inputs[pin].is_some()
                         }
                     });
         }
@@ -725,7 +727,7 @@ impl Circuit {
     // A newly inserted junction already has a level on the physical wires it
     // joins. Start its new upstream components at X and propagate from the
     // retained drivers before a transient X can reach an established latch.
-    fn seed_new_drain_nets(
+    fn seed_new_nets(
         &self,
         mut work: Vec<usize>,
         retained: &[Option<usize>],
@@ -790,7 +792,7 @@ impl Circuit {
             .collect();
         let mut new_feedback = vec![false; self.nodes.len()];
         let mut retains_storage = false;
-        let mut new_drain_nets = Vec::new();
+        let mut new_nets = Vec::new();
         for (i, &old) in retained.iter().enumerate() {
             let node = &self.nodes[i];
             if let Some(j) = old {
@@ -798,7 +800,7 @@ impl Circuit {
                 levels[node.first..node.first + node.outputs()]
                     .copy_from_slice(&old_levels[start..start + node.outputs()]);
             } else if node.kind == Kind::ResolvedNet {
-                new_drain_nets.push(i);
+                new_nets.push(i);
             }
             if let Some(group) = self.feedback[i] {
                 let old_member = old.filter(|&j| previous.feedback[j].is_some());
@@ -813,8 +815,8 @@ impl Circuit {
                 new_feedback[group] |= !retained_feedback;
             }
         }
-        if retains_storage && !new_drain_nets.is_empty() {
-            self.seed_new_drain_nets(new_drain_nets, &retained, levels);
+        if retains_storage && !new_nets.is_empty() {
+            self.seed_new_nets(new_nets, &retained, levels);
         }
         if !new_feedback.contains(&true) {
             return;
@@ -916,19 +918,25 @@ impl Circuit {
                 }
             }
         }
-        // Uniform wiring can reset the whole changed component without
-        // expanding wide buses if no source blocks an internal path.
-        let uses_mapped_lanes = |c: &Circuit, groups: &[bool]| {
+        // The fast reset is safe for uniform gate wiring. A junction may have
+        // been inserted into an existing return path, so compare its drivers.
+        let requires_lane_comparison = |c: &Circuit, groups: &[bool]| {
             c.nodes.iter().enumerate().any(|(i, n)| {
-                (matches!(n.kind, Kind::Joiner | Kind::BitExtender | Kind::Transistor)
-                    || n.storage.is_some())
+                (matches!(
+                    n.kind,
+                    Kind::Joiner
+                        | Kind::BitExtender
+                        | Kind::Transistor
+                        | Kind::ControlledBuffer
+                        | Kind::ResolvedNet
+                ) || n.storage.is_some())
                     && c.feedback[i].is_some_and(|g| groups[g])
             })
         };
         if blocked.is_empty()
             && candidates.is_empty()
-            && !uses_mapped_lanes(self, &changed)
-            && !uses_mapped_lanes(previous, &old_groups)
+            && !requires_lane_comparison(self, &changed)
+            && !requires_lane_comparison(previous, &old_groups)
         {
             for (i, node) in self.nodes.iter().enumerate() {
                 if self.feedback[i].is_some_and(|g| changed[g]) {
@@ -963,7 +971,7 @@ impl Circuit {
                                  require_active_before: bool| {
             let members: HashSet<_> = cycle.iter().copied().collect();
             cycle.iter().all(|&(slot, bit)| {
-                if self.drain_drivers(slot).is_some() {
+                if self.net_drivers(slot).is_some() {
                     return true;
                 }
                 let Some((prior_slot, prior_bit)) = old_lane(slot, bit) else {
@@ -1094,7 +1102,9 @@ impl Circuit {
             let pin = first_pin + i;
             let lanes = match (node.kind, pin) {
                 (Kind::Ram | Kind::Rom, 0) => 0..usize::from(node.input_width),
-                (Kind::Transistor, 1) | (Kind::Register, 1..) | (Kind::Ram, 2..) => 0..1,
+                (Kind::Transistor | Kind::ControlledBuffer, 1)
+                | (Kind::Register, 1..)
+                | (Kind::Ram, 2..) => 0..1,
                 _ => input_bit..input_bit + 1,
             };
             input
@@ -1328,7 +1338,9 @@ impl Circuit {
                     let (out, bits) = match node.kind {
                         Kind::Joiner => (node.first, pin..pin + 1),
                         Kind::Splitter => (node.first + bit, 0..1),
-                        Kind::Transistor if pin == 1 => (node.first, 0..usize::from(node.width)),
+                        Kind::Transistor | Kind::ControlledBuffer if pin == 1 => {
+                            (node.first, 0..usize::from(node.width))
+                        }
                         Kind::Register if pin != 0 => (node.first, 0..usize::from(node.width)),
                         Kind::Ram if pin != 1 => (node.first, 0..usize::from(node.width)),
                         Kind::Rom => (node.first, 0..usize::from(node.width)),

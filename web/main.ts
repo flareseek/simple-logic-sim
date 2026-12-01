@@ -8,8 +8,8 @@ import {
   BIT_EXTENDER_DEFAULTS, MEMORY_DEFAULTS, TRANSISTOR_DEFAULTS,
   MAX_ADDRESS_BITS, MAX_DATA_BITS, MAX_GATE_INPUTS, MAX_SIZE_PERCENT, MIN_SIZE_PERCENT,
   connectPins, defaultComponentProperties, emptyCircuit, extensionTypes, flipFlopTypes, kinds, moveComponents,
-  normalizeValue, pinWidths, rebasePoint, resizeComponent, resizeMemory, resolvedDrainSignals, rotateComponents,
-  setGateLocation, setTransistorType, supportsInputCount, topology, validateDocument,
+  normalizeValue, pinWidths, rebasePoint, resizeComponent, resizeMemory, rotateComponents,
+  setGateLocation, setTransistorType, supportsInputCount, terminalKey, topology, validateDocument,
 } from './model'
 import type { Component, CircuitDocument, Endpoint, Kind, Point } from './model'
 import { Simulation, type Result } from './simulation'
@@ -35,9 +35,7 @@ let clipboard: ComponentCopy | undefined
 let pendingCopy: Promise<boolean> | undefined
 let tool: 'select' | 'wire' | 'pan' | Kind = 'select'
 let values: Record<string, string[]> = Object.create(null)
-let drainSignals = new Map<string, string>()
 let wireSources = new Map<string, Endpoint>()
-const drainsBySignal = new Map<string, string[]>()
 const monitor = new Map<string, { row: HTMLButtonElement; label: HTMLElement; output: HTMLElement }>()
 let lastResult: Result | undefined
 let engineError: string | undefined
@@ -192,9 +190,10 @@ const view = new CircuitCanvas(el<HTMLCanvasElement>('schematic'), {
       if (tap) {
         const via = tap.via
         const source = doc.nodes.find(node => node.id === tap.from.node)
-        const tappedWidth = source && pinWidths(source, 'from')[tap.from.pin]
+        const tappedWidth = source && pinWidths(source, tap.from.side === 'in' ? 'to' : 'from')[tap.from.pin]
         if (tappedWidth === undefined || (via && !doc.wires.some(w => w.from.node === tap.from.node &&
-          w.from.pin === tap.from.pin && w.to.node === via.node && w.to.pin === via.pin && w.to.side === via.side)))
+          w.from.pin === tap.from.pin && w.from.side === tap.from.side &&
+          w.to.node === via.node && w.to.pin === via.pin && w.to.side === via.side)))
           throw Error(`This wire changed. Select ${type} and click it again.`)
         n.width = tappedWidth
         next.wires = [...doc.wires, connectPins(next, tap.from, { node: id, pin: 0 }, tap.points)]
@@ -241,7 +240,8 @@ const view = new CircuitCanvas(el<HTMLCanvasElement>('schematic'), {
           w.to.pin !== target.to.pin ||
           w.to.side !== target.to.side ||
           w.from.node !== target.from.node ||
-          w.from.pin !== target.from.pin,
+          w.from.pin !== target.from.pin ||
+          w.from.side !== target.from.side,
       )
       if (wires.length === doc.wires.length) return
       await loadTopology({ ...doc, wires })
@@ -313,7 +313,7 @@ function insertComponents(create: () => Promise<ReadonlySet<string> | undefined>
 
 const groups: [string, Kind[]][] = [
   ['Inputs & outputs', ['Input', 'Output', 'Clock', 'Probe', 'LED']],
-  ['Logic gates', ['AND', 'OR', 'Buffer', 'NOT', 'NAND', 'NOR', 'XOR', 'XNOR']],
+  ['Logic gates', ['AND', 'OR', 'Buffer', 'Controlled Buffer', 'NOT', 'NAND', 'NOR', 'XOR', 'XNOR']],
   ['Wiring & bus tools', ['Tunnel', 'Splitter', 'Joiner', 'Bit Extender', 'Transistor']],
   ['Memory', ['Flip-Flop', 'Register', 'RAM', 'ROM']],
 ]
@@ -388,8 +388,8 @@ function editPinConfiguration(id: string, property: 'width' | 'inputWidth' | 'in
       return
     }
     if (property === 'inputCount') {
-      const removed = doc.wires.find(wire => wire.to.node === id && wire.to.pin >= value)
-      if (removed) throw Error(`Disconnect input ${removed.to.pin + 1} before reducing Number of Inputs.`)
+      const removed = connectedInputAtOrAbove(id, value)
+      if (removed !== undefined) throw Error(`Disconnect input ${removed + 1} before reducing Number of Inputs.`)
     }
     const updated = node.kind === 'RAM' || node.kind === 'ROM'
       ? resizeMemory(node, property === 'width' ? value : node.width,
@@ -401,6 +401,13 @@ function editPinConfiguration(id: string, property: 'width' | 'inputWidth' | 'in
   }, 'topology')
 }
 
+function connectedInputAtOrAbove(id: string, minimum: number) {
+  for (const { from, to } of doc.wires) {
+    if (from.side === 'in' && from.node === id && from.pin >= minimum) return from.pin
+    if (to.side !== 'out' && to.node === id && to.pin >= minimum) return to.pin
+  }
+}
+
 function renderProperties() {
   const panel = el('properties')
   const n = selected.size === 1 ? doc.nodes.find((node) => selected.has(node.id)) : undefined
@@ -408,12 +415,17 @@ function renderProperties() {
   const transistor = n?.kind === 'Transistor'
   const addressed = n?.kind === 'RAM' || n?.kind === 'ROM'
   const partIcon = transistor && n.transistorType === 'n' ? 'NMOS' : n?.kind
-  const showSignal = n && (addressed || n.kind === 'Flip-Flop' || n.kind === 'Register' || extender || transistor || n.kind === 'LED' || (n.width > 32 &&
+  const showSignal = n && (addressed || n.kind === 'Flip-Flop' || n.kind === 'Register' || n.kind === 'Controlled Buffer' || extender || transistor || n.kind === 'LED' || (n.width > 32 &&
     (supportsInputCount(n.kind) || n.kind === 'Buffer' || n.kind === 'NOT' || n.kind === 'Joiner' || n.kind === 'Tunnel')))
   const signal = el<HTMLOutputElement>('component-signal')
   el('selected-signal').hidden = !showSignal
-  signal.dataset.node = showSignal ? n.id : ''
-  if (showSignal) signal.value = values[n.id]?.[0] ?? 'X'.repeat(n.width)
+  if (showSignal) {
+    const terminal = { node: n.id, pin: 0 }
+    const reading = wireSources.get(terminalKey(terminal, n.kind === 'LED' ? 'in' : 'out')) ?? terminal
+    signal.dataset.node = reading.node
+    signal.dataset.pin = String(reading.pin)
+    signal.value = values[reading.node]?.[reading.pin] ?? 'X'.repeat(n.width)
+  } else signal.dataset.node = ''
   const signature = JSON.stringify(n ? [n.id, n.kind] : selected.size)
   if (signature === inspectedProperties) {
     if (n) {
@@ -478,6 +490,7 @@ function renderProperties() {
       '<label for="component-gate-location">Gate Location</label><select id="component-gate-location">' +
       '<option value="top">Top</option><option value="bottom">Bottom</option></select>' : '') +
     (n.kind === 'Probe' ? '<p class="field-note">Follows the connected signal’s width.</p>' : '') +
+    (n.kind === 'Controlled Buffer' ? '<p class="field-note">EN = 1 drives the data onto the wire. EN = 0 releases it (Z).</p>' : '') +
     (supportsInputCount(n.kind)
       ? `<label for="component-input-count">Number of Inputs</label><input id="component-input-count" type="number" min="2" max="${MAX_GATE_INPUTS}" step="1">`
       : '') +
@@ -555,7 +568,7 @@ function renderProperties() {
       void editCurrentDocument(async () => {
         const target = doc.nodes.find(node => node.id === n.id)
         if (!target || mode === (target.flipFlopType ?? 'd')) return
-        if ((mode === 'd' || mode === 't') && doc.wires.some(w => w.to.node === n.id && w.to.pin === 3))
+        if ((mode === 'd' || mode === 't') && connectedInputAtOrAbove(n.id, 3) !== undefined)
           throw Error('Disconnect the second data input before changing Flip-Flop Type.')
         await loadTopology({ ...doc, nodes: doc.nodes.map(node => node === target ? { ...target, flipFlopType: mode } : node) })
       }, 'topology')
@@ -594,7 +607,7 @@ function renderProperties() {
       void editCurrentDocument(async () => {
         const target = doc.nodes.find(node => node.id === n.id)
         if (!target || target.extensionType === extensionType) return
-        if (extensionType !== 'input' && doc.wires.some(w => w.to.node === n.id && w.to.pin === 1))
+        if (extensionType !== 'input' && connectedInputAtOrAbove(n.id, 1) !== undefined)
           throw Error('Disconnect the fill input before changing Extension Type.')
         const nodes = doc.nodes.map(node => node === target ? { ...node, extensionType } : node)
         await loadTopology({ ...doc, nodes })
@@ -681,7 +694,8 @@ function refreshOscillationDescription() {
   if (lastResult?.status !== 'oscillating' || engineError !== undefined) return
   const active = new Set(lastResult.loopNodes)
   const gates = doc.nodes.filter(n => active.has(n.id))
-  const selfDriven = new Set(doc.wires.filter(w => w.from.node === w.to.node).map(w => w.to.node))
+  const selfDriven = new Set(doc.wires.filter(w => w.from.node === w.to.node &&
+    (w.from.side ?? 'out') !== (w.to.side ?? 'in')).map(w => w.to.node))
   const nor = gates.find(n => n.kind === 'NOR' && selfDriven.has(n.id))
   const hint = nor && doc.nodes.some(n => n.kind === 'NOR' && n.id !== nor.id)
     ? `${nor.label || nor.kind} feeds its own input. For an SR latch, connect each NOR output to the other NOR’s input.`
@@ -732,19 +746,15 @@ function applyResult(result: Result) {
   if (engineError !== undefined || (lastResult?.status === 'oscillating' && result.status === 'stable')) notice('')
   engineError = undefined
   lastResult = result
-  // A shared drain displays the resolved wire value, including on a transistor
-  // that is currently switched off. Worker changes can arrive for either node.
   for (const [id, pins] of Object.entries(result.changes)) {
-    if (!drainSignals.has(id)) values[id] = pins
-    const drains = drainsBySignal.get(id)
-    if (drains) for (const drain of drains) values[drain] = pins
+    values[id] = pins
     const display = monitor.get(id)?.output
     if (display) display.textContent = pins[0]
   }
   const signal = el<HTMLOutputElement>('component-signal')
   const inspected = signal.dataset.node
-  if (inspected && Object.hasOwn(result.changes, drainSignals.get(inspected) ?? inspected))
-    signal.value = values[inspected][0]
+  if (inspected && Object.hasOwn(result.changes, inspected))
+    signal.value = values[inspected][Number(signal.dataset.pin)]
   if (result.edgeAdvanced) edges++
   if (result.status === 'oscillating') stopRunning()
   view.setValues(values, result.loopNodes)
@@ -800,13 +810,6 @@ async function installCircuit(checked: CircuitDocument, mode: 'initial' | 'open'
   }
   doc = checked
   wireSources = nextWireSources
-  drainSignals = resolvedDrainSignals(circuit)
-  drainsBySignal.clear()
-  for (const [drain, id] of drainSignals) {
-    const group = drainsBySignal.get(id)
-    if (group) group.push(drain)
-    else drainsBySignal.set(id, [drain])
-  }
   values = Object.create(null)
   displayDocument(mode !== 'open')
   // Removing a focused inspector field can synchronously commit its draft.

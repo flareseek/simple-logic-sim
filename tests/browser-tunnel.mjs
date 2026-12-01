@@ -87,7 +87,7 @@ await withBrowser(async (page, _version, origin) => {
   await click(...pinPosition(output, 'in'));
   await click(...pinPosition(receiver, 'out'));
   await waitText('#counts', '4 components · 2 wires');
-  await signal('q', 'XXXX');
+  await signal('q', 'ZZZZ');
   await rename(sender, 'DATA');
   await rename(receiver, 'DATA');
   await signal('q', '10X1');
@@ -98,13 +98,13 @@ await withBrowser(async (page, _version, origin) => {
     'the remote tunnel pin displays the driver’s signal color');
 
   await rename(receiver, 'data');
-  await signal('q', 'XXXX');
+  await signal('q', 'ZZZZ');
   assert.notDeepEqual(await pinColor({ ...receiver, label: 'data' }), await pinColor(source),
-    'an undriven tunnel visibly returns to unknown');
+    'an undriven tunnel visibly returns to high impedance');
   await page.locator('#undo').click();
   await signal('q', '0110');
   await page.locator('#redo').click();
-  await signal('q', 'XXXX');
+  await signal('q', 'ZZZZ');
   await page.locator('#undo').click();
   await signal('q', '0110');
   const saved = await save();
@@ -123,7 +123,7 @@ await withBrowser(async (page, _version, origin) => {
   const tappedBus = { ...bus, name: 'Tunnel on a bus wire', nodes: [...bus.nodes, remote, probe],
     wires: [trunk, { from: { node: remote.id, pin: 0 }, to: { node: probe.id, pin: 0 }, points: [] }] };
   await open(tappedBus);
-  await signal('read', 'XXXX');
+  await signal('read', 'ZZZZ');
   await palette.click();
   await click(312, 192);
   await waitText('#counts', '5 components · 3 wires');
@@ -135,7 +135,7 @@ await withBrowser(async (page, _version, origin) => {
   assert.deepEqual(tapped.wires.slice(0, 2), tappedBus.wires, 'tapping the wire preserves its original bends');
   assert.deepEqual(tapped.wires[2].from, trunk.from);
   await page.locator('#undo').click();
-  await signal('read', 'XXXX');
+  await signal('read', 'ZZZZ');
   await page.locator('#undo').click();
   await waitText('#counts', '4 components · 2 wires');
   assert.deepEqual(await save(), tappedBus, 'undoing a tap restores the bus');

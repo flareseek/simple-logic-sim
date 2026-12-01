@@ -315,14 +315,14 @@ await withBrowser(async (page, _version, origin) => {
   // A phone or mouse may finish on a driven segment using a click or a drag.
   await click(sourceX, 360)
   await click(288, 132)
-  assert.match((await latest('message')).message, /driver|two outputs/i)
+  assert.deepEqual((await latest('connect')).to, { node: 'b', pin: 0, side: 'out' })
   await page.keyboard.press('Escape')
   await page.evaluate(() => view.setTool('wire'))
   await page.mouse.move(sourceX, 360)
   await page.mouse.down()
   await page.mouse.move(288, 132, { steps: 4 })
   await page.mouse.up()
-  assert.match((await latest('message')).message, /driver|two outputs/i)
+  assert.deepEqual((await latest('connect')).to, { node: 'b', pin: 0, side: 'out' })
   await page.keyboard.press('Escape')
   await page.evaluate(() => view.setTool('select'))
 
@@ -434,6 +434,46 @@ await withBrowser(async (page, _version, origin) => {
   await resetWires([upper, lower, u], [trunk, tapped])
   const tapDots = await page.evaluate(() => view.junctions.map(p => [p.x, p.y]))
   assert(tapDots.some(([x, y]) => x === 288 && y === 132), 'the joined drain branches at the chosen tap')
+  // A driver joining an occupied terminal may share the final straight run.
+  await resetWires([a, u, v], [trunk, { ...trunk, to: { node: 'v', pin: 0 },
+    points: [{ x: 288, y: 132 }, { x: 288, y: 360 }] }])
+  await click(332, 132)
+  await click(332, 360)
+  assert.equal(await latest('connect'), undefined, 'joining branches of the same driver never connects a pin to itself')
+  assert.match((await latest('message')).message, /different (pin|wire)/i)
+  await page.keyboard.press('Escape')
+  const closeBuffer = { ...a, kind: 'Buffer', x: 240 }, closeOutput = { ...u, x: 336 }
+  await resetWires([closeBuffer, closeOutput])
+  const bufTip = pins(closeBuffer).find(p => p.side === 'out'), closeInput = pins(closeOutput)[0]
+  assert.equal(closeInput.x - bufTip.x, 3)
+  await page.mouse.move(bufTip.x, bufTip.y)
+  await page.mouse.down()
+  await page.mouse.move(closeInput.x, closeInput.y)
+  await page.mouse.up()
+  assert.deepEqual((await latest('connect'))?.to, trunk.to, 'dragging between distinct pins also works across a three-pixel gap')
+  const touching = { ...a, id: 'b', x: 222, rotation: 180 }
+  await resetWires([a, touching])
+  await click(sourceX, 132)
+  await click(sourceX, 132)
+  const touchingWire = await latest('connect')
+  assert.deepEqual(new Set([touchingWire?.from.node, touchingWire?.to.node]), new Set(['a', 'b']),
+    'clicking two coincident output pins can join the exposed contacts')
+  const directJoin = await page.evaluate(async () => {
+    const { topology } = await import('/web/model.ts')
+    const node = (id, kind, x, y) => ({ id, kind, label: id, x, y, width: 1 })
+    const buffer = node('buf', 'Buffer', 120, 132),
+      below = { ...node('data', 'Input', 288, 336), value: '0', rotation: 270 },
+      output = node('q', 'Output', 480, 132)
+    const doc = { version: 1, name: '', nodes: [buffer, below, output],
+      wires: [{ from: { node: 'data', pin: 0 }, to: { node: 'q', pin: 0 }, points: [{ x: 288, y: 132 }] }] }
+    const aliases = new Map()
+    topology(doc, aliases)
+    view.setCircuit(doc, false, aliases)
+    const start = view.getPin({ node: 'buf', pin: 0 }, 'out'), end = view.getPin({ node: 'q', pin: 0 }, 'in')
+    return view.pathToPin({ start, path: [start], axis: 'h' }, end).map(p => [p.x, p.y])
+  })
+  assert.deepEqual(directJoin, [[162, 132], [429, 132]],
+    'an ordinary buffer merges into the occupied output lead at its existing bend')
   const captionGate = { ...u, id: 'caption', kind: 'AND', x: 300, y: 162, label: 'WWWWWWWWWWWWWWWWWWWW' }
   await resetWires([a, u, captionGate], [trunk])
   await page.evaluate(() => view.setTool('select'))
@@ -670,12 +710,38 @@ await withBrowser(async (page, _version, origin) => {
     assert.deepEqual(connected.to, { node: 'v', pin: 0 })
   }
   await resetWires([a, u, v], [trunk])
-  await click(sinkX, 132) // The upper probe input already has a driver.
-  assert.match((await latest('message')).message, /already has a driver/)
-  await click(sourceX, 132)
+  await click(sinkX, 132)
   await click(sinkX, 360)
-  assert.deepEqual((await latest('connect'))?.to, { node: 'v', pin: 0 },
-    'a driven input leaves the next pin free to start a valid wire')
+  const passive = await latest('connect')
+  assert.deepEqual(passive.from, { node: 'u', pin: 0, side: 'in' })
+  assert.deepEqual(passive.to, { node: 'v', pin: 0 }, 'occupied input pins can wire directly to other inputs')
+  const passiveSignal = await page.evaluate(async passive => {
+    const { topology } = await import('/web/model.ts')
+    const circuit = { ...doc, wires: [...doc.wires, passive] }, signals = new Map()
+    topology(circuit, signals)
+    view.setCircuit(circuit, false, signals)
+    return { path: view.lines.at(-1).path.map(p => [p.x, p.y]), source: view.lines.at(-1).source }
+  }, passive)
+  assert.deepEqual(passiveSignal.source, { node: 'a', pin: 0 })
+  assert(passiveSignal.path[1][0] < sinkX && passiveSignal.path.at(-2)[0] < sinkX,
+    'a wire between two west-facing inputs stays outside both symbols')
+
+  const lowerSource = { ...a, id: 'b', y: v.y }
+  const bottomTrunk = { ...trunk, from: { node: 'b', pin: 0 }, to: { node: 'v', pin: 0 } }
+  await resetWires([a, u, lowerSource, v], [trunk, bottomTrunk])
+  await click(240, 132)
+  await click(336, 360)
+  const bridge = await latest('connect')
+  const shared = await page.evaluate(async bridge => {
+    const { topology } = await import('/web/model.ts')
+    const circuit = { ...doc, wires: [...doc.wires, bridge] }, signals = new Map()
+    const resolver = topology(circuit, signals).nodes.find(n => n.kind === 'Resolved Net')
+    view.setCircuit(circuit, false, signals)
+    return { dots: view.junctions.map(({x,y}) => [x,y]), source: view.lines.map(l => l.source), resolver: resolver.id }
+  }, bridge)
+  assert.deepEqual(shared.dots.sort(), [[240, 132], [336, 360]], 'joining two wires places a junction on each selected segment')
+  assert.deepEqual(shared.source, Array(3).fill({ node: shared.resolver, pin: 0 }),
+    'every trace on a joined bus uses the resolved signal')
 
   // A captured pointer still sends its release to the canvas over a floating toolbar.
   await resetWires([a, u])

@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   validateDocument, normalizeValue, connectPins, moveComponents, pinWidths, resizeComponent, rotateComponents,
-  topology, defaultComponentProperties, setTransistorType, setGateLocation, resolvedDrainSignals,
+  topology, defaultComponentProperties, setTransistorType, setGateLocation, terminalKey,
   formatMemoryImage, parseMemoryImage, resizeMemory,
 } from '../web/model.ts'
 
@@ -110,7 +110,7 @@ test('a single-bit LED retains its kind and can connect to a splitter or named t
   }
 })
 
-test('a probe has one input, rejects a second driver and cannot drive another component', () => {
+test('a probe has one sensing pin and rejects incompatible bus widths', () => {
   const doc = circuit()
   const probe = component('p', 'Probe', 4)
   doc.nodes.push(probe)
@@ -118,7 +118,7 @@ test('a probe has one input, rejects a second driver and cannot drive another co
   assert.deepEqual(pinWidths(probe, 'from'), [])
   doc.wires.push(connectPins(doc, endpoint('i'), endpoint('p'), []))
   for (const [from, to, message] of [
-    [endpoint('s', 1), endpoint('p'), /driver/i],
+    [endpoint('s', 1), endpoint('p'), /width/i],
     [endpoint('s', 4), endpoint('p'), /pin/i],
     [endpoint('i'), endpoint('p', 1), /pin/i],
     [endpoint('p'), endpoint('s'), /pin/i],
@@ -132,7 +132,7 @@ test('invalid files and wiring errors explain the cause', () => {
   assert.throws(() => connectPins(doc, endpoint('i'), endpoint('q'), []), /width|bit/i)
   assert.throws(() => connectPins(doc, endpoint('s', 4), endpoint('q'), []), /pin/i)
   doc.wires.push(connectPins(doc, endpoint('s'), endpoint('q'), []))
-  assert.throws(() => connectPins(doc, endpoint('s', 1), endpoint('q'), []), /already|driver/i)
+  assert.throws(() => connectPins(doc, endpoint('s'), endpoint('q'), []), /already/i)
   for (const patch of [
     { version: 2 },
     { nodes: [...doc.nodes, doc.nodes[0]] },
@@ -155,7 +155,7 @@ test('logic gates retain their input count and accept a same-width bus on the fi
       assert.deepEqual(pinWidths(gate, 'from'), [4])
       doc.wires.push(connectPins(doc, endpoint('i'), endpoint('g', inputCount - 1), []))
       assert.throws(() => connectPins(doc, endpoint('i'), endpoint('g', inputCount), []), /pin/i)
-      assert.throws(() => connectPins(doc, endpoint('i'), endpoint('g', inputCount - 1), []), /driver/i)
+      assert.throws(() => connectPins(doc, endpoint('i'), endpoint('g', inputCount - 1), []), /already/i)
       assert.deepEqual(validateDocument(JSON.parse(JSON.stringify(doc))), doc)
       assert.deepEqual(topology(doc).nodes[1], { id: 'g', kind, width: 4, inputCount })
     }
@@ -362,7 +362,7 @@ test('tunnel labels are exact and unnamed terminals only connect through physica
   assert.deepEqual(drivenByGate(), ['a', 'empty'])
 })
 
-test('an undriven tunnel supplies its unknown reading to wired register controls and transistor sources', () => {
+test('an undriven tunnel supplies high impedance to wired register controls and transistor sources', () => {
   const doc = { ...circuit(), nodes: [
     tunnel('en', 'ENABLE'), tunnel('clr', 'ENABLE'), component('r', 'Register'),
     tunnel('bus', 'DATA', 4), component('t', 'Transistor', 4), component('observe', 'Probe'),
@@ -372,9 +372,9 @@ test('an undriven tunnel supplies its unknown reading to wired register controls
     const wire = compiled.wires.find(w => w.to.node === node && w.to.pin === pin)
     return compiled.nodes.find(n => n.id === wire?.from.node)
   }
-  assert.equal(source('r', 2)?.value, 'X')
+  assert.equal(source('r', 2)?.value, 'Z')
   assert.equal(source('r', 3), source('r', 2))
-  assert.equal(source('t')?.value, 'XXXX')
+  assert.equal(source('t')?.value, 'ZZZZ')
   assert.equal(source('observe'), source('t'))
   assert.equal(source('t', 1), undefined)
   assert.deepEqual(validateDocument(doc).wires, doc.wires)
@@ -390,10 +390,11 @@ test('physical tunnel links join named nets transitively regardless of wire dire
     assert.deepEqual(compiled.wires.map(w => w.to.node).sort(), ['a', 'b', 'c', 'q', 'rx', 'tx'])
     assert(compiled.wires.every(w => w.from.node === 's' && w.from.pin === 3))
   }
-  const conflict = line('s', 'c', 2)
-  assert.throws(() => connectPins(doc, conflict.from, conflict.to, []), /driver/i)
-  assert.throws(() => validateDocument({ ...doc, wires: [...doc.wires, conflict] }), /driver/i)
-  assert.equal(doc.wires.length, 5)
+  const another = line('s', 'c', 2)
+  doc.wires.push(connectPins(doc, another.from, another.to, []))
+  const shared = topology(validateDocument(doc))
+  const resolver = shared.nodes.find(n => n.kind === 'Resolved Net')
+  assert.deepEqual(shared.wires.filter(w => w.to.node === resolver.id).map(w => w.from), [endpoint('s', 2), endpoint('s', 3)])
 })
 
 test('wire branches share a source across tunnels and retain distinct splitter pins and floating nets', () => {
@@ -403,14 +404,15 @@ test('wire branches share a source across tunnels and retain distinct splitter p
     component('q', 'Probe'),
   ], wires: [line('split', 'tx', 3), line('split', 'low'), line('b', 'c'), line('separate', 'q')] }
   const sources = new Map()
-  topology(validateDocument(doc), sources)
-  assert.deepEqual(sources.get('tx'), endpoint('split', 3))
-  assert.deepEqual(sources.get('rx'), endpoint('split', 3))
-  assert.deepEqual(sources.get('low'), endpoint('split'))
-  assert.deepEqual(sources.get('a'), endpoint('a'))
-  assert.deepEqual(sources.get('b'), sources.get('a'))
-  assert.deepEqual(sources.get('c'), sources.get('a'))
-  assert.notDeepEqual(sources.get('separate'), sources.get('a'))
+  const compiled = topology(validateDocument(doc), sources)
+  const signal = id => sources.get(terminalKey(endpoint(id), 'out'))
+  assert.deepEqual(signal('tx'), endpoint('split', 3))
+  assert.deepEqual(signal('rx'), endpoint('split', 3))
+  assert.deepEqual(signal('low'), endpoint('split'))
+  assert.equal(compiled.nodes.find(n => n.id === signal('a').node)?.value, 'Z')
+  assert.deepEqual(signal('b'), signal('a'))
+  assert.deepEqual(signal('c'), signal('a'))
+  assert.notDeepEqual(signal('separate'), signal('a'))
 })
 
 test('tunnels diagnose width conflicts, invalid pins and duplicate physical wires', () => {
@@ -484,10 +486,9 @@ test('joined transistor drains resolve once across shared inputs, tunnels, and e
   assert.deepEqual(drivers.map(w => w.to.pin).sort(), [0, 1, 2])
   assert.deepEqual(compiled.wires.filter(w => w.from.node === joined.id).map(w => w.to.node).sort(),
     ['a', 'next', 'q', 'remote', 'remote sink', 'tap'])
-  const aliases = resolvedDrainSignals(compiled)
-  for (const id of ['p', 'n', 'n2', 'a', 'remote']) assert.equal(aliases.get(id), joined.id)
-  for (const id of ['p', 'n', 'n2', 'a', 'remote']) assert.deepEqual(wireSources.get(id), endpoint(joined.id))
-  assert.equal(aliases.has('next'), false, 'a transistor source is electrically separate from its drain')
+  for (const id of ['p', 'n', 'n2', 'a', 'remote']) assert.deepEqual(wireSources.get(terminalKey(endpoint(id), 'out')), endpoint(joined.id))
+  assert.equal(wireSources.has(terminalKey(endpoint('next'), 'out')), false)
+  assert.deepEqual(wireSources.get(terminalKey(endpoint('next'), 'in')), endpoint(joined.id))
   const reversed = topology({ ...saved, wires: [...saved.wires].reverse() })
   assert.deepEqual(reversed.nodes.find(n => n.kind === 'Resolved Net'), joined)
   assert.deepEqual(reversed.wires.filter(w => w.to.node === joined.id), drivers)
@@ -507,18 +508,19 @@ test('a drain-to-drain wire preserves its side and remains distinct from a sourc
   assert.deepEqual(compiled.wires.filter(w => w.from.node === joined).map(w => w.to.node).sort(), ['b', 'q'])
   assert.throws(() => connectPins(doc, endpoint('b'), drain('a'), []), /already|duplicate/i)
   assert.throws(() => connectPins(doc, endpoint('b'), drain('b'), []), /itself|same/i)
-  assert.throws(() => connectPins(doc, endpoint('a'), drain('i'), []), /drain|transistor|output/i)
-  assert.throws(() => connectPins(doc, endpoint('i'), drain('b'), []), /drain|transistor|output/i)
+  doc.wires.push(connectPins(doc, endpoint('i'), drain('b'), []))
+  assert.equal(topology(validateDocument(doc)).nodes.find(n => n.kind === 'Resolved Net').inputCount, 3)
 })
 
 test('a wire cannot silently reinterpret an explicitly selected input as its source', () => {
   const doc = { ...circuit(), nodes: [component('ff', 'Flip-Flop'), component('out', 'Output')] }
   const to = endpoint('out')
   const source = side => ({ ...endpoint('ff'), side })
-  for (const side of ['in', 'east', null]) {
+  for (const side of ['east', null]) {
     assert.throws(() => validateDocument({ ...doc, wires: [{ from: source(side), to, points: [] }] }), /side|output/i)
     assert.throws(() => connectPins(doc, source(side), to, []), /side|output/i)
   }
+  assert.deepEqual(connectPins(doc, source('in'), to, []), { from: source('in'), to, points: [] })
   const expected = line('ff', 'out')
   assert.deepEqual(connectPins(doc, source('out'), to, []), expected)
   assert.deepEqual(validateDocument({ ...doc, wires: [{ ...expected, from: source('out') }] }).wires, [expected])
@@ -528,7 +530,7 @@ test('transistor sharing checks every driver and bus width, including connection
   const doc = { ...circuit(), nodes: [component('a', 'Transistor', 4), component('b', 'Transistor', 8),
     component('bus', 'Input', 4), tunnel('t', 'D', 4), tunnel('r', 'D', 4), component('p', 'Probe')],
     wires: [line('a', 't'), line('r', 'p')] }
-  for (const [wire, reason] of [[line('bus', 'p'), /driver/i], [line('b', 'p'), /width|bits/i],
+  for (const [wire, reason] of [[line('b', 'p'), /width|bits/i],
     [line('a', 't'), /already|duplicate/i]]) {
     assert.throws(() => connectPins(doc, wire.from, wire.to, []), reason)
     assert.throws(() => validateDocument({ ...doc, wires: [...doc.wires, wire] }), reason)
@@ -552,22 +554,17 @@ test('a tunnel-to-drain branch reads its transistor drivers and validates target
   assert.throws(() => validateDocument({ ...doc, wires: [{ from: endpoint('rx'), to: wrong, points: [] }] }), /side/i)
 })
 
-test('ordinary inputs retain their one-wire rule when their existing wire comes from a tunnel', () => {
+test('ordinary inputs join the nets of attached tunnels, including a floating bus', () => {
   for (const powered of [false, true]) {
-    for (const unrelatedSwitch of [false, true]) {
-      const nodes = [component('s', 'Input'), tunnel('a', 'A'), tunnel('b', 'B'),
-        component('q', 'Output'), component('q2', 'Output')]
-      if (unrelatedSwitch) nodes.push(component('spare', 'Transistor'))
-      const doc = { ...circuit(), nodes, wires: [line('a', 'q'), line('b', 'q2')] }
-      if (powered) doc.wires.push(line('s', 'a'))
-      const extra = line('b', 'q')
-      assert.throws(() => connectPins(doc, extra.from, extra.to, []), /already.*driver/i)
-      assert.throws(() => validateDocument({ ...doc, wires: [...doc.wires, extra] }), /already.*driver/i)
-      // A wire directly between the two tunnels still joins their nets.
-      doc.wires.push(connectPins(doc, endpoint('a'), endpoint('b'), []))
-      const compiled = topology(validateDocument(doc))
-      assert.equal(compiled.wires.some(w => w.from.node === 's' && w.to.node === 'q2'), powered)
-    }
+    const nodes = [component('s', 'Input'), tunnel('a', 'A'), tunnel('b', 'B'),
+      component('q', 'Output'), component('q2', 'Output')]
+    const doc = { ...circuit(), nodes, wires: [line('a', 'q'), line('b', 'q2')] }
+    if (powered) doc.wires.push(line('s', 'a'))
+    doc.wires.push(connectPins(doc, endpoint('b'), endpoint('q'), []))
+    const compiled = topology(validateDocument(doc))
+    const driver = compiled.wires.find(w => w.to.node === 'q2').from
+    assert.deepEqual(compiled.wires.find(w => w.to.node === 'q').from, driver)
+    assert.equal(compiled.nodes.find(n => n.id === driver.node).value, powered ? '0' : 'Z')
   }
 })
 
@@ -661,4 +658,52 @@ test('resizing a memory image preserves data and rejects loss of nonzero or unkn
   assert.throws(() => resizeMemory(node, 0, 3), /width|bits/i)
   assert.throws(() => resizeMemory(node, 5, 25), /address/i)
   assert.deepEqual(node.contents, { 7: '00X11' })
+})
+
+test('Buffer and Input 2 can share Output 2 while the Buffer input stays upstream', () => {
+  const nodes = [component('input', 'Input'), component('buffer', 'Buffer'), component('output', 'Output'),
+    component('input2', 'Input'), component('output2', 'Output')]
+  const doc = { ...circuit(), nodes, wires: [line('input', 'buffer'), line('input', 'output'), line('input2', 'output2')] }
+  doc.wires.push(connectPins(doc, endpoint('buffer'), endpoint('output2'), []))
+  const compiled = topology(validateDocument(doc))
+  const resolver = compiled.nodes.find(n => n.kind === 'Resolved Net')
+  assert.equal(resolver.inputCount, 2)
+  assert.deepEqual(compiled.wires.filter(w => w.to.node === resolver.id).map(w => w.from), [endpoint('buffer'), endpoint('input2')])
+  assert.deepEqual(compiled.wires.filter(w => w.from.node === resolver.id).map(w => w.to), [endpoint('output2')])
+  assert.deepEqual(compiled.wires.filter(w => w.from.node === 'input').map(w => w.to), [endpoint('buffer'), endpoint('output')])
+})
+
+test('separate output pins of one component resolve different shared nets', () => {
+  const nodes = [component('a', 'Splitter', 2), component('b', 'Splitter', 2), component('q0', 'Output'), component('q1', 'Output')]
+  const wires = [0, 1].flatMap(bit => [line('a', 'q' + bit, bit), line('b', 'q' + bit, bit)])
+  for (const order of [wires, [...wires].reverse()]) {
+    const doc = validateDocument({ ...circuit(), nodes, wires: order })
+    const compiled = topology(doc)
+    const resolvers = compiled.nodes.filter(n => n.kind === 'Resolved Net')
+    assert.equal(new Set(resolvers.map(n => n.id)).size, 2)
+    for (const i of [0, 1]) {
+      const resolver = compiled.wires.find(w => w.to.node === 'q' + i).from.node
+      assert.deepEqual(compiled.wires.filter(w => w.to.node === resolver).map(w => w.from), [endpoint('a', i), endpoint('b', i)])
+    }
+  }
+})
+
+test('start a net at an input pin, chain probes, and infer its width from either end in any order', () => {
+  const inputPin = node => ({ ...endpoint(node), side: 'in' })
+  const nodes = [component('out', 'Output', 128), component('p1', 'Probe', 1), component('p2', 'Probe', 4), component('c', 'Controlled Buffer', 128)]
+  const wires = [{ from: inputPin('p1'), to: endpoint('p2'), points: [] },
+    { from: inputPin('out'), to: endpoint('p2'), points: [] }]
+  for (const order of [wires, [...wires].reverse()]) {
+    const saved = validateDocument({ ...circuit(), nodes, wires: order })
+    assert.deepEqual(saved.nodes.map(n => n.width), [128, 128, 128, 128])
+    assert.deepEqual(validateDocument(JSON.parse(JSON.stringify(saved))), saved)
+    const floating = topology(saved)
+    const sender = floating.nodes.find(n => n.kind === 'Input')
+    assert.equal(sender.value, 'Z'.repeat(128))
+    assert.deepEqual(floating.wires.filter(w => w.from.node === sender.id).map(w => w.to.node).sort(), ['out', 'p1', 'p2'])
+    const drive = connectPins(saved, endpoint('c'), endpoint('p1'), [])
+    const compiled = topology(validateDocument({ ...saved, wires: [...order, drive] }))
+    assert.deepEqual(compiled.wires.filter(w => w.from.node === 'c').map(w => w.to.node).sort(), ['out', 'p1', 'p2'])
+  }
+  assert.deepEqual(pinWidths(nodes[3], 'to'), [128, 1])
 })

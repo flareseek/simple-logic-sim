@@ -59,6 +59,7 @@ await withBrowser(async (page, _version, origin) => {
   const unwired = { ...design, wires: [] };
   await page.setViewportSize({ width: 2350, height: 1280 });
   await page.goto(origin);
+  page.setDefaultTimeout(5000);
   const wireCount = count => page.waitForFunction(n => {
     return new RegExp('\\b' + n + ' wires?\\b', 'i').test(document.querySelector('#counts').textContent);
   }, count, { timeout: 5000 });
@@ -76,6 +77,50 @@ await withBrowser(async (page, _version, origin) => {
     for await (const chunk of stream) chunks.push(chunk);
     return JSON.parse(Buffer.concat(chunks).toString());
   }
+  // Both trunks are already in use. The lower horizontal segment starts at a passive
+  // input, and the upper segment carries the output of a different source.
+  const part = (id, kind, x, y, value) =>
+    ({ id, kind, label: id, x, y, width: 1, ...(value === undefined ? {} : { value }) });
+  const pin = (node, side) => ({ node, pin: 0, ...(side && { side }) });
+  const wire = (from, to, points = []) => ({ from, to, points });
+  const shared = { version: 1, name: 'Join occupied signal trunks', nodes: [
+    part('high', 'Input', 96, 120, '1'), part('A', 'Output', 696, 120),
+    part('A2', 'Output', 696, 48), part('low', 'Input', 96, 456, '0'),
+    part('B', 'Output', 696, 456), part('B2', 'Output', 432, 576),
+  ], wires: [
+    wire(pin('high'), pin('A')),
+    wire(pin('high'), pin('A2'), [{ x: 516, y: 120 }, { x: 516, y: 48 }]),
+    wire(pin('low'), pin('B2')),
+    wire(pin('B', 'in'), pin('B2'), [{ x: 336, y: 456 }, { x: 336, y: 576 }]),
+  ] };
+  await open(shared);
+  const schematic = page.locator('#schematic');
+  const onCanvas = (x, y) => schematic.evaluate((canvas, point) => {
+    const p = canvas.getContext('2d').getTransform().transformPoint(point);
+    const b = canvas.getBoundingClientRect();
+    return [b.left + p.x * b.width / canvas.width, b.top + p.y * b.height / canvas.height];
+  }, { x, y });
+  const monitorValue = (id, value) =>
+    page.locator('[data-signal="' + id + '"]').getByText(value, { exact: true }).waitFor();
+  await monitorValue('A2', '1');
+  await monitorValue('B', '0');
+  await page.locator('[data-tool="wire"]').click();
+  await page.mouse.click(...await onCanvas(300, 120));
+  await page.mouse.click(...await onCanvas(456, 456));
+  await wireCount(5);
+  for (const id of ['A', 'A2', 'B', 'B2']) await monitorValue(id, 'X');
+  const joinedTrunks = await save();
+  await page.locator('#undo').click();
+  await wireCount(4);
+  for (const id of ['A', 'A2']) await monitorValue(id, '1');
+  for (const id of ['B', 'B2']) await monitorValue(id, '0');
+  await save();
+  await open(joinedTrunks);
+  for (const id of ['A', 'A2', 'B', 'B2']) await monitorValue(id, 'X');
+  await page.locator('[data-tool="select"]').click();
+  await page.mouse.click(...await onCanvas(96, 456));
+  for (const id of ['A', 'A2', 'B', 'B2', 'high', 'low']) await monitorValue(id, '1');
+  await save();
   await open(unwired);
   await page.waitForFunction(name => document.querySelector('#project-title').textContent === name, design.name);
   await page.locator('[data-tool="wire"]').click();

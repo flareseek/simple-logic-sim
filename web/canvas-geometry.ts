@@ -63,9 +63,10 @@ export function verticalPins(node: Component): boolean {
 
 /** Place the caption opposite a perpendicular control pin. */
 export function flipLabelSide(node: Component): boolean {
-  if (node.kind !== 'Transistor' && !(node.kind === 'Bit Extender' && node.extensionType === 'input')) return false
   const top = !node.rotation || node.rotation === 270
-  return node.kind === 'Transistor' && node.gateLocation === 'bottom' ? !top : top
+  if (node.kind === 'Controlled Buffer') return !top
+  if (node.kind === 'Transistor') return node.gateLocation === 'bottom' ? !top : top
+  return node.kind === 'Bit Extender' && node.extensionType === 'input' && top
 }
 
 /** Dimensions in the pin's coordinate system. The name always reads horizontally. */
@@ -103,7 +104,7 @@ export function componentBounds(node: Component, halfWidth: number, halfHeight =
 // inversion bubble. The pin stubs and caption have separate routing clearance.
 const symbolEdges = {
   Input: [-43, 44], Output: [-44, 43], Probe: [-43, 43], Clock: [-35, 35],
-  AND: [-28, 28], OR: [-32, 31], XOR: [-40, 31], Buffer: [-31, 31], NOT: [-31, 35],
+  AND: [-28, 28], OR: [-32, 31], XOR: [-40, 31], Buffer: [-31, 31], 'Controlled Buffer': [-31, 31], NOT: [-31, 35],
   NAND: [-28, 41], NOR: [-32, 41], XNOR: [-40, 41],
   Joiner: [-32, 32], Splitter: [-32, 32], 'Bit Extender': [-33, 33],
 } as const
@@ -118,7 +119,7 @@ export function symbolFootprint(node: Component): Bounds {
   }
   const [left, right] = symbolEdges[node.kind]
   const bus = node.kind === 'Joiner' || node.kind === 'Splitter'
-  const height = node.kind === 'Probe' ? 24 : node.kind === 'Buffer' || node.kind === 'NOT' ? 23
+  const height = node.kind === 'Probe' ? 24 : node.kind === 'Buffer' || node.kind === 'Controlled Buffer' || node.kind === 'NOT' ? 23
     : baseBodyHeight(node) / 2 + (bus ? 1 : -2)
   const a = rotateOffset({ x: left, y: -height }, node.rotation)
   const b = rotateOffset({ x: right, y: height }, node.rotation)
@@ -181,11 +182,11 @@ export function pins(node: Component): Pin[] {
       const row = node.kind === 'Flip-Flop' && side === 'in' && widths.length === 4 ? [0, 2, 3, 1][pin] : pin
       let lead = { x, y: (row - (widths.length - 1) / 2) * 24 }
       let turn = node.kind === 'Tunnel' && side === 'out' ? 180 : 0
-      if (node.kind === 'Transistor' || node.kind === 'Bit Extender') {
+      if (node.kind === 'Transistor' || node.kind === 'Bit Extender' || node.kind === 'Controlled Buffer') {
         lead.y = 0
         if (side === 'in' && pin === 1) {
-          const reach = node.kind === 'Transistor' ? TRANSISTOR_PIN_OFFSET : EXTENDER_FILL_OFFSET
-          const below = node.kind === 'Transistor' && node.gateLocation === 'bottom'
+          const reach = node.kind === 'Bit Extender' ? EXTENDER_FILL_OFFSET : 2 * GRID
+          const below = node.kind === 'Controlled Buffer' || (node.kind === 'Transistor' && node.gateLocation === 'bottom')
           lead = { x: 0, y: below ? reach : -reach }
           // The router's heading points into an input and out of an output.
           turn = below ? 270 : 90

@@ -73,6 +73,70 @@ await withBrowser(async (page, _version, origin) => {
 
   const logicGates = page.locator('.palette-group').filter({ has: page.getByRole('heading', { name: 'Logic gates' }) });
   const bufferTool = logicGates.getByRole('button', { name: 'Buffer', exact: true });
+  // Recreate the reported circuit: the upper Output is upstream of the Buffer,
+  // while the lower Output already has a second Input wired to it.
+  const a = { ...sources[0], id: 'a', label: 'Input', width: 1, value: '1' };
+  const b = { ...a, id: 'b', label: 'Input 2', value: '0', x: 468, y: 348, rotation: 270 };
+  const buf = { ...gate, kind: 'Buffer', label: 'Buffer' };
+  const below = { ...probe, id: 'q', label: 'Output 2', width: 1 };
+  const above = { ...below, id: 'upper', label: 'Output', y: 96 };
+  const link = (from, to) => ({ from: { node: from.id, pin: 0 }, to: { node: to.id, pin: 0 }, points: [] });
+  await open({ version: 1, name: 'Shared Output 2', nodes: [a, b, buf, above, below],
+    wires: [link(a, above), link(a, buf), link(b, below)] });
+  await wire(buf, below, 0, 4, 5);
+  await output('X');
+  const signal = (id, value) => page.locator('[data-signal="' + id + '"]').getByText(value, { exact: true }).waitFor();
+  const setInput = async (id, value) => {
+    await page.locator('[data-signal="' + id + '"]').click();
+    await edit(page.getByLabel('Input value', { exact: true }), value);
+    await signal(id, value);
+  };
+  await signal('upper', '1');
+  await signal('b', '0');
+  await setInput('b', '1');
+  await output('1');
+  await setInput('a', '0');
+  await output('X');
+  await signal('upper', '0');
+  await setInput('b', '0');
+  await output('0');
+  const physical = await save();
+  await open({ ...physical, name: 'Reopened shared Output 2' });
+  assert.deepEqual((await save()).wires, physical.wires);
+
+  await page.locator('#examples').click();
+  await page.locator('[data-example="controlled-buffer-bus"]').click();
+  const bus = expected => signal('bus', expected);
+  await bus('1010');
+  await setInput('en-a', '0');
+  await bus('ZZZZ');
+  await setInput('en-b', '1');
+  await bus('1100');
+  await setInput('en-a', '1');
+  await bus('1XX0');
+  await setInput('b', '1010');
+  await bus('1010');
+  const controlledTool = logicGates.getByRole('button', { name: 'Controlled Buffer', exact: true });
+  const shared = await save();
+  const part = id => shared.nodes.find(node => node.id === id);
+  // Replace a driver using the palette, including its one-bit enable on the four-bit bus.
+  await tool('select');
+  await clickNode(part('driver-a'));
+  await page.locator('#delete-component').click();
+  await page.locator('#counts').getByText('6 components · 3 wires', { exact: true }).waitFor();
+  await controlledTool.click();
+  await clickNode(part('driver-a'));
+  await page.locator('#properties h3').getByText('Controlled Buffer', { exact: true }).waitFor();
+  await edit(bits, 4);
+  await wire(part('a'), part('driver-a'), 0, 4, 7);
+  await wire(part('en-a'), part('driver-a'), 1, 5, 7);
+  await wire(part('driver-a'), part('bus'), 0, 6, 7);
+  await setInput('a', '0101');
+  await bus('XXXX');
+  await setInput('en-b', '0');
+  await bus('0101');
+  await save();
+
   for (const width of [1, 128]) {
     const source = { ...sources[0], width, value: width === 1 ? '0' : '1Z0X'.repeat(32) };
     const sink = { ...probe, width };
@@ -230,5 +294,5 @@ await withBrowser(async (page, _version, origin) => {
     return obscured;
   });
   assert.deepEqual(obscuredCaptions, [], 'a multiline output value leaves the gate caption visible at every rotation');
-  console.log('Gate inspector, 1- and 128-bit buffers, and the 128-bit bus passed live logic, wiring and save/reopen.');
+  console.log('Gate inspector, shared Output 2, controlled buffer placement and bus handoff, and 1–128-bit buffer wiring passed.');
 });

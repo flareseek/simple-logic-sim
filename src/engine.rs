@@ -95,7 +95,11 @@ impl Engine {
             .filter(|(_, n)| {
                 matches!(
                     n.kind,
-                    Kind::Input | Kind::Clock | Kind::Transistor | Kind::ResolvedNet
+                    Kind::Input
+                        | Kind::Clock
+                        | Kind::Transistor
+                        | Kind::ControlledBuffer
+                        | Kind::ResolvedNet
                 ) || n.storage.is_some()
                     || (n.kind == Kind::BitExtender
                         && n.width > n.input_width

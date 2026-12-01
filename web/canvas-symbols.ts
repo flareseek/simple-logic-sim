@@ -109,9 +109,9 @@ function gate(ctx: CanvasRenderingContext2D, kind: Component['kind'], height: nu
   const isOr = ['OR', 'XOR', 'NOR', 'XNOR'].includes(kind)
   const edge = height / 2 - 3
   ctx.beginPath()
-  if (kind === 'Buffer' || kind === 'NOT') {
+  if (kind === 'Buffer' || kind === 'Controlled Buffer' || kind === 'NOT') {
     ctx.moveTo(-30, -22)
-    ctx.lineTo(kind === 'Buffer' ? 30 : 24, 0)
+    ctx.lineTo(kind === 'NOT' ? 24 : 30, 0)
     ctx.lineTo(-30, 22)
     ctx.closePath()
   } else if (isOr) {
@@ -392,6 +392,7 @@ export function drawNode(
   selected: boolean,
   oscillating: boolean,
   hover: Pin | null,
+  pinValues: (string | undefined)[] | undefined = values,
 ) {
   const h = baseBodyHeight(node)
   const scale = componentScale(node)
@@ -429,8 +430,8 @@ export function drawNode(
     if (node.kind === 'Transistor') break // Its three leads are part of the symbol.
     const y = ((pin.x - node.x) * rowAxis.x + (pin.y - node.y) * rowAxis.y) / scale
     const isInput = pin.side === 'in'
-    if (node.kind === 'Bit Extender' && isInput && pin.pin === 1) {
-      trace(ctx, [{ x: 0, y }, { x: 0, y: -21 }])
+    if ((node.kind === 'Bit Extender' || node.kind === 'Controlled Buffer') && isInput && pin.pin === 1) {
+      trace(ctx, [{ x: 0, y }, { x: 0, y: node.kind === 'Controlled Buffer' ? 11 : -21 }])
       continue
     }
     const inside =
@@ -453,7 +454,18 @@ export function drawNode(
   else if (node.kind === 'Transistor') transistor(ctx, node)
   else if (node.kind === 'Bit Extender') bitExtender(ctx, node)
   else if (isMemory(node.kind)) memory(ctx, node, nodePins)
-  else gate(ctx, node.kind, h)
+  else {
+    gate(ctx, node.kind, h)
+    if (node.kind === 'Controlled Buffer') {
+      ctx.translate(-7, 2)
+      if (node.rotation) ctx.rotate(-node.rotation * Math.PI / 180)
+      ctx.font = '600 10px ' + MONO
+      ctx.fillStyle = INK
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      ctx.fillText('EN', 0, 0)
+    }
+  }
   ctx.restore()
 
   if (isTerminal) {
@@ -484,7 +496,7 @@ export function drawNode(
       ctx.fillStyle = '#b8dcca'
       ctx.fillRect(px - 7, py - 7, 14, 14)
     }
-    const val = values?.[pin.pin] ?? 'X'.repeat(pin.width)
+    const val = pinValues?.[pin.pin] ?? 'X'.repeat(pin.width)
     ctx.fillStyle = pin.side === 'in' ? INK : signalColor(val)
     ctx.fillRect(px - 3.5, py - 3.5, 7, 7)
     if (pin.side === 'out' && node.kind !== 'Input' && node.kind !== 'Clock') {

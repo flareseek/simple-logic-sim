@@ -222,9 +222,9 @@ await withBrowser(async (page, _version, origin) => {
   await page.keyboard.press('Escape');
 
   const tunnels = { version: 1, name: 'Tunnel editing', nodes: [
-    { id: 'high', kind: 'Input', width: 1, label: 'High', x: 120, y: 120, value: '1' },
+    { id: 'high', kind: 'Input', width: 2, label: 'High', x: 120, y: 120, value: '01' },
     { id: 'low', kind: 'Input', width: 1, label: 'Low', x: 120, y: 288, value: '0' },
-    { id: 'ta', kind: 'Tunnel', width: 1, label: 'A', x: 360, y: 120 },
+    { id: 'ta', kind: 'Tunnel', width: 2, label: 'A', x: 360, y: 120 },
     { id: 'tb', kind: 'Tunnel', width: 1, label: 'B', x: 360, y: 288 },
   ], wires: [
     { from: { node: 'high', pin: 0 }, to: { node: 'ta', pin: 0 }, points: [] },
@@ -251,9 +251,11 @@ await withBrowser(async (page, _version, origin) => {
   await page.keyboard.press(mod + '+a');
   await page.keyboard.press(mod + '+c');
   await page.keyboard.press(mod + '+v');
-  await page.locator('#toast.error').getByText(/multiple drivers/).waitFor();
+  await counts('8 components · 4 wires');
   assert.equal(await page.locator('#properties h3').innerText(), '4 components selected',
-    'a rejected paste restores the original selection');
+    'the copies can drive their respective named nets together');
+  await undo.click();
+  await counts('4 components · 2 wires');
   assert.deepEqual(await save(), tunnels);
 
   await click(360, 288);
