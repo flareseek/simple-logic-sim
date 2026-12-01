@@ -28,6 +28,33 @@ await withBrowser(async (page, _version, origin) => {
   }
   assert(returnWires[1].some(p => p.x === 480 && p.y === 300),
     'the hand-routed wire keeps its first free bend');
+  for (const [neighborX, neighborY] of [[180, 156], [204, 120]]) {
+    const crowdedPath = await page.evaluate(async ([neighborX, neighborY]) => {
+      const { CircuitCanvas } = await import('/web/canvas.ts');
+      const nodes = [
+        { id: 'source', kind: 'Input', x: 120, y: 120, value: '0' },
+        { id: 'neighbor', kind: 'AND', x: neighborX, y: neighborY },
+        { id: 'blocker', kind: 'AND', x: 276, y: 120 },
+        { id: 'sink', kind: 'Output', x: 420, y: 120 },
+      ].map(node => ({ ...node, width: 1, label: 'I' }));
+      const doc = { version: 1, name: 'Crowded pins', nodes, wires: [] };
+      const view = new CircuitCanvas(document.querySelector('canvas'), {
+        connect(from, to, points) { view.setCircuit({ ...doc, wires: [{ from, to, points }] }); },
+      });
+      view.setCircuit(doc);
+      const start = view.items.get('source').pins[0], end = view.items.get('sink').pins[0];
+      const draft = { start, path: [start], axis: 'h' };
+      view.finishWire(end, draft);
+      return view.lines[0].path;
+    }, [neighborX, neighborY]);
+    for (const [i, b] of crowdedPath.slice(1).entries()) {
+      const a = crowdedPath[i];
+      for (const [x, y] of [[neighborX, neighborY], [276, 120]])
+        assert(Math.max(a.x, b.x) < x - 24 || Math.min(a.x, b.x) > x + 24 ||
+          Math.max(a.y, b.y) < y - 24 || Math.min(a.y, b.y) > y + 24,
+        'a source pin in neighboring label clearance must still route around both gates');
+    }
+  }
   const design = await page.evaluate(async () => (await import('/web/examples.ts')).adder());
   const unwired = { ...design, wires: [] };
   await page.setViewportSize({ width: 2350, height: 1280 });

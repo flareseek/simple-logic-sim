@@ -26,7 +26,7 @@ import {
   type Pin,
   type Junction,
 } from './canvas-geometry'
-import { autoBranch, autoRoute, crossesBody, fromPin, joinBranch, reattachWire, toPin } from './wire-routing'
+import { autoBranch, autoRoute, crossesBody, fromPin, joinBranch, reattachWire, toPin, type RoutingBounds } from './wire-routing'
 import { drawNode, drawWire, hitsNodeLabel, ledColor, signalColor } from './canvas-symbols'
 
 type Tool = 'select' | 'pan' | 'wire' | Kind
@@ -127,8 +127,9 @@ function bodyBounds(node: Component, halfWidth: number): Bounds {
 }
 
 // Leave clearance around the symbol and its label, with the pin ends accessible.
-function routingBounds(node: Component): Bounds {
-  const box = bodyBounds(node, 48), scale = componentScale(node)
+function routingBounds(node: Component): RoutingBounds {
+  const box: RoutingBounds = bodyBounds(node, 48), scale = componentScale(node)
+  box.component = node
   if (node.kind === 'Tunnel' || node.kind === 'LED') return box
   const flip = flipLabelSide(node)
   const before = (flip ? 6 : 24) * scale

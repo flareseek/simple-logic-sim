@@ -1,5 +1,5 @@
-import { compact, GRID, hitSegment, pinPath, same, snap, type Bounds, type Pin } from './canvas-geometry.ts'
-import type { Point, Rotation } from './model.ts'
+import { compact, GRID, hitSegment, pinPath, same, snap, symbolFootprint, type Bounds, type Pin } from './canvas-geometry.ts'
+import type { Component, Point, Rotation } from './model.ts'
 
 // One grid track beyond each side, including when the body sits on a grid line.
 const finite = (n: number) => Math.max(-Number.MAX_VALUE, Math.min(Number.MAX_VALUE, n))
@@ -230,11 +230,36 @@ function findRoute(initial: Point[], departure: Lead, arrival: Lead, bodies: rea
   }
 }
 
-function clearPath(direct: Point[], departure: Lead, obstacles: readonly Bounds[], foreign: readonly Track[], arrival: Lead = 'right') {
+export type RoutingBounds = Bounds & { component?: Component }
+
+function obstacleAtPins(box: RoutingBounds, start: Point, end: Point): Bounds {
+  const contains = (bounds: Bounds, p: Point) => p.x >= bounds.left && p.x <= bounds.right &&
+    p.y >= bounds.top && p.y <= bounds.bottom
+  if (!contains(box, start) && !contains(box, end)) return box
+  // A close pin can occupy the margin set aside for a caption or pin stubs.
+  let body = box.component ? symbolFootprint(box.component) : box
+  for (const pin of [start, end]) {
+    if (!contains(body, pin)) continue
+    // Physically overlapping components need an exit. Open just the nearest
+    // edge past the pin so the wire still routes around the rest of the body.
+    const left = pin.x - body.left, right = body.right - pin.x
+    const top = pin.y - body.top, bottom = body.bottom - pin.y
+    const gap = Math.min(left, right, top, bottom)
+    if (gap === left) body = { ...body, left: pin.x + 1 }
+    else if (gap === right) body = { ...body, right: pin.x - 1 }
+    else if (gap === top) body = { ...body, top: pin.y + 1 }
+    else body = { ...body, bottom: pin.y - 1 }
+  }
+  return body
+}
+
+function clearPath(direct: Point[], departure: Lead, obstacles: readonly RoutingBounds[], foreign: readonly Track[], arrival: Lead = 'right') {
   // Keep gates clear even when a pin opens directly onto another signal's wire.
-  const bodyPath = findRoute(direct, departure, arrival, obstacles, []) ??
-    around(direct[0], direct[direct.length - 1], obstacles, departure, arrival, true) ?? direct
-  return foreign.length ? findRoute(bodyPath, departure, arrival, obstacles, foreign) ?? bodyPath : bodyPath
+  const start = direct[0], end = direct[direct.length - 1]
+  const bodies = obstacles.map(box => obstacleAtPins(box, start, end))
+  const bodyPath = findRoute(direct, departure, arrival, bodies, []) ??
+    around(start, end, bodies, departure, arrival, true) ?? direct
+  return foreign.length ? findRoute(bodyPath, departure, arrival, bodies, foreign) ?? bodyPath : bodyPath
 }
 
 function betweenLeads(start: Point, end: Point, departure: Lead, arrival: Lead,

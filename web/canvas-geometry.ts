@@ -90,6 +90,31 @@ export function componentBounds(node: Component, halfWidth: number, halfHeight =
   return { left: node.x - dx, right: node.x + dx, top: node.y - dy, bottom: node.y + dy }
 }
 
+// Native horizontal extents of the painted symbol, including the outline and
+// inversion bubble. The pin stubs and caption have separate routing clearance.
+const symbolEdges = {
+  Input: [-43, 44], Output: [-44, 43], Probe: [-43, 43], Clock: [-35, 35],
+  AND: [-28, 28], OR: [-32, 31], XOR: [-40, 31], NOT: [-31, 35],
+  NAND: [-28, 41], NOR: [-32, 41], XNOR: [-40, 41],
+  Joiner: [-32, 32], Splitter: [-32, 32], 'Bit Extender': [-33, 33],
+} as const
+
+export function symbolFootprint(node: Component): Bounds {
+  if (node.kind === 'LED') return componentBounds(node, LED_SIDE / 2)
+  if (node.kind === 'Tunnel') {
+    const { halfLength, halfHeight } = tunnelShape(node)
+    return componentBounds(node, halfLength + 1, halfHeight + 1)
+  }
+  const [left, right] = symbolEdges[node.kind]
+  const bus = node.kind === 'Joiner' || node.kind === 'Splitter'
+  const height = node.kind === 'Probe' ? 24 : node.kind === 'NOT' ? 23 : baseBodyHeight(node) / 2 + (bus ? 1 : -2)
+  const a = rotateOffset({ x: left, y: -height }, node.rotation)
+  const b = rotateOffset({ x: right, y: height }, node.rotation)
+  const scale = componentScale(node)
+  return { left: node.x + Math.min(a.x, b.x) * scale, right: node.x + Math.max(a.x, b.x) * scale,
+    top: node.y + Math.min(a.y, b.y) * scale, bottom: node.y + Math.max(a.y, b.y) * scale }
+}
+
 export function selectionBounds(node: Component): Bounds {
   return componentBounds(node, selectionHalfWidth(node), selectionHalfHeight(node))
 }
