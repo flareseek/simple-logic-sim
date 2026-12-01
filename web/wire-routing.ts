@@ -12,7 +12,7 @@ type Obstacle = Bounds & { run?: [Point, Point] }
 type Axis = 'h' | 'v'
 type Direction = 'right' | 'down' | 'left' | 'up'
 type Lead = Direction | Axis | 'any'
-type RoutedPoint = Point & { rotation?: Rotation }
+type RoutedPoint = Point & { rotation?: Rotation; side?: Pin['side'] }
 const clockwise: readonly Direction[] = ['right', 'down', 'left', 'up']
 
 function heading(point: RoutedPoint, reverse = false): Direction {
@@ -296,7 +296,7 @@ export function reattachWire(start: Pin, end: Pin, vertices: Point[], endpointBo
   for (const [index, next] of [...bends, end].entries()) {
     const last = path[path.length - 1]
     const departure = index === 0 ? heading(start) : 'any'
-    const arrival = index === bends.length ? heading(end) : 'any'
+    const arrival = index === bends.length ? heading(end, end.side === 'out') : 'any'
     const leg = betweenLeads(last, next, departure, arrival, bodies)
     path.push(...leg.slice(1))
   }
@@ -306,8 +306,8 @@ export function reattachWire(start: Pin, end: Pin, vertices: Point[], endpointBo
 /** A new pin-to-pin wire, ordered from output to input. */
 export function autoRoute(start: RoutedPoint, end: RoutedPoint, obstacles: readonly RoutingBounds[], foreign: readonly Track[] = []): Point[] {
   if (same(start, end)) return [{ x: start.x, y: start.y }]
-  if (start.rotation || end.rotation)
-    return betweenLeads(start, end, heading(start), heading(end), obstacles, foreign)
+  if (start.rotation || end.rotation || end.side === 'out')
+    return betweenLeads(start, end, heading(start), heading(end, end.side === 'out'), obstacles, foreign)
   let direct: Point[]
   if (end.x > start.x) {
     const x = between(start.x, end.x)
@@ -322,7 +322,8 @@ export function autoRoute(start: RoutedPoint, end: RoutedPoint, obstacles: reado
 /** The free leg of a branch. Its first axis is perpendicular to the tapped wire. */
 export function autoBranch(tap: Point, axis: Axis, end: RoutedPoint, obstacles: readonly RoutingBounds[], foreign: readonly Track[] = []): Point[] {
   if (same(tap, end)) return [{ x: tap.x, y: tap.y }]
-  if (end.rotation) return betweenLeads(tap, end, axis, heading(end), obstacles, foreign)
+  if (end.rotation || end.side === 'out')
+    return betweenLeads(tap, end, axis, heading(end, end.side === 'out'), obstacles, foreign)
   let direct = pinPath([tap], axis, end, 1)
   const first = direct[1]
   if (axis === 'v' ? first.x !== tap.x : first.y !== tap.y)

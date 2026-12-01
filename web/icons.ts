@@ -1,4 +1,5 @@
 // Small, single-stroke symbols are shared by the palette and its inspector.
+const transistorChannel = '<path d="M1 16h6v-4m16 4h-6v-4M5 12h14M7 9h10M10.5 14.5l2.5 2-2.5 2"/>'
 const paths: Record<string, string> = {
   Input: '<path d="M3 6h12l5 6-5 6H3z M20 12h3"/><path d="M8 12h5m-2-2 2 2-2 2"/>',
   Output: '<path d="M1 12h4m0-6h12l5 6-5 6H5z"/><circle cx="12" cy="12" r="2"/>',
@@ -6,6 +7,8 @@ const paths: Record<string, string> = {
   Probe: '<path d="M1 12h3"/><rect x="4" y="4.5" width="18" height="15" rx="3"/><path d="M7 12h3l2-4 3 8 2-5h2"/>',
   LED: '<path d="M2 12h4"/><rect x="6" y="4" width="16" height="16" rx="1.5"/><path d="M9 7h10v10H9z" fill="#70e56b" stroke="none"/>',
   Tunnel: '<path d="M1 12h4m0 0 5-6h12v12H10z M11 12h7"/>',
+  Transistor: transistorChannel + '<path d="M12 2v2.5"/><circle cx="12" cy="6.75" r="2.25"/>',
+  NMOS: transistorChannel + '<path d="M12 2v7"/>',
   AND: '<path d="M6 5h5a7 7 0 0 1 0 14H6zm-5 3.5h5M1 15.5h5m12-3.5h5"/>',
   NAND: '<path d="M5 5h5a7 7 0 0 1 0 14H5zm-4 3.5h4M1 15.5h4m16-3.5h2"/><circle cx="19" cy="12" r="2"/>',
   OR: '<path d="M4 5q4 7 0 14 11 1 16-7Q15 4 4 5zm-3 3h4.4m-4.4 8h4.5M20 12h3"/>',

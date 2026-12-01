@@ -55,6 +55,359 @@ impl Run {
 }
 
 #[test]
+fn transistor_switches_each_source_lane_for_both_polarities() {
+    let source = "Z10X".repeat(32);
+    let mut run = Run::new(
+        vec![
+            input("source", &source),
+            input("gate", "0"),
+            node("p", "Transistor", 128),
+            json!({"id":"n","kind":"Transistor","width":128,"transistorType":"n"}),
+            node("probe", "Probe", 1),
+        ],
+        vec![
+            wire("source", 0, "p", 0),
+            wire("source", 0, "n", 0),
+            wire("gate", 0, "p", 1),
+            wire("gate", 0, "n", 1),
+            wire("n", 0, "probe", 0),
+        ],
+    );
+    for (gate, p, n) in [
+        ("0", "Z10X", "ZZZZ"),
+        ("1", "ZZZZ", "Z10X"),
+        ("X", "ZXXX", "ZXXX"),
+        ("Z", "ZXXX", "ZXXX"),
+    ] {
+        run.set("gate", gate);
+        assert_eq!(run.settle(1).0["status"], "stable");
+        assert_eq!(run.value("p"), p.repeat(32));
+        assert_eq!(run.value("n"), n.repeat(32));
+        assert_eq!(run.value("probe"), n.repeat(32));
+    }
+}
+
+#[test]
+fn disconnected_switches_and_undriven_nets_start_floating() {
+    let mut run = Run::new(
+        vec![
+            node("switch", "Transistor", 3),
+            gate("net", "Resolved Net", 3, 2),
+            node("probe", "Probe", 1),
+        ],
+        vec![],
+    );
+    assert_eq!(run.settle(1).0["status"], "stable");
+    assert_eq!(run.value("switch"), "ZZZ");
+    assert_eq!(run.value("net"), "ZZZ");
+    assert_eq!(run.value("probe"), "X");
+}
+
+#[test]
+fn resolved_net_ignores_floating_drivers_and_marks_contention_per_bit() {
+    let mut run = Run::new(
+        vec![
+            input("a", "Z01XZZ01"),
+            input("b", "Z0101ZX0"),
+            input("c", "ZZZZZ1ZZ"),
+            json!({"id":"net","kind":"Resolved Net","width":8,"inputCount":300}),
+        ],
+        vec![
+            wire("a", 0, "net", 0),
+            wire("b", 0, "net", 1),
+            wire("c", 0, "net", 299),
+        ],
+    );
+    run.settle(1);
+    assert_eq!(run.value("net"), "Z01X11XX");
+    run.set("b", "ZZZZZZZZ");
+    run.settle(1);
+    assert_eq!(run.value("net"), "Z01XZ101");
+}
+
+#[test]
+fn floating_bits_survive_adapters_and_observers_and_behave_as_unknown_at_gates() {
+    let mut nodes = vec![
+        input("data", "ZX10"),
+        input("mask", "0101"),
+        node("split", "Splitter", 4),
+        node("join", "Joiner", 4),
+        extender("sign", 4, 6, "sign"),
+        node("lamp", "LED", 1),
+        node("out", "Output", 6),
+    ];
+    let mut wires = vec![
+        wire("data", 0, "split", 0),
+        wire("split", 3, "lamp", 0),
+        wire("join", 0, "sign", 0),
+        wire("sign", 0, "out", 0),
+    ];
+    for pin in 0..4 {
+        wires.push(wire("split", pin, "join", pin));
+    }
+    let cases = [
+        ("NOT", "XX01"),
+        ("AND", "0X00"),
+        ("OR", "X111"),
+        ("XOR", "XX11"),
+    ];
+    for (kind, _) in cases {
+        nodes.push(node(kind, kind, 4));
+        wires.push(wire("join", 0, kind, 0));
+        if kind != "NOT" {
+            wires.push(wire("mask", 0, kind, 1));
+        }
+    }
+    let mut run = Run::new(nodes, wires);
+    run.settle(1);
+    assert_eq!(run.value("lamp"), "Z");
+    assert_eq!(run.value("out"), "ZZZX10");
+    for (kind, expected) in cases {
+        assert_eq!(run.value(kind), expected, "{kind}");
+    }
+}
+
+#[test]
+fn transistor_validates_polarity_settings_and_pin_widths() {
+    let parse = |nodes: Vec<Value>, wires: Vec<Value>| {
+        Simulator::new(&json!({ "nodes": nodes, "wires": wires }).to_string())
+    };
+    for (kind, property, value) in [
+        ("Input", "transistorType", json!("n")),
+        ("Transistor", "transistorType", json!("bad")),
+        ("Transistor", "transistorType", json!(0)),
+        ("Transistor", "transistorType", json!({"p":null})),
+        ("Transistor", "transistorType", Value::Null),
+        ("Transistor", "inputCount", json!(2)),
+        ("Resolved Net", "inputCount", json!(1)),
+    ] {
+        let mut spec = node("n", kind, 2);
+        spec[property] = value;
+        assert!(parse(vec![spec], vec![]).is_err());
+    }
+    for (bits, pin) in [("1", 0), ("10", 1), ("1", 2)] {
+        assert!(
+            parse(
+                vec![input("src", bits), node("q", "Transistor", 2)],
+                vec![wire("src", 0, "q", pin)]
+            )
+            .is_err()
+        );
+    }
+    let net = gate("net", "Resolved Net", 3, 2);
+    for wires in [
+        vec![wire("a", 0, "net", 2)],
+        vec![wire("a", 0, "net", 1), wire("b", 0, "net", 1)],
+        vec![wire("small", 0, "net", 0)],
+    ] {
+        assert!(
+            parse(
+                vec![
+                    net.clone(),
+                    input("a", "010"),
+                    input("b", "011"),
+                    input("small", "0")
+                ],
+                wires
+            )
+            .is_err()
+        );
+    }
+}
+
+#[test]
+fn editing_a_floating_source_into_feedback_starts_the_new_loop_unknown() {
+    let nodes = vec![input("gate", "0"), node("p", "Transistor", 4)];
+    let mut wires = vec![wire("gate", 0, "p", 1)];
+    let mut run = Run::new(nodes.clone(), wires.clone());
+    run.settle(1);
+    assert_eq!(run.value("p"), "ZZZZ");
+    wires.push(wire("p", 0, "p", 0));
+    run.sim = run
+        .sim
+        .edited(&json!({"nodes":nodes,"wires":wires}).to_string())
+        .unwrap();
+    assert_eq!(run.settle(1).0["status"], "stable");
+    assert_eq!(run.value("p"), "XXXX");
+}
+
+#[test]
+fn changing_floating_branches_on_a_shared_drain_preserves_a_latch() {
+    let mut nodes = vec![
+        input("set", "1"),
+        input("off", "0"),
+        input("on", "1"),
+        node("q", "NOR", 1),
+        node("nq", "NOR", 1),
+        json!({"id":"pass","kind":"Transistor","width":1,"transistorType":"n"}),
+    ];
+    let base = vec![
+        wire("set", 0, "nq", 0),
+        wire("off", 0, "q", 0),
+        wire("nq", 0, "q", 1),
+        wire("q", 0, "pass", 0),
+        wire("on", 0, "pass", 1),
+    ];
+    let mut wires = base.clone();
+    wires.push(wire("pass", 0, "nq", 1));
+    let mut run = Run::new(nodes.clone(), wires);
+    run.settle(1);
+    run.set("set", "0");
+    nodes[0]["value"] = json!("0");
+    run.settle(1);
+    assert_eq!((run.value("q"), run.value("nq")), ("1", "0"));
+    for branches in [&["spare"][..], &["other", "spare"], &["other"], &[]] {
+        let mut parts = nodes.clone();
+        let mut wires = base.clone();
+        if branches.is_empty() {
+            wires.push(wire("pass", 0, "nq", 1));
+        } else {
+            let net = branches.join("+");
+            let net = format!("shared-{net}");
+            parts.push(gate(&net, "Resolved Net", 1, (branches.len() + 1) as u8));
+            wires.extend([wire("pass", 0, &net, 0), wire(&net, 0, "nq", 1)]);
+            for (pin, &id) in branches.iter().enumerate() {
+                parts.push(json!({"id":id,"kind":"Transistor","width":1,"transistorType":"n"}));
+                // Even when wired to Q, a disabled branch cannot introduce storage.
+                wires.extend([
+                    wire("q", 0, id, 0),
+                    wire("off", 0, id, 1),
+                    wire(id, 0, &net, pin + 1),
+                ]);
+            }
+        }
+        run.sim = run
+            .sim
+            .edited(&json!({"nodes":parts,"wires":wires}).to_string())
+            .unwrap();
+        assert_eq!(run.settle(1).0["status"], "stable", "{branches:?}");
+        assert_eq!(
+            (run.value("q"), run.value("nq")),
+            ("1", "0"),
+            "{branches:?}"
+        );
+    }
+    // An enabled branch driving the opposite level must still contend with Q.
+    nodes.push(json!({"id":"low","kind":"Transistor","width":1,"transistorType":"n"}));
+    nodes.push(gate("conflict", "Resolved Net", 1, 2));
+    let mut wires = base;
+    wires.extend([
+        wire("off", 0, "low", 0),
+        wire("on", 0, "low", 1),
+        wire("low", 0, "conflict", 0),
+        wire("pass", 0, "conflict", 1),
+        wire("conflict", 0, "nq", 1),
+    ]);
+    run.sim = run
+        .sim
+        .edited(&json!({"nodes":nodes,"wires":wires}).to_string())
+        .unwrap();
+    assert_eq!(run.settle(1).0["status"], "stable");
+    assert_eq!(run.value("conflict"), "X");
+}
+
+#[test]
+fn newly_closing_an_enabled_return_through_a_shared_drain_starts_unknown() {
+    let mut nodes = vec![
+        input("on", "1"),
+        input("off", "0"),
+        input("select", "1"),
+        node("q", "NOT", 1),
+    ];
+    for id in ["direct", "return"] {
+        nodes.push(json!({"id":id,"kind":"Transistor","width":1,"transistorType":"n"}));
+    }
+    let mut wires = vec![
+        wire("off", 0, "direct", 0),
+        wire("select", 0, "direct", 1),
+        wire("q", 0, "return", 0),
+        wire("on", 0, "return", 1),
+    ];
+    let mut direct = wires.clone();
+    direct.push(wire("direct", 0, "q", 0));
+    let mut run = Run::new(nodes.clone(), direct);
+    run.settle(1);
+    assert_eq!(run.value("q"), "1");
+    nodes[2]["value"] = json!("0");
+    nodes.push(gate("net", "Resolved Net", 1, 2));
+    wires.extend([
+        wire("direct", 0, "net", 0),
+        wire("return", 0, "net", 1),
+        wire("net", 0, "q", 0),
+    ]);
+    run.sim = run
+        .sim
+        .edited(&json!({"nodes":nodes,"wires":wires}).to_string())
+        .unwrap();
+    assert_eq!(run.settle(1).0["status"], "stable");
+    assert_eq!(run.value("q"), "X");
+}
+
+#[test]
+fn feedback_diagnostics_follow_a_single_gate_bit_across_a_wide_transistor() {
+    let mut run = Run::new(
+        vec![
+            input("enable", "0"),
+            input("vdd", &"1".repeat(128)),
+            input("gnd", &"0".repeat(128)),
+            node("control", "AND", 1),
+            node("p", "Transistor", 128),
+            json!({"id":"n","kind":"Transistor","width":128,"transistorType":"n"}),
+            gate("drain", "Resolved Net", 128, 2),
+            node("split", "Splitter", 128),
+        ],
+        vec![
+            wire("enable", 0, "control", 0),
+            wire("split", 127, "control", 1),
+            wire("vdd", 0, "p", 0),
+            wire("gnd", 0, "n", 0),
+            wire("control", 0, "p", 1),
+            wire("control", 0, "n", 1),
+            wire("p", 0, "drain", 0),
+            wire("n", 0, "drain", 1),
+            wire("drain", 0, "split", 0),
+        ],
+    );
+    assert_eq!(run.settle(16).0["status"], "stable");
+    assert_eq!(run.value("drain"), "1".repeat(128));
+    run.set("enable", "1");
+    let report = run.settle(16).0;
+    assert_eq!(
+        report["loopNodes"],
+        json!(["control", "p", "n", "drain", "split"])
+    );
+}
+
+#[test]
+fn an_unknown_pulse_traveling_around_a_floating_net_is_detected_and_can_recover() {
+    let mut run = Run::new(
+        vec![
+            input("off", "1"),
+            input("extra", "Z"),
+            node("p", "Transistor", 1),
+            gate("net", "Resolved Net", 1, 2),
+        ],
+        vec![
+            wire("off", 0, "p", 1),
+            wire("net", 0, "p", 0),
+            wire("extra", 0, "net", 0),
+            wire("p", 0, "net", 1),
+        ],
+    );
+    run.settle(4);
+    run.set("off", "0");
+    run.settle(4);
+    assert_eq!(run.value("net"), "Z");
+    run.set("extra", "X");
+    run.sim.advance(1);
+    run.set("extra", "Z");
+    assert_eq!(run.settle(4).0["loopNodes"], json!(["p", "net"]));
+    run.set("off", "1");
+    assert_eq!(run.settle(4).0["status"], "stable");
+    assert_eq!(run.value("net"), "Z");
+}
+
+#[test]
 fn bit_extender_preserves_low_lanes_and_replicates_the_selected_fill() {
     for (mode, data, fill, expected) in [
         ("zero", "1X0", "1", "0001X0"),

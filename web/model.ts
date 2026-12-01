@@ -5,6 +5,7 @@ export const kinds = [
   'Probe',
   'Tunnel',
   'Clock',
+  'Transistor',
   'AND',
   'OR',
   'NOT',
@@ -20,9 +21,13 @@ export type Kind = (typeof kinds)[number]
 export const extensionTypes = ['zero', 'one', 'sign', 'input'] as const
 export type ExtensionType = (typeof extensionTypes)[number]
 export const BIT_EXTENDER_DEFAULTS = { width: 16, inputWidth: 8, extensionType: 'sign' } as const
+export type TransistorType = 'p' | 'n'
+export type GateLocation = 'top' | 'bottom'
+export const TRANSISTOR_DEFAULTS = { width: 1, transistorType: 'p', gateLocation: 'top' } as const
 
 export function defaultComponentProperties(kind: Kind) {
   if (kind === 'Bit Extender') return BIT_EXTENDER_DEFAULTS
+  if (kind === 'Transistor') return TRANSISTOR_DEFAULTS
   return { width: kind === 'Splitter' || kind === 'Joiner' ? 4 : 1 }
 }
 export type Rotation = 0 | 90 | 180 | 270
@@ -40,12 +45,17 @@ export interface Endpoint {
   node: string
   pin: number
 }
+// A missing side addresses an input, preserving the original document format.
+// An explicit output side addresses a transistor drain.
+export type WireTarget = Endpoint & { side?: 'out' }
 export interface Component extends Point {
   id: string
   kind: Kind
   width: number
   inputWidth?: number
   extensionType?: ExtensionType
+  transistorType?: TransistorType
+  gateLocation?: GateLocation
   inputCount?: number
   sizePercent?: number
   rotation?: Rotation
@@ -54,7 +64,7 @@ export interface Component extends Point {
 }
 export interface Wire {
   from: Endpoint
-  to: Endpoint
+  to: WireTarget
   points: Point[]
 }
 export interface CircuitDocument {
@@ -88,13 +98,13 @@ export function normalizeValue(raw: string, width: number): string {
   let bits = text.replace(/^0B/, '')
   // A leading 0X can also be two binary digits, as in the bus value 0X01.
   if (trimmed.startsWith('0x') || (text.startsWith('0X') && /[2-9A-F]/.test(text.slice(2)))) {
-    if (!/^[0-9A-FX]+$/.test(text.slice(2))) throw Error('Use hexadecimal digits after 0x.')
+    if (!/^[0-9A-FXZ]+$/.test(text.slice(2))) throw Error('Use hexadecimal digits after 0x.')
     bits = [...text.slice(2)]
-      .map((c) => (c === 'X' ? 'XXXX' : parseInt(c, 16).toString(2).padStart(4, '0')))
+      .map((c) => (c === 'X' || c === 'Z' ? c.repeat(4) : parseInt(c, 16).toString(2).padStart(4, '0')))
       .join('')
   }
-  if (!/^[01X]+$/.test(bits))
-    throw Error('Enter binary digits (0, 1, X), or hexadecimal with a 0x prefix.')
+  if (!/^[01XZ]+$/.test(bits))
+    throw Error('Enter binary digits (0, 1, X, Z), or hexadecimal with a 0x prefix.')
   if (bits.length > width && !/^0+$/.test(bits.slice(0, -width)))
     throw Error('The value exceeds the selected bit width.')
   return bits.slice(-width).padStart(width, '0')
@@ -108,6 +118,7 @@ export function pinWidths(node: Component, side: 'from' | 'to'): number[] {
     return kind === 'Splitter' ? Array(width).fill(1) : [width]
   }
   if (kind === 'Input' || kind === 'Clock') return []
+  if (kind === 'Transistor') return [width, 1]
   if (kind === 'Joiner') return Array(width).fill(1)
   if (kind === 'Bit Extender') {
     const dataWidth = node.inputWidth ?? BIT_EXTENDER_DEFAULTS.inputWidth
@@ -132,6 +143,28 @@ function checkCoordinates({ x, y }: Point) {
   if (!Number.isFinite(x) || !Number.isFinite(y)) throw Error('A component or wire has invalid coordinates.')
   if (Math.max(Math.abs(x), Math.abs(y)) > Number.MAX_SAFE_INTEGER)
     throw Error('Coordinates exceed the editable grid range.')
+}
+
+function checkTransistorType(value: unknown): asserts value is TransistorType {
+  if (value !== 'p' && value !== 'n') throw Error('Transistor type must be P-type or N-type.')
+}
+
+function checkGateLocation(value: unknown): asserts value is GateLocation {
+  if (value !== 'top' && value !== 'bottom') throw Error('Transistor gate location must be top or bottom.')
+}
+
+export function setTransistorType(doc: CircuitDocument, id: string, transistorType: TransistorType): CircuitDocument {
+  checkTransistorType(transistorType)
+  const node = doc.nodes.find(n => n.id === id)
+  if (node?.kind !== 'Transistor' || (node.transistorType ?? TRANSISTOR_DEFAULTS.transistorType) === transistorType) return doc
+  return { ...doc, nodes: doc.nodes.map(n => n === node ? { ...n, transistorType } : n) }
+}
+
+export function setGateLocation(doc: CircuitDocument, id: string, gateLocation: GateLocation): CircuitDocument {
+  checkGateLocation(gateLocation)
+  const node = doc.nodes.find(n => n.id === id)
+  if (node?.kind !== 'Transistor' || (node.gateLocation ?? TRANSISTOR_DEFAULTS.gateLocation) === gateLocation) return doc
+  return { ...doc, nodes: doc.nodes.map(n => n === node ? { ...n, gateLocation } : n) }
 }
 
 export function resizeComponent(
@@ -195,17 +228,23 @@ export function moveComponents(doc: CircuitDocument, ids: ReadonlySet<string>, d
   return { ...doc, nodes, wires }
 }
 
-function endpoint(v: unknown): Endpoint {
+function endpoint(v: unknown, target = false): WireTarget {
   if (!record(v) || typeof v.node !== 'string' || typeof v.pin !== 'number' || !Number.isInteger(v.pin))
     throw Error('Invalid wire endpoint.')
-  return { node: v.node, pin: v.pin }
+  const pin = { node: v.node, pin: v.pin }
+  if (!target || v.side === undefined) return pin
+  if (v.side !== 'out') throw Error('Invalid wire endpoint side.')
+  return { ...pin, side: 'out' }
 }
-function checkPins(nodes: Map<string, Component>, from: Endpoint, to: Endpoint) {
+
+function checkPins(nodes: Map<string, Component>, from: Endpoint, to: WireTarget) {
   const source = nodes.get(from.node),
     sink = nodes.get(to.node)
   if (!source || !sink) throw Error('A wire references a missing component.')
+  if (to.side === 'out' && (sink.kind !== 'Transistor' || (source.kind !== 'Transistor' && source.kind !== 'Tunnel')))
+    throw Error('A transistor drain can join another drain or a tunnel pin.')
   const sourceWidth = pinWidths(source, 'from')[from.pin],
-    sinkWidth = pinWidths(sink, 'to')[to.pin]
+    sinkWidth = pinWidths(sink, to.side === 'out' ? 'from' : 'to')[to.pin]
   if (sourceWidth === undefined || sinkWidth === undefined)
     throw Error('Choose an output pin and an input pin to connect.')
   if (sourceWidth !== sinkWidth && sink.kind !== 'Probe')
@@ -215,66 +254,118 @@ function checkPins(nodes: Map<string, Component>, from: Endpoint, to: Endpoint) 
 const pinKey = (e: Endpoint) => JSON.stringify([e.node, e.pin])
 const occupiedMessage = 'This input already has a driver. Remove its wire before reconnecting it.'
 
-interface TunnelNet {
-  label: string
-  width: number
-  parent?: TunnelNet
-  driver?: Endpoint
+interface NetPin {
+  index: number
+  endpoint: Endpoint
+  component: Component
+  role: 'driver' | 'sink' | 'tunnel'
+  incomingWires: number
+  parent?: NetPin
 }
 
-function rootNet(net: TunnelNet): TunnelNet {
-  while (net.parent) {
-    if (net.parent.parent) net.parent = net.parent.parent
-    net = net.parent
+function rootPin(pin: NetPin): NetPin {
+  while (pin.parent) {
+    if (pin.parent.parent) pin.parent = pin.parent.parent
+    pin = pin.parent
   }
-  return net
+  return pin
 }
 
-/** Collapse named and physically joined tunnel pins into electrical nets before resolving drivers. */
-function resolveTunnelNets(tunnels: Component[], wires: Wire[]) {
-  const byId = new Map<string, TunnelNet>(), byLabel = new Map<string, TunnelNet>()
-  for (const { id, label, width } of tunnels) {
-    const net = byLabel.get(label) ?? { label, width }
-    if (net.width !== width)
-      throw Error(`Tunnels named “${label}” must use the same Data Bits (${net.width} and ${width}).`)
-    if (label.trim()) byLabel.set(label, net)
-    byId.set(id, net)
+function joinPins(a: NetPin, b: NetPin) {
+  const first = rootPin(a), second = rootPin(b)
+  if (first !== second) second.parent = first
+}
+
+interface ElectricalNet {
+  drivers: Endpoint[]
+  sinks: Endpoint[]
+  width?: number
+  widthConflict: boolean
+  sharedInput: boolean
+}
+
+/** Each physical pin belongs to one net. Tunnel pins also join their named net. */
+function electricalNets(nodes: Map<string, Component>, wires: Wire[]) {
+  const pins = new Map<string, NetPin>()
+  function terminal(e: Endpoint, side: 'driver' | 'sink') {
+    const component = nodes.get(e.node)!
+    const role = component.kind === 'Tunnel' ? 'tunnel' : side
+    const key = JSON.stringify([e.node, e.pin, role])
+    let pin = pins.get(key)
+    if (!pin) {
+      pin = { index: pins.size, component, endpoint: { node: e.node, pin: e.pin }, role, incomingWires: 0 }
+      pins.set(key, pin)
+    }
+    return pin
   }
 
-  const physicalLinks = new Set<string>()
-  for (const { from, to } of wires) {
-    const sink = byId.get(to.node)
-    if (!sink) continue
-    const source = byId.get(from.node)
-    if (source && from.node === to.node) throw Error('A tunnel pin cannot connect to itself.')
-    // Both ends of a wire between tunnels are interchangeable.
-    const key = source && from.node > to.node
-      ? JSON.stringify([to.node, 0, from.node]) : JSON.stringify([from.node, from.pin, to.node])
-    if (physicalLinks.has(key)) throw Error('These pins are already connected.')
-    physicalLinks.add(key)
-    if (source) {
-      const a = rootNet(source), b = rootNet(sink)
-      if (a !== b) a.parent = b
+  const byLabel = new Map<string, NetPin>()
+  for (const { id, kind, label, width } of nodes.values()) {
+    if (kind !== 'Tunnel') continue
+    const pin = terminal({ node: id, pin: 0 }, 'driver')
+    if (!label.trim()) continue
+    const named = byLabel.get(label)
+    if (!named) byLabel.set(label, pin)
+    else {
+      if (named.component.width !== width)
+        throw Error(`Tunnels named “${label}” must use the same Data Bits (${named.component.width} and ${width}).`)
+      joinPins(named, pin)
     }
   }
-  for (const [id, net] of byId) byId.set(id, rootNet(net))
+
+  const links = new Set<string>()
   for (const { from, to } of wires) {
-    const net = byId.get(to.node)
-    if (!net || byId.has(from.node)) continue
-    if (net.driver && (net.driver.node !== from.node || net.driver.pin !== from.pin))
-      throw Error(`Tunnel “${net.label || to.node}” has multiple drivers. Disconnect one output or use a different tunnel label.`)
-    net.driver = from
+    const a = terminal(from, 'driver'), b = terminal(to, to.side === 'out' ? 'driver' : 'sink')
+    if (a === b) throw Error('A pin cannot connect to itself.')
+    // Physical wires are undirected, including tunnel links and direct drain joins.
+    const key = Math.min(a.index, b.index) + ',' + Math.max(a.index, b.index)
+    if (links.has(key)) throw Error('These pins are already connected to the same driver.')
+    links.add(key)
+    b.incomingWires++
+    joinPins(a, b)
   }
-  return byId
+
+  const nets = new Map<NetPin, ElectricalNet>()
+  for (const pin of pins.values()) {
+    const root = rootPin(pin)
+    let net = nets.get(root)
+    if (!net) {
+      net = { drivers: [], sinks: [], widthConflict: false, sharedInput: false }
+      nets.set(root, net)
+    }
+    const { endpoint, component, role } = pin
+    if (role === 'driver') net.drivers.push(endpoint)
+    else net.sinks.push(endpoint) // Each physical tunnel is an engine Probe.
+    if (role === 'sink' && pin.incomingWires > 1) net.sharedInput = true
+    if (role !== 'sink') {
+      const width = pinWidths(component, 'from')[endpoint.pin]
+      net.width ??= width
+      if (net.width !== width) net.widthConflict = true
+    }
+  }
+  for (const net of nets.values()) {
+    if (net.sharedInput || net.drivers.length > 1) {
+      const allDrains = net.drivers.length > 0 && net.drivers.every(e => nodes.get(e.node)!.kind === 'Transistor')
+      if (!allDrains) throw Error(net.sharedInput ? occupiedMessage :
+        'This net has multiple drivers. Only transistor drains can share a driven net.')
+    }
+    if (net.widthConflict) throw Error('Width mismatch. All pins on a shared net must use the same Data Bits.')
+  }
+  return nets.values()
 }
 
-export function connectPins(doc: CircuitDocument, from: Endpoint, to: Endpoint, points: Point[]): Wire {
+function usesElectricalNets(node: Component) {
+  return node.kind === 'Tunnel' || node.kind === 'Transistor'
+}
+
+export function connectPins(doc: CircuitDocument, from: Endpoint, target: WireTarget, points: Point[]): Wire {
+  const to = endpoint(target, true)
   const nodes = new Map(doc.nodes.map(n => [n.id, n]))
-  const { sink } = checkPins(nodes, from, to)
-  if (sink.kind !== 'Tunnel' && doc.wires.some(w => w.to.node === to.node && w.to.pin === to.pin))
-    throw Error(occupiedMessage)
+  checkPins(nodes, from, to)
   const wire = { from, to, points: points.map(point) }
-  if (sink.kind === 'Tunnel') resolveTunnelNets(doc.nodes.filter(n => n.kind === 'Tunnel'), [...doc.wires, wire])
+  if (doc.nodes.some(usesElectricalNets)) electricalNets(nodes, [...doc.wires, wire])
+  else if (doc.wires.some(w => w.to.node === to.node && w.to.pin === to.pin))
+    throw Error(occupiedMessage)
   return wire
 }
 
@@ -284,7 +375,7 @@ export function validateDocument(data: unknown): CircuitDocument {
   if (typeof data.name !== 'string' || !Array.isArray(data.nodes) || !Array.isArray(data.wires))
     throw Error('The file must contain a circuit name, components, and wires.')
   const nodes = new Map<string, Component>()
-  const tunnels: Component[] = []
+  let hasElectricalNets = false
   for (const raw of data.nodes) {
     if (!record(raw) || typeof raw.id !== 'string' || !raw.id.trim() || nodes.has(raw.id))
       throw Error('Component IDs must be unique, nonempty strings.')
@@ -312,6 +403,15 @@ export function validateDocument(data: unknown): CircuitDocument {
     } else if (raw.inputWidth !== undefined || raw.extensionType !== undefined) {
       throw Error('Input Bits and Extension Type apply only to a Bit Extender.')
     }
+    if (kind === 'Transistor') {
+      const { transistorType = TRANSISTOR_DEFAULTS.transistorType, gateLocation = TRANSISTOR_DEFAULTS.gateLocation } = raw
+      checkTransistorType(transistorType)
+      checkGateLocation(gateLocation)
+      node.transistorType = transistorType
+      node.gateLocation = gateLocation
+    } else if (raw.transistorType !== undefined || raw.gateLocation !== undefined) {
+      throw Error('Transistor Type and Gate Location apply only to a transistor.')
+    }
     if (raw.rotation !== undefined) {
       const r = raw.rotation
       if (r !== 0 && r !== 90 && r !== 180 && r !== 270)
@@ -330,20 +430,20 @@ export function validateDocument(data: unknown): CircuitDocument {
       node.inputCount = count
     }
     if (kind === 'Input') {
-      if (typeof raw.value !== 'string' || raw.value.length !== width || !/^[01X]+$/.test(raw.value))
+      if (typeof raw.value !== 'string' || raw.value.length !== width || !/^[01XZ]+$/.test(raw.value))
         throw Error('An input value does not match its width or contains invalid digits.')
       node.value = raw.value
     }
     nodes.set(node.id, node)
-    if (kind === 'Tunnel') tunnels.push(node)
+    if (usesElectricalNets(node)) hasElectricalNets = true
   }
   const driven = new Set<string>()
   const wires = data.wires.map((raw) => {
     if (!record(raw) || !Array.isArray(raw.points)) throw Error('A wire is missing its route.')
     const from = endpoint(raw.from),
-      to = endpoint(raw.to)
+      to = endpoint(raw.to, true)
     const { sink, sourceWidth } = checkPins(nodes, from, to)
-    if (sink.kind !== 'Tunnel') {
+    if (!hasElectricalNets) {
       const key = pinKey(to)
       if (driven.has(key)) throw Error(occupiedMessage)
       driven.add(key)
@@ -351,42 +451,69 @@ export function validateDocument(data: unknown): CircuitDocument {
     if (sink.kind === 'Probe') sink.width = sourceWidth
     return { from, to, points: raw.points.map(point) }
   })
-  if (tunnels.length) resolveTunnelNets(tunnels, wires)
+  if (hasElectricalNets) electricalNets(nodes, wires)
   return { version: 1, name: data.name, nodes: [...nodes.values()], wires }
 }
 
-function simulationWires(doc: CircuitDocument) {
-  const tunnels = doc.nodes.filter(n => n.kind === 'Tunnel')
-  if (!tunnels.length) return doc.wires.map(({ from, to }) => ({ from, to }))
-  const nets = resolveTunnelNets(tunnels, doc.wires)
-  const wires: Pick<Wire, 'from' | 'to'>[] = []
-  for (const { from, to } of doc.wires) {
-    if (nets.has(to.node)) continue
-    const net = nets.get(from.node)
-    if (!net) wires.push({ from, to })
-    else if (net.driver) wires.push({ from: net.driver, to })
-  }
-  // A probe mirrors each physical tunnel for rendering. Gates still connect
-  // directly to the original driver, including inside zero-delay feedback loops.
-  for (const [node, net] of nets) {
-    if (net.driver) wires.push({ from: net.driver, to: { node, pin: 0 } })
-  }
-  return wires
+interface EngineNode {
+  id: string
+  kind: Exclude<Kind, 'Tunnel'> | 'Resolved Net'
+  width: number
+  inputCount?: number
+  inputWidth?: number
+  extensionType?: ExtensionType
+  transistorType?: TransistorType
+  value?: string
+}
+interface EngineCircuit {
+  nodes: EngineNode[]
+  wires: { from: Endpoint; to: Endpoint }[]
 }
 
-export function topology(doc: CircuitDocument) {
-  return {
-    nodes: doc.nodes.map(({ id, kind, width, inputCount, inputWidth, extensionType, value }) => ({
-      id,
-      kind: kind === 'Tunnel' ? 'Probe' as const : kind,
-      width,
-      ...(inputCount !== undefined && { inputCount }),
-      ...(kind === 'Bit Extender' && {
-        inputWidth: inputWidth ?? BIT_EXTENDER_DEFAULTS.inputWidth,
-        extensionType: extensionType ?? BIT_EXTENDER_DEFAULTS.extensionType,
-      }),
-      ...(kind === 'Input' && { value }),
-    })),
-    wires: simulationWires(doc),
+export function topology(doc: CircuitDocument): EngineCircuit {
+  const nodes: EngineNode[] = doc.nodes.map(({ id, kind, width, inputCount, inputWidth, extensionType, transistorType, value }) => ({
+    id,
+    kind: kind === 'Tunnel' ? 'Probe' : kind,
+    width,
+    ...(inputCount !== undefined && { inputCount }),
+    ...(kind === 'Bit Extender' && {
+      inputWidth: inputWidth ?? BIT_EXTENDER_DEFAULTS.inputWidth,
+      extensionType: extensionType ?? BIT_EXTENDER_DEFAULTS.extensionType,
+    }),
+    ...(kind === 'Transistor' && { transistorType: transistorType ?? TRANSISTOR_DEFAULTS.transistorType }),
+    ...(kind === 'Input' && { value }),
+  }))
+  if (!doc.nodes.some(usesElectricalNets)) return { nodes, wires: doc.wires.map(({ from, to }) => ({ from, to })) }
+
+  const byId = new Map(doc.nodes.map(n => [n.id, n]))
+  const wires: EngineCircuit['wires'] = []
+  for (const net of electricalNets(byId, doc.wires)) {
+    if (!net.drivers.length) continue
+    let driver = net.drivers[0]
+    if (net.drivers.length > 1) {
+      // Sort to preserve resolver identity and pin assignments on reorder or reroute.
+      net.drivers.sort((a, b) => a.node < b.node ? -1 : a.node > b.node ? 1 : 0)
+      // One physical drain belongs to exactly one net, even when it has many wires.
+      let id = '@resolved:' + net.drivers[0].node
+      while (byId.has(id)) id = '#' + id
+      nodes.push({ id, kind: 'Resolved Net', width: net.width!, inputCount: net.drivers.length })
+      net.drivers.forEach((from, pin) => wires.push({ from, to: { node: id, pin } }))
+      driver = { node: id, pin: 0 }
+    }
+    for (const to of net.sinks) wires.push({ from: driver, to })
   }
+  return { nodes, wires }
+}
+
+/** Shared drain and probe readings use the resolved net instead of an individual drive. */
+export function resolvedDrainSignals(circuit: EngineCircuit): Map<string, string> {
+  const sources = new Map<string, string>()
+  const resolvers = new Set(circuit.nodes.filter(n => n.kind === 'Resolved Net').map(n => n.id))
+  if (!resolvers.size) return sources
+  const probes = new Set(circuit.nodes.filter(n => n.kind === 'Probe').map(n => n.id))
+  for (const { from, to } of circuit.wires) {
+    if (resolvers.has(to.node)) sources.set(from.node, to.node)
+    if (resolvers.has(from.node) && probes.has(to.node)) sources.set(to.node, from.node)
+  }
+  return sources
 }

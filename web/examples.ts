@@ -2,12 +2,14 @@ import type { CircuitDocument, Kind, Point } from './model';
 import gatedSr from '../gated-sr-latch.logic.json';
 import dLatch from '../examples/d-latch.logic.json';
 import dFlipFlop from '../examples/d-flip-flop.logic.json';
+import cmosInverter from '../examples/cmos-inverter.logic.json';
 
 export function exampleDocument(id: string | null | undefined) {
   switch (id) {
     case 'gated-sr': return gatedSr;
     case 'd-latch': return dLatch;
     case 'd-flip-flop': return dFlipFlop;
+    case 'cmos-inverter': return cmosInverter;
     case 'adder': return adder();
     case 'latch': return latch();
   }

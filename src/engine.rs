@@ -32,7 +32,7 @@ impl Checkpoint {
     }
     fn write(&mut self, slot: usize, old: Signal, new: Signal) {
         let known = old.known ^ new.known;
-        self.changed_bits[slot] |= known | (old.ones ^ new.ones);
+        self.changed_bits[slot] |= known | (old.bits ^ new.bits);
         if known != 0 {
             *self.changed_known.entry(slot).or_default() |= known;
         }
@@ -74,10 +74,12 @@ impl Engine {
             .iter()
             .enumerate()
             .filter(|(_, n)| {
-                matches!(n.kind, Kind::Input | Kind::Clock)
-                    || (n.kind == Kind::BitExtender
-                        && n.width > n.input_width
-                        && matches!(n.extension_type, ExtensionType::Zero | ExtensionType::One))
+                matches!(
+                    n.kind,
+                    Kind::Input | Kind::Clock | Kind::Transistor | Kind::ResolvedNet
+                ) || (n.kind == Kind::BitExtender
+                    && n.width > n.input_width
+                    && matches!(n.extension_type, ExtensionType::Zero | ExtensionType::One))
             })
             .map(|(i, _)| i)
             .collect();

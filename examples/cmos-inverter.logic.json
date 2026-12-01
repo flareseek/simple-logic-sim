@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "name": "CMOS inverter",
+  "nodes": [
+    { "id": "vdd", "kind": "Input", "label": "VDD", "width": 1, "value": "1", "x": 120, "y": 120 },
+    { "id": "a", "kind": "Input", "label": "A", "width": 1, "value": "0", "x": 120, "y": 264 },
+    { "id": "gnd", "kind": "Input", "label": "GND", "width": 1, "value": "0", "x": 120, "y": 408 },
+    { "id": "p", "kind": "Transistor", "label": "PMOS", "width": 1, "transistorType": "p", "gateLocation": "bottom", "x": 384, "y": 120 },
+    { "id": "n", "kind": "Transistor", "label": "NMOS", "width": 1, "transistorType": "n", "gateLocation": "top", "x": 384, "y": 408 },
+    { "id": "q", "kind": "Output", "label": "Q", "width": 1, "x": 648, "y": 264 }
+  ],
+  "wires": [
+    { "from": { "node": "vdd", "pin": 0 }, "to": { "node": "p", "pin": 0 }, "points": [] },
+    { "from": { "node": "gnd", "pin": 0 }, "to": { "node": "n", "pin": 0 }, "points": [] },
+    { "from": { "node": "a", "pin": 0 }, "to": { "node": "p", "pin": 1 }, "points": [{ "x": 384, "y": 264 }] },
+    { "from": { "node": "a", "pin": 0 }, "to": { "node": "n", "pin": 1 }, "points": [{ "x": 384, "y": 264 }] },
+    { "from": { "node": "p", "pin": 0 }, "to": { "node": "n", "pin": 0, "side": "out" }, "points": [{ "x": 504, "y": 120 }, { "x": 504, "y": 408 }] },
+    { "from": { "node": "p", "pin": 0 }, "to": { "node": "q", "pin": 0 }, "points": [{ "x": 504, "y": 120 }, { "x": 504, "y": 264 }] }
+  ]
+}

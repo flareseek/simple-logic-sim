@@ -10,7 +10,9 @@ await withBrowser(async (page, _version, origin) => {
     const word = '1000' + '0000'.repeat(29) + 'XXXX1111'
     const partialTopNibble = 'X' + '0'.repeat(32)
     const cases = [[word, '0x8' + '0'.repeat(29) + 'XF'], ['1' + '0'.repeat(32), '0x100000000'],
-      [word.replace('XXXX', '1X00'), '1000…1111'], [partialTopNibble, partialTopNibble]]
+      [word.replace('XXXX', '1X00'), '1000…1111'], [partialTopNibble, partialTopNibble],
+      [word.replace('XXXX', 'ZZZZ'), '0x8' + '0'.repeat(29) + 'ZF'],
+      ['Z10Z' + '0'.repeat(32), 'Z10Z' + '0'.repeat(32)]]
     const errors = []
     for (const kind of ['Input', 'Output', 'Probe', 'NOT', 'Joiner']) {
       for (const rotation of [0, 90, 180, 270]) {
@@ -40,6 +42,26 @@ await withBrowser(async (page, _version, origin) => {
     return errors
   })
   assert.deepEqual(wideReadouts.slice(0, 1), [], 'wide bus readouts fit the component or its output pin')
+
+  const signalColors = await page.evaluate(async () => {
+    const { signalColor, ledColor } = await import('/web/canvas-symbols.ts')
+    return { wires: ['0', '1', 'X', 'Z'].map(signalColor), mixed: signalColor('Z10'),
+      leds: ['0', '1', 'X', 'Z'].map(ledColor) }
+  })
+  assert.equal(new Set(signalColors.wires).size, 4, 'a floating wire is distinct from a driven or unknown wire')
+  assert.equal(signalColors.mixed, signalColors.wires[3], 'a partly floating bus retains its high-impedance indication')
+  assert.equal(new Set(signalColors.leds).size, 4, 'a floating LED is distinct from a lit, unlit or unknown LED')
+  const floatingLeds = await page.evaluate(async () => {
+    const { drawNode } = await import('/web/canvas-symbols.ts')
+    const { pins } = await import('/web/canvas-geometry.ts')
+    return [0, 90, 180, 270].map(rotation => {
+      const node = { id: 'led', kind: 'LED', x: 16, y: 16, width: 1, rotation }
+      const ctx = new OffscreenCanvas(32, 32).getContext('2d')
+      drawNode(ctx, node, pins(node), ['Z'], false, false, null)
+      return Array.from(ctx.getImageData(12, 12, 8, 8).data)
+    })
+  })
+  for (const face of floatingLeds) assert.deepEqual(face, floatingLeds[0], 'the Z marker stays upright as the LED rotates')
 
   const leadError = await page.evaluate(async () => {
     const { drawNode } = await import('/web/canvas-symbols.ts')
@@ -331,6 +353,42 @@ await withBrowser(async (page, _version, origin) => {
     view.setTool('wire')
   }, { nodes, wires })
   const trunk = { from: { node: 'a', pin: 0 }, to: { node: 'u', pin: 0 }, points: [] }
+  const upper = { ...a, kind: 'Transistor' }, lower = { ...upper, id: 'b', y: 300, transistorType: 'n' }
+  const upperDrain = [144, 132], lowerDrain = [144, 300]
+  await resetWires([{ ...upper, sizePercent: 50 }])
+  const smallHit = await page.evaluate(() => {
+    const zoom = view.scale
+    view.scale = 0.5
+    const { node, pins } = view.items.get('a')
+    const center = view.pinAt(node)
+    const contacts = pins.map(pin => view.pinAt(pin)?.side)
+    view.scale = zoom
+    return { center, contacts }
+  })
+  assert.deepEqual(smallHit, { center: null, contacts: ['in', 'in', 'out'] },
+    'a half-size transistor remains selectable between its three pins when zoomed out')
+  await resetWires([upper, lower, u])
+  await click(...upperDrain)
+  await click(...lowerDrain)
+  const joined = await latest('connect')
+  assert.deepEqual(joined?.to, { node: 'b', pin: 0, side: 'out' }, 'two transistor drains can be joined directly')
+  await resetWires([upper, lower, u], [joined])
+  const drainPath = await page.evaluate(() => view.lines[0].path.map(p => [p.x, p.y]))
+  assert.deepEqual(drainPath.at(-1), lowerDrain)
+  assert(drainPath[1][0] > upperDrain[0] && drainPath.at(-2)[0] > lowerDrain[0],
+    'a drain-to-drain wire leaves and enters from the outside of both symbols')
+  await resetWires([upper, lower, u], [trunk])
+  await click(...lowerDrain)
+  await click(sinkX, u.y)
+  assert.deepEqual((await latest('connect'))?.to, trunk.to, 'a second transistor can drive the same sink')
+  await resetWires([upper, lower, u], [trunk])
+  await click(...lowerDrain)
+  await click(288, 132)
+  const tapped = await latest('connect')
+  assert.deepEqual(tapped?.to, { node: 'b', pin: 0, side: 'out' }, 'a drain can finish on an existing drain wire')
+  await resetWires([upper, lower, u], [trunk, tapped])
+  const tapDots = await page.evaluate(() => view.junctions.map(p => [p.x, p.y]))
+  assert(tapDots.some(([x, y]) => x === 288 && y === 132), 'the joined drain branches at the chosen tap')
   const captionGate = { ...u, id: 'caption', kind: 'AND', x: 300, y: 162, label: 'WWWWWWWWWWWWWWWWWWWW' }
   await resetWires([a, u, captionGate], [trunk])
   await page.evaluate(() => view.setTool('select'))

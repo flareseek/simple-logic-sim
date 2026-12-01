@@ -772,6 +772,9 @@ kbd {
 .unknown {
   background: #bf883f;
 }
+.floating {
+  background: #546a9b;
+}
 .selection-title {
   display: flex;
   align-items: center;

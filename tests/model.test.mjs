@@ -1,6 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { validateDocument, normalizeValue, connectPins, moveComponents, pinWidths, resizeComponent, rotateComponents, topology } from '../web/model.ts'
+import {
+  validateDocument, normalizeValue, connectPins, moveComponents, pinWidths, resizeComponent, rotateComponents,
+  topology, defaultComponentProperties, setTransistorType, setGateLocation, resolvedDrainSignals,
+} from '../web/model.ts'
 
 const component = (id, kind, width = 1) => ({
   id,
@@ -364,4 +367,135 @@ test('tunnels diagnose width conflicts, invalid pins and duplicate physical wire
   assert.throws(() => connectPins(doc, endpoint('a'), endpoint('a'), []), /itself|same pin/i)
   doc.wires.push(connectPins(doc, endpoint('a'), endpoint('b'), []))
   assert.throws(() => connectPins(doc, endpoint('b'), endpoint('a'), []), /already|duplicate/i)
+})
+
+test('transistors default to active-low with a top gate and keep gate placement out of simulation', () => {
+  const defaults = defaultComponentProperties('Transistor')
+  assert.deepEqual(defaults, { width: 1, transistorType: 'p', gateLocation: 'top' })
+  const nodes = [component('p', 'Transistor', 128), component('data', 'Input', 128), component('enable', 'Clock')]
+  const doc = validateDocument({ ...circuit(), nodes, wires: [line('data', 'p'), line('enable', 'p', 0, 1)] })
+  assert.deepEqual(pinWidths(doc.nodes[0], 'to'), [128, 1])
+  assert.deepEqual(pinWidths(doc.nodes[0], 'from'), [128])
+  assert.deepEqual(topology(doc).nodes[0], { id: 'p', kind: 'Transistor', width: 128, transistorType: 'p' })
+  assert.equal(setTransistorType(doc, 'p', 'p'), doc)
+  const edited = setTransistorType(doc, 'p', 'n')
+  const flipped = setGateLocation(edited, 'p', 'bottom')
+  assert.equal(flipped.nodes[0].transistorType, 'n')
+  assert.equal(flipped.nodes[0].gateLocation, 'bottom')
+  assert.deepEqual(topology(flipped), topology(edited))
+  assert.deepEqual(validateDocument(JSON.parse(JSON.stringify(flipped))), flipped)
+  assert.equal(topology(flipped).nodes[0].transistorType, 'n')
+  assert.throws(() => connectPins(doc, endpoint('data'), endpoint('p', 1), []), /width/i)
+  for (const props of [{ transistorType: null }, { transistorType: 'x' }, { gateLocation: 'left' }, { gateLocation: null }]) {
+    assert.throws(() => validateDocument({ ...doc, nodes: [{ ...nodes[0], ...props }], wires: [] }), /type|location/i)
+  }
+  for (const props of [{ transistorType: 'p' }, { gateLocation: 'top' }]) {
+    assert.throws(() => validateDocument({ ...doc, nodes: [{ ...component('g', 'NOT'), ...props }], wires: [] }), /transistor/i)
+  }
+})
+
+test('binary and hexadecimal high-impedance inputs round trip across the model boundary', () => {
+  assert.equal(normalizeValue('0b1z0x', 4), '1Z0X')
+  assert.equal(normalizeValue('0xZ1', 8), 'ZZZZ0001')
+  assert.equal(normalizeValue('0X1Z', 4), '0X1Z')
+  const node = { ...component('i', 'Input', 4), value: 'Z01X' }
+  const saved = validateDocument({ ...circuit(), nodes: [node], wires: [] })
+  assert.equal(topology(saved).nodes[0].value, 'Z01X')
+})
+
+test('joined transistor drains resolve once across shared inputs, tunnels, and existing branches', () => {
+  const nodes = [
+    ...['p', 'n', 'n2', 'next'].map(id => component(id, 'Transistor', 4)),
+    tunnel('a', 'BUS', 4), tunnel('remote', 'BUS', 4), component('q', 'Output', 4),
+    component('tap', 'Probe'), component('remote sink', 'Output', 4),
+  ]
+  const doc = { ...circuit(), nodes, wires: [] }
+  for (const wire of [line('p', 'tap'), line('p', 'q'), line('n', 'q'),
+    line('n', 'next'), line('p', 'a'), line('n2', 'remote'), line('remote', 'remote sink')]) {
+    doc.wires.push(connectPins(doc, wire.from, wire.to, []))
+  }
+  const saved = validateDocument(JSON.parse(JSON.stringify(doc)))
+  assert.deepEqual(saved.wires, doc.wires)
+  assert.equal(saved.nodes.find(n => n.id === 'tap').width, 4)
+  const compiled = topology(saved)
+  const [joined] = compiled.nodes.filter(n => n.kind === 'Resolved Net')
+  assert(joined)
+  assert.equal(joined.width, 4)
+  assert.equal(joined.inputCount, 3)
+  const drivers = compiled.wires.filter(w => w.to.node === joined.id)
+  assert.deepEqual(drivers.map(w => w.from.node).sort(), ['n', 'n2', 'p'])
+  assert.deepEqual(drivers.map(w => w.to.pin).sort(), [0, 1, 2])
+  assert.deepEqual(compiled.wires.filter(w => w.from.node === joined.id).map(w => w.to.node).sort(),
+    ['a', 'next', 'q', 'remote', 'remote sink', 'tap'])
+  const aliases = resolvedDrainSignals(compiled)
+  for (const id of ['p', 'n', 'n2', 'a', 'remote']) assert.equal(aliases.get(id), joined.id)
+  assert.equal(aliases.has('next'), false, 'a transistor source is electrically separate from its drain')
+  const reversed = topology({ ...saved, wires: [...saved.wires].reverse() })
+  assert.deepEqual(reversed.nodes.find(n => n.kind === 'Resolved Net'), joined)
+  assert.deepEqual(reversed.wires.filter(w => w.to.node === joined.id), drivers)
+  const collision = topology({ ...saved, nodes: [...saved.nodes, component(joined.id, 'Clock')] })
+  assert.equal(new Set(collision.nodes.map(n => n.id)).size, collision.nodes.length)
+})
+
+test('a drain-to-drain wire preserves its side and remains distinct from a source connection', () => {
+  const doc = { ...circuit(), nodes: [component('a', 'Transistor'), component('b', 'Transistor'),
+    component('q', 'Output'), component('i', 'Input')], wires: [line('a', 'b'), line('b', 'q')] }
+  const drain = node => ({ ...endpoint(node), side: 'out' })
+  doc.wires.push(connectPins(doc, endpoint('a'), drain('b'), [{ x: 20, y: 30 }]))
+  const checked = validateDocument(JSON.parse(JSON.stringify(doc)))
+  assert.deepEqual(checked.wires, doc.wires)
+  const compiled = topology(checked)
+  const joined = compiled.nodes.find(n => n.kind === 'Resolved Net').id
+  assert.deepEqual(compiled.wires.filter(w => w.from.node === joined).map(w => w.to.node).sort(), ['b', 'q'])
+  assert.throws(() => connectPins(doc, endpoint('b'), drain('a'), []), /already|duplicate/i)
+  assert.throws(() => connectPins(doc, endpoint('b'), drain('b'), []), /itself|same/i)
+  assert.throws(() => connectPins(doc, endpoint('a'), drain('i'), []), /drain|transistor|output/i)
+  assert.throws(() => connectPins(doc, endpoint('i'), drain('b'), []), /drain|transistor|output/i)
+})
+
+test('transistor sharing checks every driver and bus width, including connections through probes', () => {
+  const doc = { ...circuit(), nodes: [component('a', 'Transistor', 4), component('b', 'Transistor', 8),
+    component('bus', 'Input', 4), tunnel('t', 'D', 4), tunnel('r', 'D', 4), component('p', 'Probe')],
+    wires: [line('a', 't'), line('r', 'p')] }
+  for (const [wire, reason] of [[line('bus', 'p'), /driver/i], [line('b', 'p'), /width|bits/i],
+    [line('a', 't'), /already|duplicate/i]]) {
+    assert.throws(() => connectPins(doc, wire.from, wire.to, []), reason)
+    assert.throws(() => validateDocument({ ...doc, wires: [...doc.wires, wire] }), reason)
+  }
+})
+
+test('a tunnel-to-drain branch reads its transistor drivers and validates target pin orientation', () => {
+  const nodes = [component('a', 'Transistor', 2), component('b', 'Transistor', 2),
+    tunnel('tx', 'BUS', 2), tunnel('rx', 'BUS', 2), component('q', 'Probe')]
+  const doc = { ...circuit(), nodes, wires: [line('a', 'tx'), line('b', 'q')] }
+  const drain = { ...endpoint('b'), side: 'out' }
+  doc.wires.push(connectPins(doc, endpoint('rx'), drain, []))
+  const checked = validateDocument(doc)
+  const compiled = topology(checked)
+  const joined = compiled.nodes.find(n => n.kind === 'Resolved Net')
+  assert.deepEqual(compiled.wires.filter(w => w.to.node === joined.id).map(w => w.from.node), ['a', 'b'])
+  assert.deepEqual(compiled.wires.filter(w => w.from.node === joined.id).map(w => w.to.node).sort(), ['q', 'rx', 'tx'])
+  assert.throws(() => connectPins(doc, endpoint('b'), endpoint('rx'), []), /already|duplicate/i)
+  const wrong = { ...endpoint('b'), side: 'east' }
+  assert.throws(() => connectPins(doc, endpoint('rx'), wrong, []), /side/i)
+  assert.throws(() => validateDocument({ ...doc, wires: [{ from: endpoint('rx'), to: wrong, points: [] }] }), /side/i)
+})
+
+test('ordinary inputs retain their one-wire rule when their existing wire comes from a tunnel', () => {
+  for (const powered of [false, true]) {
+    for (const unrelatedSwitch of [false, true]) {
+      const nodes = [component('s', 'Input'), tunnel('a', 'A'), tunnel('b', 'B'),
+        component('q', 'Output'), component('q2', 'Output')]
+      if (unrelatedSwitch) nodes.push(component('spare', 'Transistor'))
+      const doc = { ...circuit(), nodes, wires: [line('a', 'q'), line('b', 'q2')] }
+      if (powered) doc.wires.push(line('s', 'a'))
+      const extra = line('b', 'q')
+      assert.throws(() => connectPins(doc, extra.from, extra.to, []), /already.*driver/i)
+      assert.throws(() => validateDocument({ ...doc, wires: [...doc.wires, extra] }), /already.*driver/i)
+      // A wire directly between the two tunnels still joins their nets.
+      doc.wires.push(connectPins(doc, endpoint('a'), endpoint('b'), []))
+      const compiled = topology(validateDocument(doc))
+      assert.equal(compiled.wires.some(w => w.from.node === 's' && w.to.node === 'q2'), powered)
+    }
+  }
 })

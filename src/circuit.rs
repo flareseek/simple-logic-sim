@@ -1,6 +1,6 @@
 use crate::signal::Signal;
 use serde::Deserialize;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(variant_identifier, rename_all = "UPPERCASE")]
@@ -27,6 +27,10 @@ pub(crate) enum Kind {
     Joiner,
     #[serde(rename = "Bit Extender")]
     BitExtender,
+    #[serde(rename = "Transistor")]
+    Transistor,
+    #[serde(rename = "Resolved Net")]
+    ResolvedNet,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Deserialize)]
@@ -39,11 +43,19 @@ pub(crate) enum ExtensionType {
     Input,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(variant_identifier, rename_all = "lowercase")]
+pub(crate) enum TransistorType {
+    #[default]
+    P,
+    N,
+}
+
 impl Kind {
     fn controlling_inputs(self, level: Signal) -> u128 {
         match self {
             Self::And | Self::Nand => level.zeros(),
-            Self::Or | Self::Nor => level.ones,
+            Self::Or | Self::Nor => level.ones(),
             _ => 0,
         }
     }
@@ -70,7 +82,7 @@ impl Kind {
         if after.clone().all(|edge| existing.any(|old| old == edge)) {
             return true;
         }
-        if !self.is_gate() {
+        if !self.is_gate() && self != Self::ResolvedNet {
             return false;
         }
         // Gate pins are interchangeable. A repeated driver is idempotent for
@@ -96,9 +108,14 @@ impl Kind {
     fn inputs(
         self,
         width: u8,
-        count: Option<u8>,
+        count: Option<usize>,
         extension: ExtensionType,
     ) -> Result<usize, &'static str> {
+        if self == Self::ResolvedNet {
+            return count
+                .filter(|&n| n >= 2)
+                .ok_or("A resolved net requires at least two driver pins");
+        }
         if let Some(count) = count {
             if !self.is_gate() || self == Self::Not {
                 return Err("Input count is fixed for this component");
@@ -106,7 +123,7 @@ impl Kind {
             if !(2..=32).contains(&count) {
                 return Err("Gate input count must be between 2 and 32");
             }
-            return Ok(count.into());
+            return Ok(count);
         }
         Ok(match self {
             Self::Clock | Self::Input => 0,
@@ -132,11 +149,13 @@ struct NodeSpec {
     #[serde(default, deserialize_with = "present")]
     value: Option<String>,
     #[serde(default, rename = "inputCount", deserialize_with = "present")]
-    input_count: Option<u8>,
+    input_count: Option<usize>,
     #[serde(default, rename = "inputWidth", deserialize_with = "present")]
     input_width: Option<u8>,
     #[serde(default, rename = "extensionType", deserialize_with = "present")]
     extension_type: Option<ExtensionType>,
+    #[serde(default, rename = "transistorType", deserialize_with = "present")]
+    transistor_type: Option<TransistorType>,
 }
 
 // Missing settings take their defaults; an explicit null is invalid.
@@ -165,6 +184,7 @@ pub(crate) struct Node {
     /// Width of input pin zero. The Bit Extender's optional fill pin is always one bit.
     pub(crate) input_width: u8,
     pub(crate) extension_type: ExtensionType,
+    transistor_type: TransistorType,
     pub(crate) inputs: Box<[Option<usize>]>,
     pub(crate) first: usize,
     pub(crate) source: Signal,
@@ -172,7 +192,9 @@ pub(crate) struct Node {
 
 impl Node {
     fn same_input_layout(&self, old: &Self) -> bool {
-        self.input_width == old.input_width && self.extension_type == old.extension_type
+        self.input_width == old.input_width
+            && self.extension_type == old.extension_type
+            && self.transistor_type == old.transistor_type
     }
 
     fn cancels_known_driver(&self, slot: usize) -> bool {
@@ -198,6 +220,28 @@ impl Node {
             Kind::Nor => fold_inputs(Signal::or).invert(),
             Kind::Xor => fold_inputs(Signal::xor),
             Kind::Xnor => fold_inputs(Signal::xor).invert(),
+            Kind::Transistor => {
+                let source = self.inputs[0]
+                    .map(&read)
+                    .unwrap_or_else(|| Signal::floating(self.width));
+                let gate = input(1);
+                if gate.known == 0 {
+                    Signal {
+                        known: 0,
+                        bits: source.floating_bits(),
+                    }
+                } else if (gate.bits != 0) == (self.transistor_type == TransistorType::N) {
+                    source
+                } else {
+                    Signal::floating(self.width)
+                }
+            }
+            Kind::ResolvedNet => self
+                .inputs
+                .iter()
+                .flatten()
+                .map(|&slot| read(slot))
+                .fold(Signal::floating(self.width), Signal::resolve),
             Kind::BitExtender => {
                 let data = input(0);
                 let fill = match self.extension_type {
@@ -219,7 +263,7 @@ impl Node {
                 let mut bus = Signal::X;
                 for i in 0..usize::from(self.width) {
                     let bit = input(i);
-                    bus.ones |= bit.ones << i;
+                    bus.bits |= bit.bits << i;
                     bus.known |= bit.known << i;
                 }
                 bus
@@ -265,6 +309,9 @@ impl Circuit {
         let mut by_id = HashMap::with_capacity(spec.nodes.len());
         let mut clocks = Vec::new();
         let mut owners = Vec::new();
+        // Store only connected driver pins on shared nets. The declared pin
+        // count validates endpoints without requiring storage for floating pins.
+        let mut net_drivers = HashMap::new();
         for (index, item) in spec.nodes.into_iter().enumerate() {
             if item.id.trim().is_empty() || by_id.insert(item.id.clone(), index).is_some() {
                 return Err(format!("Empty or duplicate component ID '{}'", item.id));
@@ -279,6 +326,12 @@ impl Circuit {
             {
                 return Err(format!(
                     "Only a Bit Extender accepts inputWidth or extensionType on '{}'",
+                    item.id
+                ));
+            }
+            if item.transistor_type.is_some() && item.kind != Kind::Transistor {
+                return Err(format!(
+                    "Only a Transistor accepts transistorType on '{}'",
                     item.id
                 ));
             }
@@ -311,13 +364,20 @@ impl Circuit {
                 .kind
                 .inputs(item.width, item.input_count, extension_type)
                 .map_err(|e| format!("{}: {e}", item.id))?;
+            let inputs = if item.kind == Kind::ResolvedNet {
+                net_drivers.insert(index, (inputs, BTreeMap::new()));
+                Box::default()
+            } else {
+                vec![None; inputs].into_boxed_slice()
+            };
             let node = Node {
                 id: item.id,
                 kind: item.kind,
                 width: item.width,
                 input_width,
                 extension_type,
-                inputs: vec![None; inputs].into_boxed_slice(),
+                transistor_type: item.transistor_type.unwrap_or_default(),
+                inputs,
                 first: owners.len(),
                 source,
             };
@@ -347,28 +407,39 @@ impl Circuit {
                 sink.width = width;
                 sink.input_width = width;
             }
-            let input_width = if sink.kind == Kind::BitExtender && wire.to.pin == 1 {
-                1
-            } else {
-                sink.input_width
-            };
-            let pin = sink
-                .inputs
-                .get_mut(wire.to.pin)
-                .ok_or_else(|| format!("'{}' has no input pin {}", sink.id, wire.to.pin))?;
+            let input_width =
+                if matches!(sink.kind, Kind::BitExtender | Kind::Transistor) && wire.to.pin == 1 {
+                    1
+                } else {
+                    sink.input_width
+                };
             if width != input_width {
                 return Err(format!(
                     "Cannot connect a {width}-bit output to a {input_width}-bit input"
                 ));
             }
-            if pin.is_some() {
+            let absent_pin = || format!("'{}' has no input pin {}", sink.id, wire.to.pin);
+            let old = if let Some((count, pins)) = net_drivers.get_mut(&target) {
+                if wire.to.pin >= *count {
+                    return Err(absent_pin());
+                }
+                pins.insert(wire.to.pin, slot)
+            } else {
+                sink.inputs
+                    .get_mut(wire.to.pin)
+                    .ok_or_else(absent_pin)?
+                    .replace(slot)
+            };
+            if old.is_some() {
                 return Err(format!(
                     "Input {} of '{}' already has a driver",
                     wire.to.pin, sink.id
                 ));
             }
-            *pin = Some(slot);
             sinks[slot].push((target, wire.to.pin));
+        }
+        for (node, (_, drivers)) in net_drivers {
+            nodes[node].inputs = drivers.into_values().map(Some).collect();
         }
         let mut feedback = vec![None; nodes.len()];
         let mut latch_peers = HashMap::new();
@@ -441,7 +512,29 @@ impl Circuit {
         (&node.id, slot - node.first)
     }
 
-    // Adding a driver to a floating pin refines X, so it cannot invalidate
+    /// A shared drain represents a wiring junction in the editable circuit.
+    /// Compare its physical drivers when a live edit inserts or removes it.
+    fn drain_drivers(&self, slot: usize) -> Option<&[Option<usize>]> {
+        let node = &self.nodes[self.owners[slot]];
+        (node.kind == Kind::ResolvedNet
+            && node
+                .inputs
+                .iter()
+                .flatten()
+                .all(|&s| self.nodes[self.owners[s]].kind == Kind::Transistor))
+        .then_some(&node.inputs)
+    }
+
+    fn physical_drivers(&self, slot: usize) -> impl Iterator<Item = usize> + Clone {
+        let drains = self.drain_drivers(slot);
+        drains
+            .is_none()
+            .then_some(slot)
+            .into_iter()
+            .chain(drains.unwrap_or_default().iter().flatten().copied())
+    }
+
+    // Adding a driver to an ordinary unconnected pin refines X and cannot invalidate
     // any settled bit. Follow the old wiring to find the nodes whose levels
     // could instead be stale after an edit or a pending propagation wave.
     fn stale_before_edit(
@@ -461,11 +554,18 @@ impl Circuit {
                 || !node.same_input_layout(old)
                 || node.inputs.len() != old.inputs.len()
                 || node.source != old.source
-                || old.inputs.iter().enumerate().any(|(pin, &before)| {
-                    before.is_some_and(|s| {
-                        node.inputs[pin].is_none_or(|t| self.pin_id(t) != previous.pin_id(s))
-                    })
-                });
+                || old
+                    .inputs
+                    .iter()
+                    .enumerate()
+                    .any(|(pin, &before)| match before {
+                        Some(s) => {
+                            node.inputs[pin].is_none_or(|t| self.pin_id(t) != previous.pin_id(s))
+                        }
+                        None => {
+                            node.kind == Kind::Transistor && pin == 0 && node.inputs[pin].is_some()
+                        }
+                    });
         }
         previous.mark_downstream(&mut stale);
         stale
@@ -518,6 +618,55 @@ impl Circuit {
         }
     }
 
+    // A newly inserted junction already has a level on the physical wires it
+    // joins. Start its new upstream components at X and propagate from the
+    // retained drivers before a transient X can reach an established latch.
+    fn seed_new_drain_nets(
+        &self,
+        mut work: Vec<usize>,
+        retained: &[Option<usize>],
+        levels: &mut [Signal],
+    ) {
+        let mut fresh = vec![false; self.nodes.len()];
+        let mut queue = VecDeque::new();
+        while let Some(i) = work.pop() {
+            if fresh[i] || retained[i].is_some() {
+                continue;
+            }
+            fresh[i] = true;
+            queue.push_back(i);
+            work.extend(
+                self.nodes[i]
+                    .inputs
+                    .iter()
+                    .flatten()
+                    .map(|&s| self.owners[s]),
+            );
+        }
+        let mut pending = fresh.clone();
+        let mut changes = Vec::new();
+        while let Some(i) = queue.pop_front() {
+            pending[i] = false;
+            self.nodes[i].evaluate(
+                |s| levels[s],
+                |s, value| {
+                    if levels[s] != value {
+                        changes.push((s, value));
+                    }
+                },
+            );
+            for (s, value) in changes.drain(..) {
+                levels[s] = value;
+                for &(sink, _) in &self.sinks[s] {
+                    if fresh[sink] && !pending[sink] {
+                        pending[sink] = true;
+                        queue.push_back(sink);
+                    }
+                }
+            }
+        }
+    }
+
     pub(crate) fn restore_levels(
         &self,
         previous: &Self,
@@ -535,17 +684,22 @@ impl Circuit {
             })
             .collect();
         let mut new_feedback = vec![false; self.nodes.len()];
+        let mut retains_storage = false;
+        let mut new_drain_nets = Vec::new();
         for (i, &old) in retained.iter().enumerate() {
             let node = &self.nodes[i];
             if let Some(j) = old {
                 let start = previous.nodes[j].first;
                 levels[node.first..node.first + node.outputs()]
                     .copy_from_slice(&old_levels[start..start + node.outputs()]);
+            } else if node.kind == Kind::ResolvedNet {
+                new_drain_nets.push(i);
             }
             if let Some(group) = self.feedback[i] {
-                let retained_feedback = old.is_some_and(|j| {
-                    previous.feedback[j].is_some()
-                        && node.same_input_layout(&previous.nodes[j])
+                let old_member = old.filter(|&j| previous.feedback[j].is_some());
+                retains_storage |= old_member.is_some();
+                let retained_feedback = old_member.is_some_and(|j| {
+                    node.same_input_layout(&previous.nodes[j])
                         && node.kind.has_no_new_feedback_inputs(
                             previous.feedback_inputs(j),
                             self.feedback_inputs(i),
@@ -553,6 +707,9 @@ impl Circuit {
                 });
                 new_feedback[group] |= !retained_feedback;
             }
+        }
+        if retains_storage && !new_drain_nets.is_empty() {
+            self.seed_new_drain_nets(new_drain_nets, &retained, levels);
         }
         if !new_feedback.contains(&true) {
             return;
@@ -602,7 +759,16 @@ impl Circuit {
                 old_affected,
             );
             for (i, &old) in retained.iter().enumerate() {
-                let Some(j) = old else { continue };
+                let Some(j) = old else {
+                    // A freshly added, disabled transistor cannot create a new
+                    // feedback path even if its source is wired back to Q.
+                    if self.feedback[i].is_some_and(|g| changed[g])
+                        && let Some(fixed) = new_fixed.get(&self.nodes[i].first)
+                    {
+                        blocked.push((self.nodes[i].first, None, fixed.determined()));
+                    }
+                    continue;
+                };
                 if !self.feedback[i].is_some_and(|g| changed[g])
                     && !previous.feedback[j].is_some_and(|g| old_groups[g])
                 {
@@ -613,13 +779,21 @@ impl Circuit {
                     let slot = node.first + pin;
                     let old_slot = previous.nodes[j].first + pin;
                     let bits = if affected[i] {
-                        new_fixed.get(&slot).copied().unwrap_or_default().known
-                            & old_fixed.get(&old_slot).copied().unwrap_or_default().known
+                        new_fixed
+                            .get(&slot)
+                            .copied()
+                            .unwrap_or_default()
+                            .determined()
+                            & old_fixed
+                                .get(&old_slot)
+                                .copied()
+                                .unwrap_or_default()
+                                .determined()
                     } else {
-                        levels[slot].known
+                        levels[slot].determined()
                     };
                     if bits != 0 {
-                        blocked.push((slot, old_slot, bits));
+                        blocked.push((slot, Some(old_slot), bits));
                     }
                 }
             }
@@ -641,7 +815,7 @@ impl Circuit {
         // expanding wide buses if no source blocks an internal path.
         let uses_mapped_lanes = |c: &Circuit, groups: &[bool]| {
             c.nodes.iter().enumerate().any(|(i, n)| {
-                matches!(n.kind, Kind::Joiner | Kind::BitExtender)
+                matches!(n.kind, Kind::Joiner | Kind::BitExtender | Kind::Transistor)
                     && c.feedback[i].is_some_and(|g| groups[g])
             })
         };
@@ -661,7 +835,9 @@ impl Circuit {
         let mut old_bits = previous.feedback_bits(&old_groups);
         for (slot, old_slot, bits) in blocked {
             new_bits[slot] &= !bits;
-            old_bits[old_slot] &= !bits;
+            if let Some(old_slot) = old_slot {
+                old_bits[old_slot] &= !bits;
+            }
         }
         let mut old_cycles = HashMap::new();
         if old_groups.contains(&true) {
@@ -678,6 +854,9 @@ impl Circuit {
                                  require_active_before: bool| {
             let members: HashSet<_> = cycle.iter().copied().collect();
             cycle.iter().all(|&(slot, bit)| {
+                if self.drain_drivers(slot).is_some() {
+                    return true;
+                }
                 let Some((prior_slot, prior_bit)) = old_lane(slot, bit) else {
                     return false;
                 };
@@ -692,11 +871,15 @@ impl Circuit {
                                 || !previous.nodes[previous.owners[prior_slot]]
                                     .cancels_known_driver(s))
                     })
+                    .flat_map(|(pin, s, b)| previous.physical_drivers(s).map(move |d| (pin, d, b)))
+                    .filter(|&(_, s, b)| old_cycles.get(&(s, b)) == Some(group))
                     .map(|(pin, s, b)| (pin, Some((s, b))));
                 let after = self
                     .lane_inputs(slot, bit)
                     .filter(|&(_, s, b)| active_input(self.owners[slot], s, b))
                     .filter(|(_, s, b)| members.contains(&(*s, *b)))
+                    .flat_map(|(pin, s, b)| self.physical_drivers(s).map(move |d| (pin, d, b)))
+                    .filter(|&(_, s, b)| members.contains(&(s, b)))
                     .map(|(pin, s, b)| (pin, old_lane(s, b)));
                 self.nodes[self.owners[slot]]
                     .kind
@@ -759,7 +942,7 @@ impl Circuit {
             if !cycle_is_retained(cycle, &active, false) {
                 for &(slot, bit) in cycle {
                     levels[slot].known &= !(1 << bit);
-                    levels[slot].ones &= !(1 << bit);
+                    levels[slot].bits &= !(1 << bit);
                 }
             }
         });
@@ -793,9 +976,15 @@ impl Circuit {
             },
             _ => (&node.inputs[..], 0, bit),
         };
-        pins.iter()
-            .enumerate()
-            .filter_map(move |(i, &input)| input.map(|driver| (first_pin + i, driver, input_bit)))
+        pins.iter().enumerate().filter_map(move |(i, &input)| {
+            let pin = first_pin + i;
+            let lane = if node.kind == Kind::Transistor && pin == 1 {
+                0
+            } else {
+                input_bit
+            };
+            input.map(|driver| (pin, driver, lane))
+        })
     }
 
     // Start uncertain nodes at X and propagate only the bits already at their
@@ -828,13 +1017,14 @@ impl Circuit {
                 },
                 |slot, value| {
                     let current = levels[slot];
-                    let known = value.known & current.known & !(value.ones ^ current.ones);
-                    if known != 0 && fixed.get(&slot).is_none_or(|s| s.known != known) {
+                    let equal = !((value.known ^ current.known) | (value.bits ^ current.bits));
+                    let mask = value.determined() & equal;
+                    if mask != 0 && fixed.get(&slot).is_none_or(|s| s.determined() != mask) {
                         changes.push((
                             slot,
                             Signal {
-                                known,
-                                ones: value.ones & known,
+                                known: value.known & mask,
+                                bits: value.bits & mask,
                             },
                         ));
                     }
@@ -892,7 +1082,7 @@ impl Circuit {
                     }
                 }
                 new.known &= !ambiguous;
-                new.ones &= !ambiguous;
+                new.bits &= !ambiguous;
             }
         }
     }
@@ -927,7 +1117,7 @@ impl Circuit {
             }
             if fixed
                 .get(&slot)
-                .is_some_and(|s| s.known & (1u128 << lane) != 0)
+                .is_some_and(|s| s.determined() & (1u128 << lane) != 0)
             {
                 continue;
             }
@@ -1013,6 +1203,7 @@ impl Circuit {
                     let (out, bits) = match node.kind {
                         Kind::Joiner => (node.first, pin..pin + 1),
                         Kind::Splitter => (node.first + bit, 0..1),
+                        Kind::Transistor if pin == 1 => (node.first, 0..usize::from(node.width)),
                         Kind::BitExtender => {
                             let in_width = usize::from(node.input_width);
                             let out_width = usize::from(node.width);

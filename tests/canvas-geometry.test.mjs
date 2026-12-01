@@ -106,6 +106,26 @@ test('both tunnel wiring roles share a single physical tip through all four rota
   }
 })
 
+test('the transistor keeps source and drain collinear and the gate on its own side after resizing and rotation', () => {
+  const transistor = { id: 't', kind: 'Transistor', width: 8, x: 120, y: 120, sizePercent: 150 }
+  for (const [rotation, source, top, drain, bottom] of [
+    [0, [84, 120], [120, 84], [156, 120], [120, 156]],
+    [90, [120, 84], [156, 120], [120, 156], [84, 120]],
+    [180, [156, 120], [120, 156], [84, 120], [120, 84]],
+    [270, [120, 156], [84, 120], [120, 84], [156, 120]],
+  ]) {
+    for (const gateLocation of [undefined, 'top', 'bottom']) {
+      const node = { ...transistor, gateLocation, rotation }
+      const gate = gateLocation === 'bottom' ? bottom : top
+      const heading = (rotation + (gateLocation === 'bottom' ? 270 : 90)) % 360
+      const ends = pins(node), box = selectionBounds(node)
+      assert.deepEqual(ends.map(p => [p.side, p.pin, p.width, p.x, p.y, p.rotation ?? 0]),
+        [['in', 0, 8, ...source, rotation], ['in', 1, 1, ...gate, heading], ['out', 0, 8, ...drain, rotation]])
+      for (const p of ends) assert(box.left < p.x && p.x < box.right && box.top < p.y && p.y < box.bottom)
+    }
+  }
+})
+
 test('component size scales gate bodies, selection bounds, and pins about the same center', () => {
   const node = { id: 'g', kind: 'NOR', width: 8, inputCount: 3, x: 120, y: 96, sizePercent: 150 }
   assert.equal(bodyHeight(node), 108)

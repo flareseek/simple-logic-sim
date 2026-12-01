@@ -4,9 +4,10 @@ import { closeCanvasMenu, openCanvasMenu, type MenuAction } from './context-menu
 import { icon } from './icons'
 import { exampleDocument } from './examples'
 import {
-  BIT_EXTENDER_DEFAULTS, connectPins, defaultComponentProperties, emptyCircuit, extensionTypes, kinds,
+  BIT_EXTENDER_DEFAULTS, TRANSISTOR_DEFAULTS, connectPins, defaultComponentProperties, emptyCircuit, extensionTypes, kinds,
   MAX_DATA_BITS, MAX_GATE_INPUTS, MAX_SIZE_PERCENT, MIN_SIZE_PERCENT, moveComponents,
-  normalizeValue, pinWidths, rebasePoint, resizeComponent, rotateComponents, supportsInputCount, topology, validateDocument,
+  normalizeValue, pinWidths, rebasePoint, resizeComponent, resolvedDrainSignals, rotateComponents,
+  setGateLocation, setTransistorType, supportsInputCount, topology, validateDocument,
 } from './model'
 import type { Component, CircuitDocument, Kind, Point } from './model'
 import { Simulation, type Result } from './simulation'
@@ -32,6 +33,8 @@ let clipboard: ComponentCopy | undefined
 let pendingCopy: Promise<boolean> | undefined
 let tool: 'select' | 'wire' | 'pan' | Kind = 'select'
 let values: Record<string, string[]> = Object.create(null)
+let drainSignals = new Map<string, string>()
+const drainsBySignal = new Map<string, string[]>()
 const monitor = new Map<string, { row: HTMLButtonElement; label: HTMLElement; output: HTMLElement }>()
 let lastResult: Result | undefined
 let engineError: string | undefined
@@ -188,7 +191,7 @@ const view = new CircuitCanvas(el<HTMLCanvasElement>('schematic'), {
         const source = doc.nodes.find(node => node.id === tap.from.node)
         const tappedWidth = source && pinWidths(source, 'from')[tap.from.pin]
         if (tappedWidth === undefined || (via && !doc.wires.some(w => w.from.node === tap.from.node &&
-          w.from.pin === tap.from.pin && w.to.node === via.node && w.to.pin === via.pin)))
+          w.from.pin === tap.from.pin && w.to.node === via.node && w.to.pin === via.pin && w.to.side === via.side)))
           throw Error(`This wire changed. Select ${type} and click it again.`)
         n.width = tappedWidth
         next.wires = [...doc.wires, connectPins(next, tap.from, { node: id, pin: 0 }, tap.points)]
@@ -233,6 +236,7 @@ const view = new CircuitCanvas(el<HTMLCanvasElement>('schematic'), {
         (w) =>
           w.to.node !== target.to.node ||
           w.to.pin !== target.to.pin ||
+          w.to.side !== target.to.side ||
           w.from.node !== target.from.node ||
           w.from.pin !== target.from.pin,
       )
@@ -307,7 +311,7 @@ function insertComponents(create: () => Promise<ReadonlySet<string> | undefined>
 const groups: [string, Kind[]][] = [
   ['Inputs & outputs', ['Input', 'Output', 'Clock', 'Probe', 'LED']],
   ['Logic gates', ['AND', 'OR', 'NOT', 'NAND', 'NOR', 'XOR', 'XNOR']],
-  ['Wiring & bus tools', ['Tunnel', 'Splitter', 'Joiner', 'Bit Extender']],
+  ['Wiring & bus tools', ['Tunnel', 'Splitter', 'Joiner', 'Bit Extender', 'Transistor']],
 ]
 function renderPalette() {
   const query = el<HTMLInputElement>('search').value.toLowerCase().trim()
@@ -392,7 +396,9 @@ function renderProperties() {
   const panel = el('properties')
   const n = selected.size === 1 ? doc.nodes.find((node) => selected.has(node.id)) : undefined
   const extender = n?.kind === 'Bit Extender'
-  const showSignal = n && (extender || n.kind === 'LED' || (n.width > 32 &&
+  const transistor = n?.kind === 'Transistor'
+  const partIcon = transistor && n.transistorType === 'n' ? 'NMOS' : n?.kind
+  const showSignal = n && (extender || transistor || n.kind === 'LED' || (n.width > 32 &&
     (supportsInputCount(n.kind) || n.kind === 'NOT' || n.kind === 'Joiner' || n.kind === 'Tunnel')))
   const signal = el<HTMLOutputElement>('component-signal')
   el('selected-signal').hidden = !showSignal
@@ -407,6 +413,11 @@ function renderProperties() {
       if (extender) {
         displayField('component-input-width', String(n.inputWidth ?? BIT_EXTENDER_DEFAULTS.inputWidth))
         el<HTMLSelectElement>('component-extension-type').value = n.extensionType ?? BIT_EXTENDER_DEFAULTS.extensionType
+      }
+      if (transistor) {
+        panel.querySelector('.selection-title > i')!.innerHTML = icon(partIcon!, 24)
+        el<HTMLSelectElement>('component-transistor-type').value = n.transistorType ?? TRANSISTOR_DEFAULTS.transistorType
+        el<HTMLSelectElement>('component-gate-location').value = n.gateLocation ?? TRANSISTOR_DEFAULTS.gateLocation
       }
       displayField('component-size', String(n.sizePercent ?? 100))
       if (supportsInputCount(n.kind)) displayField('component-input-count', String(n.inputCount ?? 2))
@@ -432,7 +443,7 @@ function renderProperties() {
   }
   panel.innerHTML =
     '<div class="selection-title"><i>' +
-    icon(n.kind, 24) +
+    icon(partIcon!, 24) +
     '</i><div><h3>' +
     n.kind +
     '</h3><small>' +
@@ -446,12 +457,17 @@ function renderProperties() {
     (extender ? `<label for="component-input-width">Input Bits</label><input id="component-input-width" type="number" min="1" max="${MAX_DATA_BITS}" step="1">` : '') +
     `<label for="component-width">${extender ? 'Output Bits' : 'Data Bits'}</label><input id="component-width" type="number" min="1" max="${MAX_DATA_BITS}" step="1">` +
     (extender ? '<label for="component-extension-type">Extension Type</label><select id="component-extension-type"></select>' : '') +
+    (transistor ?
+      '<label for="component-transistor-type">Type</label><select id="component-transistor-type">' +
+      '<option value="p">P-type (on at 0)</option><option value="n">N-type (on at 1)</option></select>' +
+      '<label for="component-gate-location">Gate Location</label><select id="component-gate-location">' +
+      '<option value="top">Top</option><option value="bottom">Bottom</option></select>' : '') +
     (n.kind === 'Probe' ? '<p class="field-note">Follows the connected signal’s width.</p>' : '') +
     (supportsInputCount(n.kind)
       ? `<label for="component-input-count">Number of Inputs</label><input id="component-input-count" type="number" min="2" max="${MAX_GATE_INPUTS}" step="1">`
       : '') +
     (n.kind === 'Input'
-      ? '<label for="component-value">Input value</label><input id="component-value" autocomplete="off" spellcheck="false"><p class="field-note">Binary (0, 1, X) or hex with 0x.</p>'
+      ? '<label for="component-value">Input value</label><input id="component-value" autocomplete="off" spellcheck="false"><p class="field-note">Binary (0, 1, X, Z) or hex with 0x.</p>'
       : '') +
     `<label for="component-size">Size (%)</label><input id="component-size" type="number" min="${MIN_SIZE_PERCENT}" max="${MAX_SIZE_PERCENT}" step="1">` +
     '<button id="delete-component">' +
@@ -499,6 +515,27 @@ function renderProperties() {
   displayField('component-width', String(n.width))
   width.disabled = n.kind === 'Clock' || n.kind === 'Probe' || n.kind === 'LED'
   width.onchange = () => editPinConfiguration(n.id, 'width', width.valueAsNumber)
+  if (transistor) {
+    const type = el<HTMLSelectElement>('component-transistor-type')
+    type.value = n.transistorType ?? TRANSISTOR_DEFAULTS.transistorType
+    type.onchange = () => {
+      const polarity = type.value === 'p' ? 'p' : 'n'
+      void editCurrentDocument(async () => {
+        const next = setTransistorType(doc, n.id, polarity)
+        if (next !== doc) await loadTopology(next)
+      }, 'topology')
+    }
+    const location = el<HTMLSelectElement>('component-gate-location')
+    location.value = n.gateLocation ?? TRANSISTOR_DEFAULTS.gateLocation
+    location.onchange = () => {
+      const side = location.value === 'top' ? 'top' : 'bottom'
+      void editCurrentDocument(() => {
+        doc = setGateLocation(doc, n.id, side)
+        view.setCircuit(doc, true)
+        renderProperties()
+      })
+    }
+  }
   if (extender) {
     const inputWidth = el<HTMLInputElement>('component-input-width')
     inputWidth.value = String(n.inputWidth ?? BIT_EXTENDER_DEFAULTS.inputWidth)
@@ -647,14 +684,19 @@ function applyResult(result: Result) {
   if (engineError !== undefined || (lastResult?.status === 'oscillating' && result.status === 'stable')) notice('')
   engineError = undefined
   lastResult = result
-  Object.assign(values, result.changes)
-  const signal = el<HTMLOutputElement>('component-signal')
-  const inspected = signal.dataset.node
-  if (inspected && Object.hasOwn(result.changes, inspected)) signal.value = result.changes[inspected][0]
+  // A shared drain displays the resolved wire value, including on a transistor
+  // that is currently switched off. Worker changes can arrive for either node.
   for (const [id, pins] of Object.entries(result.changes)) {
+    if (!drainSignals.has(id)) values[id] = pins
+    const drains = drainsBySignal.get(id)
+    if (drains) for (const drain of drains) values[drain] = pins
     const display = monitor.get(id)?.output
     if (display) display.textContent = pins[0]
   }
+  const signal = el<HTMLOutputElement>('component-signal')
+  const inspected = signal.dataset.node
+  if (inspected && Object.hasOwn(result.changes, drainSignals.get(inspected) ?? inspected))
+    signal.value = values[inspected][0]
   if (result.edgeAdvanced) edges++
   if (result.status === 'oscillating') stopRunning()
   view.setValues(values, result.loopNodes)
@@ -707,6 +749,13 @@ async function installCircuit(checked: CircuitDocument, mode: 'initial' | 'open'
     if (rename.open) rename.close('cancel')
   }
   doc = checked
+  drainSignals = resolvedDrainSignals(circuit)
+  drainsBySignal.clear()
+  for (const [drain, id] of drainSignals) {
+    const group = drainsBySignal.get(id)
+    if (group) group.push(drain)
+    else drainsBySignal.set(id, [drain])
+  }
   values = Object.create(null)
   displayDocument(mode !== 'open')
   // Removing a focused inspector field can synchronously commit its draft.
@@ -722,7 +771,7 @@ async function installCircuit(checked: CircuitDocument, mode: 'initial' | 'open'
 }
 
 function displayDocument(preserveInteraction: boolean) {
-  view.setCircuit(doc, preserveInteraction)
+  view.setCircuit(doc, preserveInteraction, drainSignals)
   view.setSelection(selected)
   el('empty').hidden = !!doc.nodes.length || tool !== 'select'
   el('project-title').textContent = doc.name

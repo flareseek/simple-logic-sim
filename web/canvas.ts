@@ -1,4 +1,4 @@
-import type { Kind, Endpoint, Point, CircuitDocument, Component, Wire } from './model'
+import type { Kind, Endpoint, WireTarget, Point, CircuitDocument, Component, Wire } from './model'
 import { componentScale, defaultComponentProperties, MIN_SIZE_PERCENT, MAX_SIZE_PERCENT } from './model'
 import {
   GRID,
@@ -30,7 +30,7 @@ import { autoBranch, autoRoute, crossesBody, fromPin, joinBranch, reattachWire, 
 import { drawNode, drawWire, hitsNodeLabel, ledColor, signalColor } from './canvas-symbols'
 
 type Tool = 'select' | 'pan' | 'wire' | Kind
-type WireTap = { from: Endpoint; points: Point[]; via?: Endpoint }
+type WireTap = { from: Endpoint; points: Point[]; via?: WireTarget }
 export type CanvasMenuTarget =
   | { kind: 'components'; addProbe?: () => void }
   | { kind: 'wire'; addProbe(): void; remove(): void }
@@ -40,7 +40,7 @@ export interface CanvasCallbacks {
   place(x: number, y: number, kind?: Kind, tap?: WireTap): void
   move(ids: ReadonlySet<string>, dx: number, dy: number): void
   resize(id: string, sizePercent: number, center: Point): void
-  connect(from: Endpoint, to: Endpoint, points: Point[]): void
+  connect(from: Endpoint, to: WireTarget, points: Point[]): void
   toggle(id: string): void
   message(message: string): void
   zoom(percent: number): void
@@ -74,8 +74,8 @@ const endpoint = (p: Endpoint): Endpoint => ({ node: p.node, pin: p.pin })
 const intersects = (a: Bounds, b: Bounds) =>
   a.left <= b.right && a.right >= b.left && a.top <= b.bottom && a.bottom >= b.top
 const inBox = (p: Point, b: Bounds) => p.x >= b.left && p.x <= b.right && p.y >= b.top && p.y <= b.bottom
-const netKey = (p: Endpoint) => JSON.stringify([p.node, p.pin])
 const samePin = (a: Endpoint, b: Endpoint) => a.node === b.node && a.pin === b.pin
+const sameWire = (a: Wire, b: Wire) => samePin(a.from, b.from) && samePin(a.to, b.to) && a.to.side === b.to.side
 const drivenInputMessage = 'This input already has a driver. Remove its wire before connecting another output.'
 const JUNCTION_RADIUS = 3.8
 const OVERVIEW_NODE_COLOR = '#405b50'
@@ -168,6 +168,7 @@ export class CircuitCanvas {
   private sharedPaintOrder = new Map<string, number>()
   private junctions: Junction[] = []
   private sources = new Map<string, Endpoint>()
+  private drainSignals: ReadonlyMap<string, string> = new Map()
   private visibleNodes: Placed[] = []
   private visibleLines: Line[] = []
   private visibleTraces: Trace[] = []
@@ -262,12 +263,14 @@ export class CircuitCanvas {
     this.render()
   }
 
-  setCircuit(doc: CircuitDocument, preserveInteraction = false) {
+  setCircuit(doc: CircuitDocument, preserveInteraction = false, drainSignals?: ReadonlyMap<string, string>) {
     const selected =
       preserveInteraction && this.selectedWire !== null
         ? this.lines.find((line) => line.index === this.selectedWire)?.wire
         : undefined
     this.doc = doc
+    if (drainSignals) this.drainSignals = drainSignals
+    else if (!preserveInteraction) this.drainSignals = new Map()
     this.items.clear()
     for (const node of doc.nodes) this.items.set(node.id, this.makeItem(node))
     this.selectedWire = null
@@ -275,7 +278,7 @@ export class CircuitCanvas {
       if ([...this.selection].some(id => !this.items.has(id)))
         this.selection = new Set([...this.selection].filter(id => this.items.has(id)))
       if (selected) {
-        const index = doc.wires.findIndex((w) => samePin(w.from, selected.from) && samePin(w.to, selected.to))
+        const index = doc.wires.findIndex(w => sameWire(w, selected))
         if (index >= 0) this.selectedWire = index
       }
       const g = this.gesture
@@ -315,8 +318,7 @@ export class CircuitCanvas {
     if (this.draft) {
       const { start, path, tappedLine } = this.draft
       const pin = this.getPin(start, start.side)
-      const current = tappedLine && this.lines.find(({ wire }) =>
-        samePin(wire.from, start) && samePin(wire.to, tappedLine.wire.to))
+      const current = tappedLine && this.lines.find(({ wire }) => sameWire(wire, tappedLine.wire))
       const lostTrunk = tappedLine && (!current || current.path.length !== tappedLine.path.length ||
         current.path.some((p, i) => !same(p, tappedLine.path[i])))
       if (!pin || pin.width !== start.width || pin.rotation !== start.rotation || this.isDriven(pin) || lostTrunk)
@@ -453,9 +455,28 @@ export class CircuitCanvas {
     return this.items.get(p.node)?.pins.find((pin) => pin.side === side && pin.pin === p.pin)
   }
 
-  private isDriven(pin: Pin) {
-    return pin.side === 'in' && this.items.get(pin.node)?.node.kind !== 'Tunnel' &&
-      this.doc.wires.some(wire => samePin(wire.to, pin))
+  private isDrain(pin: Pin) {
+    return pin.side === 'out' && this.items.get(pin.node)?.node.kind === 'Transistor'
+  }
+
+  private canJoinDrain(from: Pin, to: Pin) {
+    return !samePin(from, to) && this.isDrain(to) && from.side === 'out' &&
+      (this.isDrain(from) || this.items.get(from.node)?.node.kind === 'Tunnel')
+  }
+
+  private isDriven(pin: Pin, additional?: Pin) {
+    if (pin.side === 'out' || this.items.get(pin.node)?.node.kind === 'Tunnel') return false
+    const additionalKind = additional && this.items.get(additional.node)?.node.kind
+    const mayShare = !additional || additionalKind === 'Transistor' || additionalKind === 'Tunnel'
+    return this.doc.wires.some(wire => {
+      if (wire.to.side === 'out' || !samePin(wire.to, pin)) return false
+      const kind = this.items.get(wire.from.node)?.node.kind
+      return !mayShare || (kind !== 'Transistor' && kind !== 'Tunnel')
+    })
+  }
+
+  private netKey(source: Endpoint) {
+    return JSON.stringify([this.drainSignals.get(source.node) ?? source.node, source.pin])
   }
 
   private widthsMatch(a: Pin, b: Pin) {
@@ -488,7 +509,7 @@ export class CircuitCanvas {
     const endpointBodies = [
       routingBounds(this.items.get(from.node)!.node), routingBounds(this.items.get(to.node)!.node),
     ]
-    if (!from.rotation && !to.rotation) {
+    if (!from.rotation && !to.rotation && to.side === 'in') {
       const path = route(from, to, points)
       const first = path[1], last = path.at(-2)
       if ((!first || !last || (first.x > from.x && first.y === from.y && last.x < to.x && last.y === to.y)) &&
@@ -506,7 +527,7 @@ export class CircuitCanvas {
     this.lines = []
     for (const [index, wire] of this.doc.wires.entries()) {
       const a = this.getPin(wire.from, 'out'),
-        b = this.getPin(wire.to, 'in')
+        b = this.getPin(wire.to, wire.to.side ?? 'in')
       if (!a || !b) continue
       const g = this.gesture
       const points = g?.type === 'move' && g.moved
@@ -514,7 +535,7 @@ export class CircuitCanvas {
         : wire.points
       const path = this.wirePath(a, b, points)
       this.lines.push({ index, wire, source: wire.from, path, bounds: lineBounds(path) })
-      const key = netKey(wire.from)
+      const key = this.netKey(wire.from)
       const net = nets.get(key)
       if (net) net.push(path)
       else {
@@ -525,7 +546,7 @@ export class CircuitCanvas {
     const { shared, junctions } = compileBranches(nets)
     this.junctions = junctions
     // Individual wires stay selectable, while a common trunk is painted only once.
-    this.traces = this.lines.filter((line) => !shared.has(netKey(line.source)))
+    this.traces = this.lines.filter(line => !shared.has(this.netKey(line.source)))
     this.sharedPaintOrder.clear()
     for (const [net, paths] of shared) {
       this.sharedPaintOrder.set(net, this.doc.wires.length + this.sharedPaintOrder.size)
@@ -554,7 +575,10 @@ export class CircuitCanvas {
       const item = this.visibleNodes[i]
       if (!inBox(point, item.bounds)) continue
       const scale = componentScale(item.node)
-      const radius = item.node.kind === 'LED' ? 4.5 * scale : Math.max(tol, 4.5 * scale)
+      let radius = Math.max(tol, 4.5 * scale)
+      // Keep the body center and the separate pins selectable on compact symbols.
+      if (item.node.kind === 'LED') radius = 4.5 * scale
+      if (item.node.kind === 'Transistor') radius = Math.min(radius, GRID * scale)
       for (const pin of item.pins) {
         const d = Math.hypot(pin.x - point.x, pin.y - point.y)
         // When pins coincide, a wire in progress can still reach its opposite end.
@@ -649,12 +673,12 @@ export class CircuitCanvas {
     const tol = Math.max(2, Math.min(16 * this.scale, 6)) / this.scale
     const box = { left: target.x - tol, right: target.x + tol, top: target.y - tol, bottom: target.y + tol }
     const paintOrder = (line: Line) => line.index === this.selectedWire ? Infinity
-      : this.sharedPaintOrder.get(netKey(line.source)) ?? line.index
+      : this.sharedPaintOrder.get(this.netKey(line.source)) ?? line.index
     let best: Hit | null = null,
       distance = Infinity
     for (let i = this.visibleLines.length - 1; i >= 0; i--) {
       const line = this.visibleLines[i]
-      if (!intersects(box, line.bounds) || (junction && netKey(line.source) !== junction.net)) continue
+      if (!intersects(box, line.bounds) || (junction && this.netKey(line.source) !== junction.net)) continue
       const hit = hitSegment(line.path, target, junction ? 0 : tol)
       if (hit && (hit.distance < distance ||
           (hit.distance === distance && best && paintOrder(line) > paintOrder(best.line)))) {
@@ -757,8 +781,7 @@ export class CircuitCanvas {
     const apply = () => {
       if (ids && ids !== this.selection)
         this.selectNodes(doc === this.doc ? ids : new Set([...ids].filter(id => this.items.has(id))))
-      const current = line && (doc === this.doc ? line : this.lines.find(({ wire }) =>
-        samePin(wire.from, line.wire.from) && samePin(wire.to, line.wire.to)))
+      const current = line && (doc === this.doc ? line : this.lines.find(({ wire }) => sameWire(wire, line.wire)))
       this.selectedWire = current?.index ?? null
       if (current) this.callbacks.message('Wire selected. Press Delete to remove it.')
     }
@@ -806,6 +829,7 @@ export class CircuitCanvas {
           this.selectOnPress(e)
           this.gesture = { type: 'startWire', start: screen }
           this.callbacks.message(
+            this.isDrain(pin) ? 'Choose an input, a transistor drain, or its wire.' :
             this.items.get(pin.node)?.node.kind === 'Tunnel' ? 'Choose a pin or wire to connect this tunnel.' : pin.side === 'out'
               ? 'Choose an input pin. Click the grid to add a bend.'
               : 'Choose an output pin or a wire.',
@@ -1055,7 +1079,7 @@ export class CircuitCanvas {
         kind: 'wire',
         addProbe: () => this.placeComponent(probe),
         remove: () => {
-          const index = this.doc.wires.findIndex(w => samePin(w.from, wire.from) && samePin(w.to, wire.to))
+          const index = this.doc.wires.findIndex(w => sameWire(w, wire))
           if (index >= 0) this.callbacks.deleteWire(index)
         },
       }
@@ -1089,7 +1113,7 @@ export class CircuitCanvas {
     if (pin && this.items.get(pin.node)?.node.kind === 'Tunnel') pin = this.getPin(pin, 'out')!
     if (pin?.side === 'out') return { start: pin, path: [pin], axis: 'h' }
     if (pin) {
-      const line = this.lines.find(line => samePin(line.wire.to, pin))
+      const line = this.lines.find(line => line.wire.to.side !== 'out' && samePin(line.wire.to, pin))
       if (!line) return null
       return {
         start: this.getPin(line.source, 'out')!, path: line.path, trunk: line.path, tappedLine: line,
@@ -1173,7 +1197,8 @@ export class CircuitCanvas {
     const forward = draft.start.side === 'out'
     if (draft.path.length > 1 && !draft.trunk) {
       const bounds = routingBounds(this.items.get(target.node)!.node)
-      const path = target.rotation || draft.start.rotation ? toPin(draft.path, target, this.obstacles)
+      const path = target.rotation || draft.start.rotation || (forward && target.side === 'out')
+        ? toPin(draft.path, target, this.obstacles)
         : pinPath(draft.path, draft.axis, target, forward ? 1 : -1, bounds)
       return this.attachDrawnPath(draft.start, target, path)
     }
@@ -1209,14 +1234,13 @@ export class CircuitCanvas {
   }
 
   private finishOnWire(hit: Hit) {
-    if (this.draft?.start.side === 'out') {
+    const original = this.draft!, branch = this.branch(hit)
+    if (original.start.side === 'out' && !this.canJoinDrain(branch.start, original.start)) {
       this.callbacks.message(
         'This wire already has a driver. Choose an input pin or Shift-click to place a crossing bend.',
       )
       return
     }
-    const original = this.draft!,
-      branch = this.branch(hit)
     this.finishWire(original.start, branch, this.branchPath(branch, original))
   }
 
@@ -1226,7 +1250,7 @@ export class CircuitCanvas {
       return
     }
     d = this.draftForTarget(d, pin)
-    if (d.start.side === pin.side) {
+    if (d.start.side === pin.side && !this.canJoinDrain(d.start, pin)) {
       this.callbacks.message(
         pin.side === 'out'
           ? 'Two outputs cannot drive the same wire. Choose an input pin.'
@@ -1242,7 +1266,7 @@ export class CircuitCanvas {
     }
     const output = d.start.side === 'out' ? d.start : pin,
       input = d.start.side === 'in' ? d.start : pin
-    if (this.isDriven(input)) {
+    if (this.isDriven(input, output)) {
       this.callbacks.message(drivenInputMessage)
       return
     }
@@ -1253,7 +1277,9 @@ export class CircuitCanvas {
       connection.every((point, i) => same(point, defaultRoute[i]))
     const points = automatic ? [] : connection.slice(1, -1)
     this.draft = null
-    this.callbacks.connect(endpoint(output), endpoint(input), points)
+    const destination: WireTarget = endpoint(input)
+    if (input.side === 'out') destination.side = 'out'
+    this.callbacks.connect(endpoint(output), destination, points)
   }
 
   // A wire started from a tunnel gets its direction from the other endpoint.
@@ -1506,14 +1532,15 @@ export class CircuitCanvas {
       let source = draft.start.side === 'out' || this.items.get(draft.start.node)?.node.kind === 'Tunnel'
         ? draft.start : null
       let tap = draft.trunk ? draft.path.at(-1) : undefined
-      if (this.hover && this.hover.side !== draft.start.side) {
+      if (this.hover && (this.hover.side !== draft.start.side || this.canJoinDrain(draft.start, this.hover))) {
         path = this.pathToPin(draft, this.hover)
         if (this.hover.side === 'out' && this.widthsMatch(draft.start, this.hover)) source = this.hover
       } else {
-        const hit = draft.start.side === 'in' && !this.hover && !this.shiftDown && !this.nodeAt(pointer)
+        const hit = (draft.start.side === 'in' || this.isDrain(draft.start)) && !this.hover && !this.shiftDown && !this.nodeAt(pointer)
           ? this.wireAt(pointer) : null
-        if (hit && this.widthsMatch(this.getPin(hit.line.source, 'out')!, draft.start)) {
-          const branch = this.branch(hit)
+        const branch = hit && this.branch(hit)
+        if (branch && (draft.start.side === 'in' || this.canJoinDrain(branch.start, draft.start)) &&
+            this.widthsMatch(branch.start, draft.start)) {
           source = branch.start
           tap = branch.path.at(-1)
           path = this.branchPath(branch, draft)

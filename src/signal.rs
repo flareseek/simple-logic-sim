@@ -1,20 +1,27 @@
-/// A known bit has its mask set. Unknown bits always store zero in `ones`,
-/// so structural equality is also equality in three-valued logic.
+/// Each lane uses (known, bits): (1, 0) is zero, (1, 1) is one,
+/// (0, 0) is unknown and (0, 1) is high impedance. Unused lanes are X.
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub(crate) struct Signal {
     pub(crate) known: u128,
-    pub(crate) ones: u128,
+    pub(crate) bits: u128,
 }
 
 impl Signal {
     pub(crate) const MAX_WIDTH: u8 = u128::BITS as u8;
-    pub(crate) const X: Self = Self { known: 0, ones: 0 };
-    pub(crate) const ZERO: Self = Self { known: 1, ones: 0 };
+    pub(crate) const X: Self = Self { known: 0, bits: 0 };
+    pub(crate) const ZERO: Self = Self { known: 1, bits: 0 };
 
     pub(crate) fn zero(width: u8) -> Self {
         Self {
             known: u128::MAX >> (Self::MAX_WIDTH - width),
-            ones: 0,
+            bits: 0,
+        }
+    }
+
+    pub(crate) fn floating(width: u8) -> Self {
+        Self {
+            known: 0,
+            bits: Self::zero(width).known,
         }
     }
 
@@ -25,15 +32,16 @@ impl Signal {
         let mut signal = Self::X;
         for bit in bits.bytes() {
             signal.known <<= 1;
-            signal.ones <<= 1;
+            signal.bits <<= 1;
             match bit {
                 b'0' => signal.known |= 1,
                 b'1' => {
                     signal.known |= 1;
-                    signal.ones |= 1;
+                    signal.bits |= 1;
                 }
+                b'Z' => signal.bits |= 1,
                 b'X' => {}
-                _ => return Err("Binary signals use digits 0, 1 and X".into()),
+                _ => return Err("Binary signals use digits 0, 1, X and Z".into()),
             }
         }
         Ok(signal)
@@ -44,12 +52,11 @@ impl Signal {
             .rev()
             .map(|bit| {
                 let mask = 1 << bit;
-                if self.known & mask == 0 {
-                    'X'
-                } else if self.ones & mask == 0 {
-                    '0'
-                } else {
-                    '1'
+                match (self.known & mask != 0, self.bits & mask != 0) {
+                    (true, false) => '0',
+                    (true, true) => '1',
+                    (false, false) => 'X',
+                    (false, true) => 'Z',
                 }
             })
             .collect()
@@ -58,7 +65,7 @@ impl Signal {
     pub(crate) fn bit(self, bit: usize) -> Self {
         Self {
             known: (self.known >> bit) & 1,
-            ones: (self.ones >> bit) & 1,
+            bits: (self.bits >> bit) & 1,
         }
     }
 
@@ -67,29 +74,55 @@ impl Signal {
         let high = Self::zero(output_width).known & !low;
         Self {
             known: (self.known & low) | if fill.known != 0 { high } else { 0 },
-            ones: (self.ones & low) | if fill.ones != 0 { high } else { 0 },
+            bits: (self.bits & low) | if fill.bits != 0 { high } else { 0 },
         }
     }
 
     pub(crate) fn zeros(self) -> u128 {
-        self.known & !self.ones
+        self.known & !self.bits
+    }
+
+    pub(crate) fn ones(self) -> u128 {
+        self.known & self.bits
+    }
+
+    pub(crate) fn floating_bits(self) -> u128 {
+        !self.known & self.bits
+    }
+
+    /// Lanes proved to be 0, 1 or Z during feedback analysis.
+    pub(crate) fn determined(self) -> u128 {
+        self.known | self.bits
+    }
+
+    /// Floating drivers are neutral. Equal known drives agree; every other
+    /// combination of active drives is contention or an unknown drive.
+    pub(crate) fn resolve(self, b: Self) -> Self {
+        let a_z = self.floating_bits();
+        let b_z = b.floating_bits();
+        let agree = self.known & b.known & !(self.bits ^ b.bits);
+        let known = agree | (self.known & b_z) | (b.known & a_z);
+        Self {
+            known,
+            bits: (known & (self.ones() | b.ones())) | (a_z & b_z),
+        }
     }
 
     pub(crate) fn and(self, b: Self) -> Self {
-        let ones = self.ones & b.ones;
+        let ones = self.ones() & b.ones();
         let zeros = self.zeros() | b.zeros();
         Self {
             known: ones | zeros,
-            ones,
+            bits: ones,
         }
     }
 
     pub(crate) fn or(self, b: Self) -> Self {
-        let ones = self.ones | b.ones;
+        let ones = self.ones() | b.ones();
         let zeros = self.zeros() & b.zeros();
         Self {
             known: ones | zeros,
-            ones,
+            bits: ones,
         }
     }
 
@@ -97,14 +130,14 @@ impl Signal {
         let known = self.known & b.known;
         Self {
             known,
-            ones: known & (self.ones ^ b.ones),
+            bits: known & (self.bits ^ b.bits),
         }
     }
 
     pub(crate) fn invert(self) -> Self {
         Self {
             known: self.known,
-            ones: self.known ^ self.ones,
+            bits: self.zeros(),
         }
     }
 }

@@ -1,6 +1,6 @@
 import { BIT_EXTENDER_DEFAULTS, componentScale, type Component, type Point, type Rotation } from './model'
 import {
-  baseBodyHeight, flipLabelSide, LED_SIDE, pinOffsetX, rotateOffset, selectionHalfHeight, selectionHalfWidth, tunnelLabel, tunnelShape, verticalPins, type Pin,
+  baseBodyHeight, flipLabelSide, LED_SIDE, pinOffsetX, rotateOffset, selectionHalfHeight, selectionHalfWidth, TRANSISTOR_PIN_OFFSET, tunnelLabel, tunnelShape, verticalPins, type Pin,
 } from './canvas-geometry'
 
 const INK = '#2c4241',
@@ -42,12 +42,14 @@ export function hitsNodeLabel(ctx: CanvasRenderingContext2D, node: Component, po
 
 export function signalColor(value: string | undefined) {
   if (!value || value.includes('X')) return AMBER
+  if (value.includes('Z')) return '#546a9b'
   return value.includes('1') ? ACCENT : '#73827c'
 }
 
 export function ledColor(value: string | undefined) {
   if (value === '1') return '#70e56b'
   if (value === '0') return '#24352d'
+  if (value === 'Z') return '#c8d3e5'
   return '#c58b43'
 }
 
@@ -57,7 +59,14 @@ function drawLed(ctx: CanvasRenderingContext2D, node: Component, value: string |
   ctx.fillRect(-half, -half, LED_SIDE, LED_SIDE)
   ctx.fillStyle = ledColor(value)
   ctx.fillRect(-half + 1, -half + 1, LED_SIDE - 2, LED_SIDE - 2)
-  if (value !== '0' && value !== '1') {
+  if (value === 'Z') {
+    ctx.save()
+    if (node.rotation) ctx.rotate(-node.rotation * Math.PI / 180)
+    ctx.strokeStyle = signalColor(value)
+    ctx.lineWidth = 1.25
+    trace(ctx, [{ x: -3, y: -3 }, { x: 3, y: -3 }, { x: -3, y: 3 }, { x: 3, y: 3 }])
+    ctx.restore()
+  } else if (value !== '0' && value !== '1') {
     ctx.strokeStyle = '#674624'
     ctx.lineWidth = 1.25
     trace(ctx, [{ x: -3, y: -3 }, { x: 3, y: 3 }])
@@ -196,14 +205,36 @@ function bitExtender(ctx: CanvasRenderingContext2D, node: Component) {
   ctx.fillText((node.extensionType ?? BIT_EXTENDER_DEFAULTS.extensionType).toUpperCase(), 0, 8, textWidth)
 }
 
+function transistor(ctx: CanvasRenderingContext2D, node: Component) {
+  // Draw in top-gate coordinates. Reflection swaps the gate side without reversing data flow.
+  if (node.gateLocation === 'bottom') ctx.scale(1, -1)
+  for (const sign of [-1, 1]) {
+    trace(ctx, [{ x: sign * TRANSISTOR_PIN_OFFSET, y: 0 }, { x: sign * 10, y: 0 }, { x: sign * 10, y: -6 }])
+  }
+  trace(ctx, [{ x: -14, y: -6 }, { x: 14, y: -6 }])
+  trace(ctx, [{ x: -11, y: -11 }, { x: 11, y: -11 }])
+  const pType = node.transistorType !== 'n'
+  trace(ctx, [{ x: 0, y: -TRANSISTOR_PIN_OFFSET }, { x: 0, y: pType ? -18 : -11 }])
+  if (pType) {
+    ctx.beginPath()
+    ctx.arc(0, -14.5, 3.5, 0, 2 * Math.PI)
+    ctx.fillStyle = PAPER
+    ctx.fill()
+    ctx.stroke()
+  }
+  ctx.lineWidth = 1.35
+  trace(ctx, [{ x: -2, y: -2 }, { x: 2, y: 1 }, { x: -2, y: 4 }])
+}
+
 function wideBusText(bits: string): string {
   const digits: string[] = []
   for (let end = bits.length; end > 0; end -= 4) {
     const nibble = bits.slice(Math.max(0, end - 4), end)
-    if (nibble.includes('X')) {
-      // A hex X represents four unknown bits, including at the most significant end.
-      if (nibble !== 'XXXX') return bits.length <= 36 ? bits : bits.slice(0, 4) + '…' + bits.slice(-4)
-      digits.push('X')
+    if (/[XZ]/.test(nibble)) {
+      // Only a complete, uniform nibble can use a single X or Z hex digit.
+      if (nibble !== 'XXXX' && nibble !== 'ZZZZ')
+        return bits.length <= 36 ? bits : bits.slice(0, 4) + '…' + bits.slice(-4)
+      digits.push(nibble[0])
     } else digits.push(parseInt(nibble, 2).toString(16).toUpperCase())
   }
   return '0x' + digits.reverse().join('')
@@ -353,6 +384,7 @@ export function drawNode(
   }
   const rowAxis = rotateOffset({ x: 0, y: 1 }, node.rotation)
   for (const pin of nodePins) {
+    if (node.kind === 'Transistor') break // Its three leads are part of the symbol.
     const y = ((pin.x - node.x) * rowAxis.x + (pin.y - node.y) * rowAxis.y) / scale
     const isInput = pin.side === 'in'
     if (node.kind === 'Bit Extender' && isInput && pin.pin === 1) {
@@ -376,6 +408,7 @@ export function drawNode(
   const isBus = node.kind === 'Splitter' || node.kind === 'Joiner'
   if (isTerminal) terminal(ctx, node)
   else if (isBus) bus(ctx, node)
+  else if (node.kind === 'Transistor') transistor(ctx, node)
   else if (node.kind === 'Bit Extender') bitExtender(ctx, node)
   else gate(ctx, node.kind, h)
   ctx.restore()

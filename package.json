@@ -9,7 +9,7 @@
     "build": "npm run wasm && tsc --noEmit && vite build",
     "preview": "vite preview",
     "test:model": "node --experimental-strip-types --test tests/*.test.mjs",
-    "test:browser": "node tests/browser-engine.mjs && node tests/browser-canvas.mjs && node tests/browser-editor.mjs && node tests/browser-gate-properties.mjs && node tests/browser-resize.mjs && node tests/browser-wiring.mjs && node tests/browser-state-circuits.mjs && node tests/browser-probe.mjs && node tests/browser-led.mjs && node tests/browser-tunnel.mjs && node tests/browser-bit-extender.mjs && node tests/browser-history.mjs && node tests/browser-edit-tools.mjs && node tests/browser-layout.mjs",
+    "test:browser": "node tests/browser-engine.mjs && node tests/browser-canvas.mjs && node tests/browser-editor.mjs && node tests/browser-gate-properties.mjs && node tests/browser-resize.mjs && node tests/browser-wiring.mjs && node tests/browser-state-circuits.mjs && node tests/browser-probe.mjs && node tests/browser-led.mjs && node tests/browser-tunnel.mjs && node tests/browser-bit-extender.mjs && node tests/browser-transistor.mjs && node tests/browser-history.mjs && node tests/browser-edit-tools.mjs && node tests/browser-layout.mjs",
     "test": "cargo test && npm run test:model && npm run wasm && npm run test:browser",
     "bench": "npm run wasm && node bench/run.mjs"
   },
