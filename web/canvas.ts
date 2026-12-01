@@ -236,6 +236,17 @@ export class CircuitCanvas {
       blur()
     })
     window.addEventListener('blur', blur)
+    window.addEventListener('keydown', e => {
+      if (e.code !== 'Space' || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return
+      if (e.target === canvas) e.preventDefault()
+      // A board drag can start while the palette still has focus. A button
+      // still gets its native activation when the user only presses Space.
+      else if (!(e.target instanceof HTMLButtonElement) && e.target !== document.body) return
+      if (!this.space) {
+        this.space = true
+        this.cursor()
+      }
+    })
     window.addEventListener('keyup', (e) => {
       if (e.key === 'Shift' && this.shiftDown) {
         this.shiftDown = false
@@ -428,8 +439,10 @@ export class CircuitCanvas {
       bounds.top -= (node.rotation === 270 ? 54 : 14) * scale
       bounds.bottom += (node.rotation === 90 ? 54 : 14) * scale
     } else {
-      bounds.left -= (node.rotation === 180 ? 65 : 22) * scale
-      bounds.right += (node.rotation === 180 ? 22 : 65) * scale
+      // Multiline bus values can start just past the edge of a long caption.
+      const outputPadding = node.width > 8 ? 80 : 65
+      bounds.left -= (node.rotation === 180 ? outputPadding : 22) * scale
+      bounds.right += (node.rotation === 180 ? 22 : outputPadding) * scale
       bounds.top -= 56 * scale
       bounds.bottom += (node.kind === 'Bit Extender' && node.extensionType === 'input' ? 22 : 10) * scale
     }
@@ -991,12 +1004,6 @@ export class CircuitCanvas {
     if (e.key === 'Shift' && this.draft && !this.shiftDown) {
       this.shiftDown = true
       this.render()
-    }
-    if (e.code === 'Space' && !this.space && !e.repeat) {
-      e.preventDefault()
-      this.space = true
-      this.cursor()
-      return
     }
     if (e.key === 'Escape') {
       this.draft = null

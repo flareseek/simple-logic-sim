@@ -3,7 +3,7 @@ import { pins, symbolFootprint } from '../web/canvas-geometry.ts'
 import { crossesBody } from '../web/wire-routing.ts'
 import { withBrowser } from './browser-session.mjs'
 
-await withBrowser(async (page) => {
+await withBrowser(async (page, _version, origin) => {
   const wideReadouts = await page.evaluate(async () => {
     const { drawNode } = await import('/web/canvas-symbols.ts')
     const { pins } = await import('/web/canvas-geometry.ts')
@@ -1216,6 +1216,30 @@ await withBrowser(async (page) => {
       await display.detach()
     }
   }
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto(origin)
+  await page.getByTitle('Place AND', { exact: true }).click()
+  const board = page.locator('#schematic'), boardBox = await board.boundingBox()
+  const viewportOrigin = () => board.evaluate(el => {
+    const { e, f } = el.getContext('2d').getTransform()
+    return [e, f]
+  })
+  const [originX, originY] = await viewportOrigin()
+  await page.mouse.move(boardBox.x + 240, boardBox.y + 200)
+  await page.keyboard.down('Space')
+  await page.mouse.down()
+  await page.mouse.move(boardBox.x + 320, boardBox.y + 236, { steps: 4 })
+  await page.mouse.up()
+  await page.keyboard.up('Space')
+  assert.deepEqual(await viewportOrigin(), [originX + 80, originY + 36],
+    'Space-drag pans while the component palette still has keyboard focus')
+  assert.equal(await page.locator('#counts').textContent(), '0 components · 0 wires')
+  await page.mouse.click(boardBox.x + 320, boardBox.y + 236)
+  await page.locator('#counts').getByText('1 component · 0 wires', { exact: true }).waitFor()
+  const wireTool = page.locator('[data-tool="wire"]')
+  await wireTool.focus()
+  await page.keyboard.press('Space')
+  assert.equal(await wireTool.getAttribute('aria-pressed'), 'true', 'Space still activates a focused toolbar button')
   console.log(
     'Canvas passed wire previews, pin and branch routing, editing gestures, and trackpad pan and zoom.',
   )

@@ -212,6 +212,7 @@ function wideBusText(bits: string): string {
 function readout(
   ctx: CanvasRenderingContext2D, value: string, x: number, y: number,
   align: 'left' | 'center' | 'right', rotation: Rotation = 0,
+  caption?: { halfWidth: number; bottom: number },
 ) {
   const center = align === 'center'
   const narrow = center && (rotation === 90 || rotation === 270)
@@ -225,6 +226,11 @@ function readout(
   ctx.textBaseline = 'middle'
   const step = wide ? size : size + 1
   const top = center ? y - (rows - 1) * step / 2 : rotation === 90 ? y : y - (rows - 1) * step
+  if (caption && top - step / 2 <= caption.bottom + 2) {
+    // Keep a multiline value aligned as one column outside the caption's ink.
+    const edge = caption.halfWidth + 4
+    x = align === 'right' ? Math.min(x, -edge) : Math.max(x, edge)
+  }
   for (let i = 0; i < rows; i++) {
     const line = word.slice(i * columns, (i + 1) * columns)
     const ly = top + i * step
@@ -393,6 +399,8 @@ export function drawNode(
     ctx.strokeText(label, layout.x, layout.y, LABEL_WIDTH)
   }
   ctx.fillText(label, layout.x, layout.y, LABEL_WIDTH)
+  const caption = node.width > 8 && !isTerminal && !isBus && layout.align === 'center' && layout.baseline === 'bottom'
+    ? { halfWidth: Math.min(LABEL_WIDTH, ctx.measureText(label).width) / 2, bottom: layout.y } : undefined
   for (const pin of nodePins) {
     const px = (pin.x - node.x) / scale,
       py = (pin.y - node.y) / scale
@@ -406,7 +414,7 @@ export function drawNode(
     if (pin.side === 'out' && node.kind !== 'Input' && node.kind !== 'Clock') {
       const left = node.rotation === 180
       const y = node.rotation === 90 ? py + 8 : py - 8
-      readout(ctx, val, px + (left ? -5 : 5), y, left ? 'right' : 'left', node.rotation)
+      readout(ctx, val, px + (left ? -5 : 5), y, left ? 'right' : 'left', node.rotation, caption)
     }
   }
   ctx.restore()

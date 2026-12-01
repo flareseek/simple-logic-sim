@@ -160,5 +160,31 @@ await withBrowser(async (page, _version, origin) => {
   await open(wideSaved);
   await output(expected);
   assert.deepEqual(await save(), wideSaved);
+  const obscuredCaptions = await page.evaluate(async () => {
+    const { drawNode } = await import('/web/canvas-symbols.ts');
+    const { pins } = await import('/web/canvas-geometry.ts');
+    const obscured = [];
+    for (const rotation of [0, 90, 180, 270]) {
+      const node = { id: 'g', kind: 'AND', width: 32, label: 'Accumulator carry enable', x: 0, y: 0, rotation };
+      const ctx = new OffscreenCanvas(300, 300).getContext('2d');
+      let caption;
+      const rows = [];
+      ctx.fillText = (text, x, y, maxWidth) => {
+        if (text !== node.label) return;
+        const ink = ctx.measureText(text), scale = Math.min(1, maxWidth / ink.width);
+        caption = { left: x - ink.actualBoundingBoxLeft * scale, right: x + ink.actualBoundingBoxRight * scale,
+          top: y - ink.actualBoundingBoxAscent, bottom: y + ink.actualBoundingBoxDescent };
+      };
+      ctx.fillRect = (x, y, width, height) => {
+        if (ctx.fillStyle === '#fafbf6') rows.push({ x, y, width, height });
+      };
+      drawNode(ctx, node, pins(node), ['10'.repeat(16)], false, false, null);
+      if (!caption || rows.length !== 4 || rows.some(({ x, y, width, height }) =>
+        x < caption.right && x + width > caption.left && y < caption.bottom && y + height > caption.top))
+        obscured.push(rotation);
+    }
+    return obscured;
+  });
+  assert.deepEqual(obscuredCaptions, [], 'a multiline output value leaves the gate caption visible at every rotation');
   console.log('Gate inspector and the 128-bit bus passed width edits, live logic, tunnel/probe readings, and save/reopen.');
 });
