@@ -85,5 +85,8 @@ document.addEventListener('pointerdown', event => {
 document.addEventListener('focusin', event => {
   if (!menu.contains(event.target as Node)) closeCanvasMenu()
 })
+for (const type of ['wheel', 'gesturestart']) {
+  canvas.addEventListener(type, () => closeCanvasMenu(true), { passive: true })
+}
 window.addEventListener('resize', () => closeCanvasMenu())
 window.addEventListener('blur', () => closeCanvasMenu())

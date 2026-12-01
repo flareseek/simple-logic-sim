@@ -38,6 +38,14 @@ await withBrowser(async (page, _version, origin) => {
   ], wires: [{ from: { node: 'a', pin: 0 }, to: { node: 'b', pin: 0 }, points: [] }] };
   const remote = { ...doc, name: 'Distant source',
     nodes: doc.nodes.map(n => ({ ...n, x: n.x + 12000, y: n.y - 6000 })) };
+  await click(144, 192, 'right');
+  await menu.waitFor();
+  const transform = await canvas.evaluate(c => c.getContext('2d').getTransform().toString());
+  await canvas.hover({ position: { x: 52, y: 256 } });
+  await page.mouse.wheel(120, 80);
+  await page.waitForFunction(previous => document.querySelector('#schematic').getContext('2d')
+    .getTransform().toString() !== previous, transform);
+  assert(await menu.isHidden(), 'panning the grid dismisses actions anchored to the old viewport');
   await open(remote);
   await canvas.focus();
   await page.keyboard.press(mod + '+a');
