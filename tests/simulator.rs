@@ -578,11 +578,12 @@ fn editing_bit_extender_fill_preserves_existing_loops_and_resets_new_ones() {
 fn changing_extension_fill_preserves_a_latch_behind_a_canceled_return_only() {
     for (kind, parity, asserted, neutral) in [("NOR", "XOR", "1", "0"), ("NAND", "XNOR", "0", "1")]
     {
-        for (arity, oscillating, pending_reset) in [
-            (2, false, false),
-            (3, false, false),
-            (2, true, false),
-            (2, false, true),
+        for (arity, oscillating, pending_reset, buffered) in [
+            (2, false, false, false),
+            (2, false, false, true),
+            (3, false, false, false),
+            (2, true, false, false),
+            (2, false, true, false),
         ] {
             let mut nodes = vec![
                 input("s", asserted),
@@ -606,7 +607,14 @@ fn changing_extension_fill_preserves_a_latch_behind_a_canceled_return_only() {
                 wire("enable", 0, "ring", 0),
                 wire("ring", 0, "ring", 1),
             ];
-            wires.extend((0..usize::from(arity)).map(|pin| wire("split", 1, "control", pin)));
+            let (source, lane) = if buffered {
+                nodes.push(node("buf", "Buffer", 1));
+                wires.push(wire("split", 1, "buf", 0));
+                ("buf", 0)
+            } else {
+                ("split", 1)
+            };
+            wires.extend((0..usize::from(arity)).map(|pin| wire(source, lane, "control", pin)));
             let mut run = Run::new(nodes.clone(), wires.clone());
             run.settle(1);
             run.set("s", neutral);
@@ -818,8 +826,34 @@ fn a_probe_reports_each_changed_source_pin_in_the_same_wave() {
 }
 
 #[test]
+fn buffer_drives_each_bus_lane_and_reads_floating_inputs_as_unknown() {
+    let nodes = vec![
+        input("a", &"01ZX".repeat(32)),
+        node("buf", "Buffer", 128),
+        node("out", "Output", 128),
+    ];
+    let mut wires = vec![wire("buf", 0, "out", 0)];
+    let mut run = Run::new(nodes.clone(), wires.clone());
+    assert_eq!(run.settle(1).0["status"], "stable");
+    assert_eq!(run.value("out"), "X".repeat(128));
+
+    wires.push(wire("a", 0, "buf", 0));
+    run.sim = run
+        .sim
+        .edited(&json!({"nodes":nodes,"wires":wires}).to_string())
+        .unwrap();
+    assert_eq!(run.settle(1).0["status"], "stable");
+    assert_eq!(run.value("out"), "01XX".repeat(32));
+    run.set("a", &"Z10X".repeat(32));
+    let (report, evaluated) = run.settle(1);
+    assert_eq!(report["status"], "stable");
+    assert_eq!(evaluated, 1);
+    assert_eq!(run.value("out"), "X10X".repeat(32));
+}
+
+#[test]
 fn gates_match_all_three_valued_truth_tables() {
-    let kinds = ["AND", "OR", "XOR", "NAND", "NOR", "XNOR", "NOT"];
+    let kinds = ["AND", "OR", "XOR", "NAND", "NOR", "XNOR", "NOT", "Buffer"];
     // Pairs are ordered 00, 01, 0X, 10, 11, 1X, X0, X1, XX.
     let results = [
         "00001X0XX",
@@ -829,13 +863,14 @@ fn gates_match_all_three_valued_truth_tables() {
         "10X000X0X",
         "10X01XXXX",
         "111000XXX",
+        "000111XXX",
     ];
     let mut nodes = vec![input("a", "0"), input("b", "0")];
     let mut wires = vec![];
     for kind in kinds {
         nodes.push(node(kind, kind, 1));
         wires.push(wire("a", 0, kind, 0));
-        if kind != "NOT" {
+        if !matches!(kind, "NOT" | "Buffer") {
             wires.push(wire("b", 0, kind, 1));
         }
     }
@@ -890,7 +925,9 @@ fn only_configurable_gates_accept_an_integer_input_count_from_two_to_thirty_two(
         invalid["inputCount"] = count;
         assert!(parse(invalid.clone()).is_err(), "{invalid}");
     }
-    for kind in ["Input", "Output", "Clock", "Splitter", "Joiner", "NOT"] {
+    for kind in [
+        "Input", "Output", "Clock", "Splitter", "Joiner", "NOT", "Buffer",
+    ] {
         assert!(parse(gate("fixed", kind, 1, 2)).is_err(), "{kind}");
     }
     assert!(parse(gate("g", "AND", 1, 2)).is_ok());

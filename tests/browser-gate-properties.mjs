@@ -52,12 +52,45 @@ await withBrowser(async (page, _version, origin) => {
     await tool('select');
     await clickNode(gate);
   }
-  async function wire(from, to, pin, total) {
+  async function wire(from, to, pin, total, components = 6) {
     await tool('wire');
     await clickNode(from, 'out', 0);
     await clickNode(to, 'in', pin);
-    await page.locator('#counts').getByText('6 components · ' + total + (total === 1 ? ' wire' : ' wires'),
+    await page.locator('#counts').getByText(components + ' components · ' + total + (total === 1 ? ' wire' : ' wires'),
       { exact: true }).waitFor();
+  }
+
+  const logicGates = page.locator('.palette-group').filter({ has: page.getByRole('heading', { name: 'Logic gates' }) });
+  const bufferTool = logicGates.getByRole('button', { name: 'Buffer', exact: true });
+  for (const width of [1, 128]) {
+    const source = { ...sources[0], width, value: width === 1 ? '0' : '1Z0X'.repeat(32) };
+    const sink = { ...probe, width };
+    await open({ ...legacy, name: width + '-bit buffer', nodes: [source, sink] });
+    await bufferTool.click();
+    await clickNode(gate);
+    await page.locator('#properties h3').getByText('Buffer', { exact: true }).waitFor();
+    assert.equal(await bits.inputValue(), '1');
+    assert.equal(await inputs.count(), 0, 'the buffer has one fixed input');
+    if (width > 1) await edit(bits, width);
+    const buffer = { ...gate, kind: 'Buffer', width };
+    await wire(buffer, sink, 0, 1, 3);
+    await output('X'.repeat(width));
+    await wire(source, buffer, 0, 2, 3);
+    const buffered = width === 1 ? '0' : '1X0X'.repeat(32);
+    await output(buffered);
+    if (width === 1) {
+      await page.getByTitle('Inspect ' + source.label, { exact: true }).click();
+      await edit(page.locator('#component-value'), '1');
+      await output('1');
+    } else {
+      await tool('select');
+      await clickNode(buffer);
+      await page.locator('#component-signal').getByText(buffered, { exact: true }).waitFor();
+    }
+    const file = await save();
+    assert.equal(file.nodes.find(node => node.kind === 'Buffer')?.width, width);
+    await open({ ...file, name: 'Reopened ' + file.name });
+    await output(width === 1 ? '1' : buffered);
   }
 
   await open(legacy);
@@ -186,5 +219,5 @@ await withBrowser(async (page, _version, origin) => {
     return obscured;
   });
   assert.deepEqual(obscuredCaptions, [], 'a multiline output value leaves the gate caption visible at every rotation');
-  console.log('Gate inspector and the 128-bit bus passed width edits, live logic, tunnel/probe readings, and save/reopen.');
+  console.log('Gate inspector, 1- and 128-bit buffers, and the 128-bit bus passed live logic, wiring and save/reopen.');
 });

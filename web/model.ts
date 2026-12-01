@@ -8,6 +8,7 @@ export const kinds = [
   'Transistor',
   'AND',
   'OR',
+  'Buffer',
   'NOT',
   'NAND',
   'NOR',
@@ -146,8 +147,7 @@ export function pinWidths(node: Component, side: 'from' | 'to'): number[] {
     const dataWidth = node.inputWidth ?? BIT_EXTENDER_DEFAULTS.inputWidth
     return node.extensionType === 'input' ? [dataWidth, 1] : [dataWidth]
   }
-  if (kind === 'NOT' || kind === 'Output' || kind === 'LED' || kind === 'Probe' || kind === 'Splitter') return [width]
-  return Array(node.inputCount ?? 2).fill(width)
+  return supportsInputCount(kind) ? Array(node.inputCount ?? 2).fill(width) : [width]
 }
 
 function record(value: unknown): value is Record<string, unknown> {

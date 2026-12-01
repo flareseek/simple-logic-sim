@@ -78,7 +78,8 @@ impl Signal {
         }
     }
 
-    pub(crate) fn stored(self) -> Self {
+    /// A logic input interprets high impedance as an unknown bit.
+    pub(crate) fn logic_value(self) -> Self {
         Self {
             known: self.known,
             bits: self.known & self.bits,

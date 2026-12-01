@@ -312,7 +312,7 @@ function insertComponents(create: () => Promise<ReadonlySet<string> | undefined>
 
 const groups: [string, Kind[]][] = [
   ['Inputs & outputs', ['Input', 'Output', 'Clock', 'Probe', 'LED']],
-  ['Logic gates', ['AND', 'OR', 'NOT', 'NAND', 'NOR', 'XOR', 'XNOR']],
+  ['Logic gates', ['AND', 'OR', 'Buffer', 'NOT', 'NAND', 'NOR', 'XOR', 'XNOR']],
   ['Wiring & bus tools', ['Tunnel', 'Splitter', 'Joiner', 'Bit Extender', 'Transistor']],
   ['Memory', ['Flip-Flop', 'Register', 'RAM', 'ROM']],
 ]
@@ -408,7 +408,7 @@ function renderProperties() {
   const addressed = n?.kind === 'RAM' || n?.kind === 'ROM'
   const partIcon = transistor && n.transistorType === 'n' ? 'NMOS' : n?.kind
   const showSignal = n && (addressed || n.kind === 'Flip-Flop' || n.kind === 'Register' || extender || transistor || n.kind === 'LED' || (n.width > 32 &&
-    (supportsInputCount(n.kind) || n.kind === 'NOT' || n.kind === 'Joiner' || n.kind === 'Tunnel')))
+    (supportsInputCount(n.kind) || n.kind === 'Buffer' || n.kind === 'NOT' || n.kind === 'Joiner' || n.kind === 'Tunnel')))
   const signal = el<HTMLOutputElement>('component-signal')
   el('selected-signal').hidden = !showSignal
   signal.dataset.node = showSignal ? n.id : ''

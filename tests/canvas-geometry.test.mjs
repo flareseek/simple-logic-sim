@@ -96,6 +96,23 @@ test('compact pins clear the body, including wide terminals, XOR curves and inve
   for (const kind of ['AND', 'OR', 'XOR', 'Splitter', 'Joiner']) assert.deepEqual(offsets(kind, 'out'), [42])
 })
 
+test('a buffer has two collinear bus pins just outside its triangle after resizing and rotation', () => {
+  for (const sizePercent of [50, 100, 300]) {
+    const scale = sizePercent / 100
+    for (const [rotation, dx, dy] of [[0, 1, 0], [90, 0, 1], [180, -1, 0], [270, 0, -1]]) {
+      const node = { id: 'b', kind: 'Buffer', width: 128, x: 120, y: 96, sizePercent, rotation }
+      const ends = pins(node)
+      assert.deepEqual(ends.map(p => [p.side, p.pin, p.width, p.x, p.y]), [
+        ['in', 0, 128, node.x - 42 * scale * dx, node.y - 42 * scale * dy],
+        ['out', 0, 128, node.x + 42 * scale * dx, node.y + 42 * scale * dy],
+      ])
+      const halfWidth = (dx ? 31 : 23) * scale, halfHeight = (dy ? 31 : 23) * scale
+      assert.deepEqual(symbolFootprint(node), { left: node.x - halfWidth, right: node.x + halfWidth,
+        top: node.y - halfHeight, bottom: node.y + halfHeight })
+    }
+  }
+})
+
 test('the low bit is the first numbered splitter and joiner pin', () => {
   for (const [kind, side] of [
     ['Splitter', 'out'],

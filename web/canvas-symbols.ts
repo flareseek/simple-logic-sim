@@ -109,9 +109,9 @@ function gate(ctx: CanvasRenderingContext2D, kind: Component['kind'], height: nu
   const isOr = ['OR', 'XOR', 'NOR', 'XNOR'].includes(kind)
   const edge = height / 2 - 3
   ctx.beginPath()
-  if (kind === 'NOT') {
+  if (kind === 'Buffer' || kind === 'NOT') {
     ctx.moveTo(-30, -22)
-    ctx.lineTo(24, 0)
+    ctx.lineTo(kind === 'Buffer' ? 30 : 24, 0)
     ctx.lineTo(-30, 22)
     ctx.closePath()
   } else if (isOr) {

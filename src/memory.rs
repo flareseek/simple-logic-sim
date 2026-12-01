@@ -155,7 +155,7 @@ impl Storage {
             Words::Single(q) => {
                 let mut next = q;
                 if rising {
-                    let d = input(0, Signal::X).stored();
+                    let d = input(0, Signal::X).logic_value();
                     next = if node.kind == Kind::Register {
                         select(input(2, one), d, q)
                     } else {
@@ -188,7 +188,7 @@ impl Storage {
                     let address = address.bits as u32;
                     let old = self.word(address, node.width);
                     if rising && input(3, Signal::X) == one {
-                        let value = input(1, Signal::X).stored();
+                        let value = input(1, Signal::X).logic_value();
                         if old != value {
                             write = Some((address, value));
                         }

@@ -18,6 +18,8 @@ pub(crate) enum Kind {
     And,
     Or,
     Not,
+    #[serde(rename = "Buffer")]
+    Buffer,
     Nand,
     Nor,
     Xor,
@@ -74,7 +76,14 @@ impl Kind {
     pub(crate) fn is_gate(self) -> bool {
         matches!(
             self,
-            Self::And | Self::Or | Self::Not | Self::Nand | Self::Nor | Self::Xor | Self::Xnor
+            Self::And
+                | Self::Or
+                | Self::Not
+                | Self::Buffer
+                | Self::Nand
+                | Self::Nor
+                | Self::Xor
+                | Self::Xnor
         )
     }
 
@@ -129,7 +138,7 @@ impl Kind {
                 .ok_or("A resolved net requires at least two driver pins");
         }
         if let Some(count) = count {
-            if !self.is_gate() || self == Self::Not {
+            if !self.is_gate() || matches!(self, Self::Not | Self::Buffer) {
                 return Err("Input count is fixed for this component");
             }
             if !(2..=32).contains(&count) {
@@ -139,7 +148,7 @@ impl Kind {
         }
         Ok(match self {
             Self::Clock | Self::Input => 0,
-            Self::Splitter | Self::Output | Self::Probe | Self::Led | Self::Not => 1,
+            Self::Splitter | Self::Output | Self::Probe | Self::Led | Self::Not | Self::Buffer => 1,
             Self::FlipFlop => {
                 3 + usize::from(matches!(flip_flop, FlipFlopType::Jk | FlipFlopType::Sr))
             }
@@ -245,6 +254,7 @@ impl Node {
             Kind::Output | Kind::Probe | Kind::Led => return None,
             Kind::FlipFlop | Kind::Register | Kind::Ram | Kind::Rom => unreachable!(),
             Kind::Not => input(0).invert(),
+            Kind::Buffer => input(0).logic_value(),
             Kind::And => fold_inputs(Signal::and),
             Kind::Nand => fold_inputs(Signal::and).invert(),
             Kind::Or => fold_inputs(Signal::or),
@@ -996,7 +1006,10 @@ impl Circuit {
                             break;
                         }
                         let node = &self.nodes[self.owners[lane.0]];
-                        if !matches!(node.kind, Kind::Joiner | Kind::Splitter | Kind::BitExtender) {
+                        if !matches!(
+                            node.kind,
+                            Kind::Joiner | Kind::Splitter | Kind::BitExtender | Kind::Buffer
+                        ) {
                             break;
                         }
                         let Some((_, s, b)) = self.lane_inputs(lane.0, lane.1, false).next() else {

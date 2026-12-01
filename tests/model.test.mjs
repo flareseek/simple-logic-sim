@@ -163,6 +163,20 @@ test('legacy gates keep their two pins and saved document shape', () => {
   assert.deepEqual(topology(doc).nodes[0], { id: 'g', kind: 'XOR', width: 32 })
 })
 
+test('Buffer has a single bus input and output across a file round trip', () => {
+  for (const width of [1, 128]) {
+    const buffer = component('b', 'Buffer', width)
+    const doc = { ...circuit(), nodes: [component('i', 'Input', width), buffer, component('q', 'Output', width)] }
+    assert.deepEqual(pinWidths(buffer, 'to'), [width])
+    assert.deepEqual(pinWidths(buffer, 'from'), [width])
+    doc.wires.push(connectPins(doc, endpoint('i'), endpoint('b'), []))
+    doc.wires.push(connectPins(doc, endpoint('b'), endpoint('q'), []))
+    const restored = validateDocument(JSON.parse(JSON.stringify(doc)))
+    assert.deepEqual(restored, doc)
+    assert.deepEqual(topology(restored).nodes[1], { id: 'b', kind: 'Buffer', width })
+  }
+})
+
 test('Bit Extender preserves independent pin widths and extension mode in files and engine netlists', () => {
   const base = component('e', 'Bit Extender', 128)
   const defaulted = validateDocument({ ...circuit(), nodes: [base] }).nodes[0]
@@ -277,7 +291,7 @@ test('input count must be an integer from 2 to 32 on configurable logic gates', 
     const gate = { ...component('g', 'AND'), inputCount }
     assert.throws(() => validateDocument({ ...circuit(), nodes: [gate] }), /input count/i)
   }
-  for (const kind of ['Input', 'Output', 'Clock', 'NOT', 'Joiner', 'Splitter']) {
+  for (const kind of ['Input', 'Output', 'Clock', 'Buffer', 'NOT', 'Joiner', 'Splitter']) {
     const gate = { ...component('g', kind), inputCount: 2 }
     assert.throws(() => validateDocument({ ...circuit(), nodes: [gate] }), /input count/i)
   }
