@@ -222,4 +222,17 @@ await withBrowser(async (page, _version, origin) => {
   await el('#undo').click();
   await textIs('[data-signal="d"]', '1');
   console.log('The editor recovered from an unavailable WASM asset and a stopped Worker, preserving circuit edits and history.');
+
+  await page.context().route(wasmAsset, route => route.abort('connectionfailed'));
+  await page.goto(origin + '/?example=adder');
+  await textIs('#engine-status', 'Engine unavailable');
+  await el('#file').setInputFiles('examples/d-latch.logic.json');
+  await el('#file').setInputFiles({ name: 'invalid.json', mimeType: 'application/json', buffer: Buffer.from('null') });
+  await textIs('#toast', 'Unsupported circuit file version. Expected version 1.');
+  await page.context().unroute(wasmAsset);
+  await page.getByRole('button', {name: 'Retry', exact: true}).click();
+  await textIs('#engine-status', 'Engine ready');
+  assert.equal(await el('#project-title').textContent(), 'D latch', 'retry opens the last valid file chosen during startup');
+  await el('#step').click();
+  await textIs('[data-signal="q"]', '1');
 });

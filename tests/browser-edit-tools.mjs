@@ -72,6 +72,11 @@ await withBrowser(async (page, _version, origin) => {
   assert.deepEqual(rebased.nodes.map(({ x, y }) => [x, y]), [[120, 120], [552, 120]],
     'pasting from the grid limit places the group exactly at the clicked grid point');
   assert.deepEqual(rebased.wires[0].points, [{ x: 240, y: 168 }]);
+  await click(240, 300, 'right');
+  await page.keyboard.press(mod + '+v');
+  const fromMenuShortcut = await save();
+  assert.deepEqual(fromMenuShortcut.nodes.slice(2).map(({ x, y }) => [x, y]), [[240, 300], [672, 300]],
+    'the Paste shortcut in the open grid menu uses the clicked grid point');
   await open(doc);
   assert.equal(await undo.count(), 1, 'undo is accessible in the canvas toolbar');
   assert(await undo.isDisabled());

@@ -35,6 +35,7 @@ let values: Record<string, string[]> = Object.create(null)
 const monitor = new Map<string, { row: HTMLButtonElement; label: HTMLElement; output: HTMLElement }>()
 let lastResult: Result | undefined
 let engineError: string | undefined
+let pendingOpen: CircuitDocument | undefined
 let edges = 0
 let running = false
 let savedDocument = doc
@@ -124,6 +125,7 @@ function travelHistory(direction: -1 | 1) {
         doc = target.doc
         displayDocument(true)
         if (result) applyResult(result)
+        else refreshOscillationDescription()
       }
     } catch (error) {
       if (version === selectionVersion) setSelection(previous.selection)
@@ -485,6 +487,7 @@ function renderProperties() {
         entry.label.textContent = label
         entry.row.title = 'Inspect ' + label
       }
+      refreshOscillationDescription()
       renderProperties()
     }, n.kind === 'Tunnel' ? 'topology' : 'layout')
   }
@@ -585,15 +588,19 @@ function renderMonitor() {
   }
 }
 
-function describeOscillation(loopNodes: string[]) {
-  const active = new Set(loopNodes)
+function refreshOscillationDescription() {
+  if (lastResult?.status !== 'oscillating' || engineError !== undefined) return
+  const active = new Set(lastResult.loopNodes)
   const gates = doc.nodes.filter(n => active.has(n.id))
   const selfDriven = new Set(doc.wires.filter(w => w.from.node === w.to.node).map(w => w.to.node))
   const nor = gates.find(n => n.kind === 'NOR' && selfDriven.has(n.id))
-  if (nor && doc.nodes.some(n => n.kind === 'NOR' && n.id !== nor.id)) {
-    return `${nor.label} feeds its own input. For an SR latch, connect each NOR output to the other NOR’s input.`
-  }
-  return `Oscillation detected in ${gates.map(n => n.label).join(', ')}. Change an input to resume.`
+  const hint = nor && doc.nodes.some(n => n.kind === 'NOR' && n.id !== nor.id)
+    ? `${nor.label || nor.kind} feeds its own input. For an SR latch, connect each NOR output to the other NOR’s input.`
+    : 'Change an input to resume.'
+  const description = `Oscillation detected in ${gates.map(n => n.label || n.kind).join(', ')}. ${hint}`
+  const status = el('engine-status'), toast = el('toast')
+  if (toast.classList.contains('error') && toast.textContent === status.title) toast.textContent = description
+  status.title = description
 }
 
 function engineUnavailable(error: unknown) {
@@ -624,7 +631,8 @@ function renderStatus() {
     : lastResult
       ? 'Engine ready'
       : 'Starting engine'
-  status.title = engineError ?? (oscillating ? describeOscillation(lastResult!.loopNodes) : 'Rust simulation in a Web Worker')
+  if (!failed && oscillating) refreshOscillationDescription()
+  else status.title = engineError ?? 'Rust simulation in a Web Worker'
   indicator.className = 'engine-indicator ' + (failed || oscillating ? 'fault' : lastResult ? 'ready' : '')
   el('edge-count').textContent = 'Edge ' + edges
 }
@@ -674,9 +682,11 @@ async function installCircuit(checked: CircuitDocument, mode: 'initial' | 'open'
   try {
     result = await simulation.send({ op: mode === 'edit' && lastResult ? 'edit' : 'load', circuit })
   } catch (error) {
+    if (!lastResult && mode === 'open') pendingOpen = checked
     if (!lastResult || mode === 'restart') engineUnavailable(error)
     throw error
   }
+  pendingOpen = undefined
   if (mode !== 'edit') {
     stopRunning()
     edges = 0
@@ -766,7 +776,7 @@ el('run').onclick = () => {
   if (engineError !== undefined) {
     void inCurrentDocument(async () => {
       if (engineError === undefined) return
-      if (!lastResult && initialExample) await openCircuit(initialExample)
+      if (pendingOpen) await openCircuit(pendingOpen)
       else await installCircuit(doc, 'restart')
     })
     return
@@ -930,7 +940,17 @@ window.addEventListener('keydown', (event) => {
   const historyShortcut = modifier && (key === 'z' || (key === 'y' && !event.shiftKey))
   if (target.closest('select') && !historyShortcut) return
   const mayHaveSelection = selected.size > 0 || commands !== undefined
-  if (!el('canvas-menu').hidden && key !== 'shift' && key !== 'control' && key !== 'meta') closeCanvasMenu(true)
+  const menu = el('canvas-menu')
+  if (!menu.hidden && key !== 'shift' && key !== 'control' && key !== 'meta') {
+    const pasteHere = modifier && key === 'v' && !event.shiftKey
+      ? menu.querySelector<HTMLButtonElement>('[aria-label="Paste"]:enabled') : null
+    if (pasteHere) {
+      event.preventDefault()
+      pasteHere.click()
+      return
+    }
+    closeCanvasMenu(true)
+  }
   if (modifier) {
     if (historyShortcut) {
       event.preventDefault()

@@ -614,7 +614,11 @@ await withBrowser(async (page, _version, origin) => {
   // Regression for the actual wiring mistake: each NOR drives its own spare input.
   const selfWired = structuredClone(gatedSr);
   selfWired.name = 'Direct NOR feedback';
-  const norIds = new Set(selfWired.nodes.filter(n => n.kind === 'NOR').map(n => n.id));
+  const feedbackGates = selfWired.nodes.filter(n => n.kind === 'NOR');
+  const norIds = new Set(feedbackGates.map(n => n.id));
+  feedbackGates[0].label = 'Upper NOR';
+  feedbackGates[1].label = 'Lower NOR';
+  selfWired.nodes.find(n => n.label === lowerInput.label).value = '1';
   for (const wire of selfWired.wires) {
     if (norIds.has(wire.from.node) && norIds.has(wire.to.node)) wire.from.node = wire.to.node;
   }
@@ -622,6 +626,18 @@ await withBrowser(async (page, _version, origin) => {
   await el('#step').click(); await textIs('#edge-count', 'Edge 1');
   await el('#step').click(); await textIs('#run-status', 'Oscillating');
   assert.match(await el('#engine-status').getAttribute('title'), /NOR.*own.*input.*other NOR/i);
+  const diagnostics = () => el('#engine-status').getAttribute('title');
+  assert((await diagnostics()).includes('Lower NOR'), 'both independent oscillators appear in the wiring diagnostic');
+  await click(feedbackGates[0].x, feedbackGates[0].y);
+  await el('#component-label').fill('Upper feedback');
+  await el('#component-label').press('Enter');
+  assert((await diagnostics()).includes('Upper feedback'), 'renaming a paused oscillator updates its diagnostic');
+  assert.equal(await el('#toast').textContent(), await diagnostics());
+  await el('#undo').click();
+  assert((await diagnostics()).includes('Upper NOR'), 'undo restores the name in the diagnostic');
+  await el('#redo').click();
+  assert((await diagnostics()).includes('Upper feedback'), 'redo restores the name in the diagnostic');
+  await save();
 
   await open({ ...parallels, name: 'Queued editing', nodes: parallels.nodes.slice(0, 2),
     wires: parallels.wires.slice(0, 1) });
