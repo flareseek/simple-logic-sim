@@ -112,6 +112,13 @@ await withBrowser(async (page, _version, origin) => {
   assert.deepEqual(await names(), ['Input', 'Output']);
   assert.deepEqual(await saved(), unnamed, 'display names leave the saved labels intact');
   await page.getByTitle('Inspect Input', { exact: true }).click();
+  await el('#schematic').focus();
+  const modifier = process.platform === 'darwin' ? 'Meta' : 'Control';
+  await page.keyboard.press(modifier + '+c');
+  await page.keyboard.press(modifier + '+v');
+  assert.equal((await saved()).nodes.at(-1).label, 'Input 2', 'a copy uses the name shown for an unnamed terminal');
+  await undo.click();
+  await page.getByTitle('Inspect Input', { exact: true }).click();
   await field('#component-label', 'Enable');
   await page.getByTitle('Inspect Enable', { exact: true }).waitFor();
   let exports = 0;

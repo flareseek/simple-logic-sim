@@ -148,6 +148,10 @@ function newComponentId() {
   return crypto.randomUUID?.() ?? crypto.getRandomValues(new Uint32Array(4)).join('-')
 }
 
+function existingLabels() {
+  return new Set(doc.nodes.map(n => n.kind === 'Tunnel' ? n.label : n.label || n.kind))
+}
+
 function availableLabel(base: string, labels: Set<string>, nextSuffix?: Map<string, number>) {
   let label = base
   if (labels.has(base)) {
@@ -168,7 +172,7 @@ const view = new CircuitCanvas(el<HTMLCanvasElement>('schematic'), {
     if (!type) return
     const id = newComponentId()
     insertComponents(async () => {
-      const label = type === 'Tunnel' ? '' : availableLabel(type, new Set(doc.nodes.map(node => node.label)))
+      const label = type === 'Tunnel' ? '' : availableLabel(type, existingLabels())
       const n: Component = {
         id,
         kind: type,
@@ -1070,11 +1074,12 @@ function pasteSelection(at?: Point) {
     if (!contents) return
     const copies = new Map(contents.nodes.map(node => [node.id, newComponentId()]))
     const target = at ?? view.keyboardPasteAnchor(contents.nodes, contents.origin, contents.lastPaste)
-    const labels = new Set(doc.nodes.map(n => n.label))
+    const labels = existingLabels()
     const nextSuffix = new Map<string, number>()
     const place = (point: Point) => rebasePoint(point, contents.origin, target)
     const nodes = contents.nodes.map(n => ({
-      ...n, ...place(n), id: copies.get(n.id)!, label: n.kind === 'Tunnel' ? n.label : availableLabel(n.label, labels, nextSuffix),
+      ...n, ...place(n), id: copies.get(n.id)!,
+      label: n.kind === 'Tunnel' ? n.label : availableLabel(n.label || n.kind, labels, nextSuffix),
     }))
     const wires = contents.wires.map(w => ({
       from: { ...w.from, node: copies.get(w.from.node)! }, to: { ...w.to, node: copies.get(w.to.node)! },
