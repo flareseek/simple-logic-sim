@@ -608,7 +608,9 @@ export class CircuitCanvas {
       for (const pin of item.pins) {
         const dx = pin.x - point.x, dy = pin.y - point.y
         const d = Math.hypot(dx, dy)
-        if (d > distance || (d > radius && Math.max(Math.abs(dx), Math.abs(dy)) > halfPin)) continue
+        const pinRadius = item.node.kind === 'Controlled Buffer' && pin.side === 'in' && pin.pin === 1
+          ? Math.min(radius, GRID * scale) : radius
+        if (d > distance || (d > pinRadius && Math.max(Math.abs(dx), Math.abs(dy)) > halfPin)) continue
         if (d === distance && nearest) {
           // Coincident contacts are independently reachable once a wire starts.
           if (!start || this.sameContact(start, pin)) continue

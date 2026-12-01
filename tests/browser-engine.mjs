@@ -239,4 +239,49 @@ await withBrowser(async (page, _version, origin) => {
   assert.equal(await el('#project-title').textContent(), 'D latch', 'retry opens the last valid file chosen during startup');
   await el('#step').click();
   await textIs('[data-signal="q"]', '1');
+
+  await page.setViewportSize({width: 1600, height: 940});
+  await page.goto(origin + '/?example=rom-to-ram');
+  await textIs('[data-signal="out"]', '00000000');
+  await el('#step').click();
+  await textIs('[data-signal="out"]', '00101010');
+  await textIs('#edge-count', 'Edge 1');
+  const board = el('#schematic');
+  const rom = await board.evaluate(canvas => {
+    const p = canvas.getContext('2d').getTransform().transformPoint({x: 336, y: 120});
+    const box = canvas.getBoundingClientRect();
+    return {x: p.x * box.width / canvas.width, y: p.y * box.height / canvas.height};
+  });
+  await board.click({position: rom});
+  await el('#edit-memory').click();
+  const dialog = el('#memory-dialog[open]');
+  const words = dialog.locator('textarea');
+  await words.fill('0: A5');
+  await dialog.getByRole('button', {name: 'Apply', exact: true}).focus();
+  await page.keyboard.down('Space');
+  await page.evaluate(() => window.editorWorker.dispatchEvent(
+    new ErrorEvent('error', {message: 'Worker stopped', cancelable: true})));
+  await textIs('#engine-status', 'Engine unavailable');
+  const stoppedWorker = await page.evaluateHandle(() => window.editorWorker);
+  await page.keyboard.up('Space');
+  assert(await page.evaluate(stopped => window.editorWorker === stopped, stoppedWorker),
+    'releasing an Apply keypress after failure must not authorize a restart');
+  const recover = dialog.getByRole('button', {name: 'Restart and apply', exact: true});
+  assert.equal(await recover.count(), 1, 'can recover a stopped engine inside the memory dialog');
+  await page.context().route(wasmAsset, route => route.abort('connectionfailed'));
+  await recover.click();
+  await dialog.getByRole('alert').waitFor();
+  assert.equal(await words.inputValue(), '0: A5', 'failed restart preserves the draft');
+  await page.context().unroute(wasmAsset);
+  await recover.click();
+  await dialog.waitFor({state: 'hidden'});
+  await textIs('#engine-status', 'Engine ready');
+  await textIs('#edge-count', 'Edge 0');
+  await textIs('[data-signal="out"]', '00000000');
+  await el('#step').click();
+  await textIs('[data-signal="out"]', '10100101');
+  await el('#undo').click();
+  await el('#step').click();
+  await el('#step').click();
+  await textIs('[data-signal="out"]', '00101010');
 });

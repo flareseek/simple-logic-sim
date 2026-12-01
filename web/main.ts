@@ -2,7 +2,7 @@ import './style.css'
 import { CircuitCanvas, type CanvasMenuTarget } from './canvas'
 import { closeCanvasMenu, openCanvasMenu, type MenuAction } from './context-menu'
 import { icon } from './icons'
-import { memoryDialog, openMemoryEditor } from './memory-editor'
+import { memoryDialog, openMemoryEditor, setMemoryEngineUnavailable } from './memory-editor'
 import { exampleDocument } from './examples'
 import {
   BIT_EXTENDER_DEFAULTS, MEMORY_DEFAULTS, TRANSISTOR_DEFAULTS,
@@ -105,7 +105,7 @@ function editCurrentDocument(action: () => void | Promise<void>, effect: EditEff
 
 function canUndo() {
   const field = document.activeElement
-  return editIndex > 0 || !!pendingInspectorEdit ||
+  return editIndex > 0 || pendingInspectorEdits.size > 0 ||
     (field instanceof HTMLInputElement && fieldsWithDrafts.has(field) && field.value !== field.defaultValue)
 }
 function canRedo() { return editIndex < edits.length }
@@ -351,7 +351,7 @@ function renderPalette() {
 
 let inspectedProperties = ''
 const fieldsWithDrafts = new WeakSet<HTMLInputElement>()
-let pendingInspectorEdit: Promise<boolean> | undefined
+const pendingInspectorEdits = new Map<Element, Promise<boolean>>()
 // Keep the live controls when the same component is updated. A Worker reply
 // can arrive after the user has tabbed into the next field and started typing.
 function displayField(id: string, value: string) {
@@ -557,12 +557,17 @@ function renderProperties() {
     el('edit-memory').onclick = () => void inCurrentDocument(() => {
       const target = doc.nodes.find(node => node.id === n.id)
       if (!target || !selected.has(n.id)) return
-      openMemoryEditor(target, contents => editCurrentDocument(async () => {
+      openMemoryEditor(target, (contents, restart) => editCurrentDocument(async () => {
         const current = doc.nodes.find(node => node.id === n.id)
-        if (!current || JSON.stringify(current.contents ?? {}) === JSON.stringify(contents)) return
+        if (!current) return
+        const mode = restart && engineError !== undefined ? 'restart' : 'edit'
+        if (JSON.stringify(current.contents ?? {}) === JSON.stringify(contents)) {
+          if (mode === 'restart') await installCircuit(doc, mode)
+          return
+        }
         const updated: Component = { ...current, contents }
         if (!Object.keys(contents).length) delete updated.contents
-        await loadTopology({ ...doc, nodes: doc.nodes.map(node => node === current ? updated : node) })
+        await loadTopology({ ...doc, nodes: doc.nodes.map(node => node === current ? updated : node) }, mode)
       }, 'topology'))
     })
   }
@@ -646,23 +651,26 @@ function renderProperties() {
       updateEditControls()
     })
     input.addEventListener('change', () => fieldsWithDrafts.delete(input), true)
-    input.addEventListener('change', () => {
-      // A pointer press can commit the first draft before the toolbar receives its click.
-      const edit = commands
-      pendingInspectorEdit = edit
-      void edit?.then(() => {
-        if (pendingInspectorEdit === edit) {
-          pendingInspectorEdit = undefined
-          updateEditControls()
-        }
-      })
-    })
     input.addEventListener('blur', () => {
       // Native change can be skipped if the user retyped the focus-time value.
       if (fieldsWithDrafts.has(input)) input.dispatchEvent(new Event('change', { bubbles: true }))
     })
     input.addEventListener('keydown', (event) => {
       if (event.key === 'Enter' && !isImeKey(event)) input.blur()
+    })
+  })
+  panel.querySelectorAll('input, select').forEach(control => {
+    control.addEventListener('change', () => {
+      const edit = commands
+      if (!edit) return
+      pendingInspectorEdits.set(control, edit)
+      updateEditControls()
+      void edit.then(() => {
+        if (pendingInspectorEdits.get(control) === edit) {
+          pendingInspectorEdits.delete(control)
+          updateEditControls()
+        }
+      })
     })
   })
   el('delete-component').onclick = () => removeNodes(new Set([n.id]))
@@ -737,6 +745,7 @@ function engineUnavailable(error: unknown) {
 function renderStatus() {
   const oscillating = lastResult?.status === 'oscillating'
   const failed = engineError !== undefined
+  setMemoryEngineUnavailable(failed)
   const badge = el('run-status')
   badge.classList.toggle('fault', failed || oscillating)
   badge.classList.toggle('running', running)
@@ -794,13 +803,13 @@ async function changeValue(n: Component, value: string) {
 
 // Commit the editor document only after the Worker has prepared and settled
 // its candidate. The old document and simulator survive malformed imports.
-function loadTopology(next: CircuitDocument) {
+function loadTopology(next: CircuitDocument, mode: 'edit' | 'restart' = 'edit') {
   const checked = validateDocument(next)
   // Internal edits already contain validated positions and routes. Share their
   // records across history and keep the validator's inferred Probe widths.
   checked.nodes = next.nodes.map((node, i) => node.width === checked.nodes[i].width ? node : checked.nodes[i])
   checked.wires = next.wires
-  return installCircuit(checked, 'edit')
+  return installCircuit(checked, mode)
 }
 
 async function installCircuit(checked: CircuitDocument, mode: 'initial' | 'open' | 'edit' | 'restart') {
@@ -962,20 +971,22 @@ function commitInspectorDraft() {
   const field = document.activeElement
   if (!(field instanceof HTMLInputElement) || !fieldsWithDrafts.has(field)) return
   field.blur()
-  return commands
 }
 const saveButton = el('save')
-let saveDraft: Promise<boolean> | undefined
-// Pressing Save can blur the field before click. Keep that specific edit's outcome.
+let saveDrafts: Promise<boolean>[] = []
+// Validation can finish between pressing and releasing Save.
 saveButton.onmousedown = event => {
-  if (event.button === 0) saveDraft = commitInspectorDraft()
+  if (event.button !== 0) return
+  commitInspectorDraft()
+  saveDrafts = [...pendingInspectorEdits.values()]
 }
 saveButton.onclick = event => {
-  const draft = commitInspectorDraft() ?? (event.detail ? saveDraft : undefined)
-  saveDraft = undefined
+  commitInspectorDraft()
+  const drafts = [...(event.detail ? saveDrafts : []), ...pendingInspectorEdits.values()]
+  saveDrafts = []
   const generation = documentGeneration
   void enqueue(async () => {
-    if (draft && !(await draft)) return
+    if ((await Promise.all(drafts)).includes(false)) return
     // An open may finish before this download, after earlier edits to the visible file.
     const circuit = generation.closed?.doc ?? doc
     const link = document.createElement('a')

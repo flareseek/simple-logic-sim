@@ -103,20 +103,18 @@ impl Kind {
     fn has_no_new_feedback_inputs<T: Ord>(
         self,
         before: impl Iterator<Item = (usize, T)> + Clone,
-        after: impl Iterator<Item = (usize, T)> + Clone,
+        mut after: impl Iterator<Item = (usize, T)> + Clone,
     ) -> bool {
-        // Removing a return path cannot create storage. Keep the committed
-        // levels and let the next wave evaluate the newly floating input.
-        let mut existing = before.clone();
-        if after.clone().all(|edge| existing.any(|old| old == edge)) {
+        if before.clone().eq(after.clone()) {
             return true;
         }
         if !self.has_interchangeable_inputs() && self != Self::ResolvedNet {
-            return false;
+            let mut existing = before;
+            return after.all(|edge| existing.any(|old| old == edge));
         }
         // Gate pins are interchangeable. A repeated driver is idempotent for
-        // AND/OR. For XOR/XNOR, adding a pair to an existing driver also
-        // preserves its parity and its contribution when it is unknown.
+        // AND/OR. On XOR/XNOR an even number of copies cancels a known driver.
+        // Leaving an odd number of copies introduces feedback if it used to cancel.
         let sorted = |mut drivers: Vec<T>| {
             drivers.sort_unstable();
             drivers
@@ -128,8 +126,8 @@ impl Kind {
             existing.any(|old| {
                 old[0] == drivers[0]
                     && (!matches!(self, Self::Xor | Self::Xnor)
-                        || drivers.len() <= old.len()
-                        || drivers.len() % 2 == old.len() % 2)
+                        || drivers.len().is_multiple_of(2)
+                        || !old.len().is_multiple_of(2))
             })
         })
     }

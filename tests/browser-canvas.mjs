@@ -412,6 +412,24 @@ await withBrowser(async (page, _version, origin) => {
   })
   assert.deepEqual(smallHit, { center: null, contacts: ['in', 'in', 'out'] },
     'a half-size transistor remains selectable between its three pins when zoomed out')
+  const smallBuffer = { ...a, kind: 'Controlled Buffer', x: 312, y: 264, sizePercent: 50 }
+  for (const rotation of [0, 90, 180, 270]) {
+    await resetWires([{ ...a, id: 'enable' }, { ...smallBuffer, rotation }],
+      [{ from: { node: 'enable', pin: 0 }, to: { node: 'a', pin: 1 }, points: [] }])
+    const [cx, cy] = await page.evaluate(() => {
+      view.setTool('select')
+      view.zoomBy(0.5)
+      const { x, y } = view.viewportPoint(doc.nodes[1])
+      return [x, y]
+    })
+    await page.mouse.move(cx, cy)
+    await page.mouse.down()
+    await page.mouse.move(cx + 24, cy + 12)
+    await page.mouse.up()
+    assert.deepEqual(await latest('move'), { action: 'move', ids: ['a'], dx: 48, dy: 24 },
+      'dragging the center of a half-size controlled buffer at 50% zoom moves the gate')
+    await page.evaluate(() => view.zoomBy(2))
+  }
   await resetWires([upper, lower, u])
   await click(...upperDrain)
   await click(...lowerDrain)

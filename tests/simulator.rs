@@ -1375,6 +1375,42 @@ fn repeating_a_parity_feedback_input_in_pairs_preserves_the_stored_bit() {
 }
 
 #[test]
+fn reconnecting_one_of_two_canceled_parity_inputs_starts_new_feedback_unknown() {
+    for (kind, drive) in [("XOR", "1"), ("XNOR", "0")] {
+        let mut nodes = vec![
+            input("enable", "0"),
+            input("drive", drive),
+            input("zero", "0"),
+            node("return", "AND", 1),
+            gate("q", kind, 1, 3),
+        ];
+        let mut wires = vec![
+            wire("enable", 0, "return", 0),
+            wire("q", 0, "return", 1),
+            wire("drive", 0, "q", 0),
+            wire("return", 0, "q", 1),
+            wire("return", 0, "q", 2),
+        ];
+        let mut run = Run::new(nodes.clone(), wires.clone());
+        run.settle(1);
+        run.set("enable", "1");
+        run.settle(1);
+        assert_eq!((run.value("q"), run.value("return")), ("1", "1"));
+
+        // Retarget a tunnel on the last input from the return bus to zero.
+        // The two return inputs canceled. The remaining one now inverts Q.
+        nodes[0]["value"] = json!("1");
+        wires[4] = wire("zero", 0, "q", 2);
+        run.sim = run
+            .sim
+            .edited(&json!({"nodes": nodes, "wires": wires}).to_string())
+            .unwrap();
+        assert_eq!(run.settle(1).0["status"], "stable", "{kind}");
+        assert_eq!((run.value("q"), run.value("return")), ("X", "X"));
+    }
+}
+
+#[test]
 fn removing_a_parallel_feedback_wire_keeps_bits_held_by_the_remaining_path() {
     for (kind, buffer, set, reset, hold_q, hold_nq, neutral) in [
         ("NOR", "OR", "10", "01", "1X", "0X", "00"),

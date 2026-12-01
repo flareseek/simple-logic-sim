@@ -238,10 +238,12 @@
         <textarea id="memory-words" rows="8" spellcheck="false" autocapitalize="off"
           aria-describedby="memory-format" placeholder="00: 2A"></textarea>
         <p id="memory-format" class="field-note">Enter one address and value per line. Use 0b for binary words. Unlisted addresses contain zero.</p>
+        <p id="memory-restart-note" class="field-note" role="status" hidden>The simulation stopped. Restarting resets the clock and stored signals.</p>
         <p role="alert" hidden></p>
         <div class="dialog-actions">
           <button type="button" class="outline">Cancel</button>
-          <button type="submit" class="primary">Apply</button>
+          <button type="submit" value="apply" class="primary">Apply</button>
+          <button type="submit" value="restart" class="primary" aria-describedby="memory-restart-note" hidden>Restart and apply</button>
         </div>
       </form>
     </dialog>

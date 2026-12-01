@@ -396,7 +396,25 @@ await withBrowser(async (page, _version, origin) => {
   await signal('bus', '10100101');
   await el('#component-value').fill('0X01001X'); await el('#component-value').press('Tab');
   await signal('bus', '0X01001X');
+  await holdReply();
+  await el('#step').click();
+  await replyHeld();
+  await el('#component-value').fill('2');
+  await el('#component-value').press('Tab');
+  await el('#component-size').fill('125');
+  await el('#component-size').press('Tab');
+  let downloads = 0;
+  const countDownload = () => downloads++;
+  page.on('download', countDownload);
+  await el('#save').click();
+  await releaseReply();
+  await textIs('#edge-count', 'Edge 1');
+  assert.match(await el('#toast').textContent(), /binary digits/i,
+    'Save must preserve the validation error when a tabbed-out edit is still queued');
   const bus = (await save()).nodes[0];
+  page.off('download', countDownload);
+  assert.equal(downloads, 1, 'only the second Save downloads the validated circuit');
+  assert.equal(bus.sizePercent, 125);
   assert.deepEqual([bus.width, bus.value, bus.label], [8, '0X01001X', 'Data']);
 
   // Alternate spelling of the saved value and confirming the existing title leave the file clean.
