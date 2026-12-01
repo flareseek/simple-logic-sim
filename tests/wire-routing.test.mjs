@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { autoBranch, autoRoute } from '../web/wire-routing.ts'
+import { autoBranch, autoRoute, crossesBody } from '../web/wire-routing.ts'
 
 const p = (x, y) => ({ x, y })
 
@@ -187,6 +187,35 @@ test('a rotated input and output both clear a gate blocking their direct path', 
     assert(Math.max(a.x, b.x) < box.left || Math.min(a.x, b.x) > box.right ||
       Math.max(a.y, b.y) < box.top || Math.min(a.y, b.y) > box.bottom)
   }
+})
+
+test('a left-facing register output can turn in the narrow gap before a neighboring register', () => {
+  const source = { ...p(108, 312), rotation: 180 }, sink = { ...p(336, 552), rotation: 180 }
+  const boxes = [
+    { left: 119, right: 217, top: 239, bottom: 367 }, // Source register
+    { left: -1, right: 97, top: 287, bottom: 415 }, // Register just beyond Q
+    { left: 294, right: 330, top: 512, bottom: 574 }, // Transistor source input
+    { left: 84, right: 156, top: 144, bottom: 222 },
+    { left: 60, right: 132, top: 408, bottom: 486 },
+  ]
+  const path = autoRoute(source, sink, boxes)
+  checkDirection(path[0], path[1], directions[2])
+  checkDirection(path.at(-2), path.at(-1), directions[2])
+  assert(path.slice(1).every((b, i) => b.x === path[i].x || b.y === path[i].y))
+  assert(boxes.every(box => !crossesBody(path, box)), 'the wire must clear all five bodies')
+})
+
+test('a rotated connection keeps its clear route across a staggered group of components', () => {
+  const source = { ...p(21, 576), rotation: 180 }, sink = { ...p(576, 216), rotation: 180 }
+  const boxes = [
+    [240, 264, 312, 342], [48, 288, 120, 366], [27, 528, 120, 606], [348, 192, 420, 270],
+    [563, 47, 661, 175], [84, 360, 156, 438], [612, 168, 684, 246], [543, 360, 636, 438],
+    [534, 176, 570, 238], [72, 168, 144, 246],
+  ].map(([left, top, right, bottom]) => ({ left, top, right, bottom }))
+  const path = autoRoute(source, sink, boxes)
+  checkDirection(path[0], path[1], directions[2])
+  checkDirection(path.at(-2), path.at(-1), directions[2])
+  assert(boxes.every(box => !crossesBody(path, box)), 'the wire must clear every component')
 })
 
 test('a long column of gates can be bypassed by a vertically facing wire', () => {

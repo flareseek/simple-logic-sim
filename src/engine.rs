@@ -17,6 +17,8 @@ struct Checkpoint {
     // Only hidden cells that currently differ from their checkpoint value.
     // None identifies a clock observation and Some(address) a stored word.
     storage: HashMap<(usize, Option<u32>), Signal>,
+    // Union of RAM word lanes changed by writes since this checkpoint.
+    written_ram: HashMap<usize, u128>,
     period_limit: u64,
     age: u64,
 }
@@ -31,6 +33,7 @@ impl Checkpoint {
             changed_bits: vec![0; levels.len()],
             changed_known: HashMap::new(),
             storage: HashMap::new(),
+            written_ram: HashMap::new(),
             period_limit,
             age: 0,
         }
@@ -161,12 +164,11 @@ impl Engine {
     }
 
     fn restart_wave(&mut self) {
-        // No partial round has been committed. This also makes a source edit
-        // between two budget slices equivalent to applying it at the boundary.
+        // No partial round has been committed. Re-evaluate it in the same
+        // sampling mode, including when an edit is still settling clock paths.
         self.cursor = 0;
         self.staged.clear();
         self.storage_updates.clear();
-        self.sampling = Sampling::Running;
         self.checkpoint = None;
         self.loop_nodes.clear();
     }
@@ -256,7 +258,12 @@ impl Engine {
             if let Some(c) = &mut self.checkpoint {
                 c.storage_write(i, None, storage.clock, change.clock);
                 if let Some((address, value)) = change.write {
-                    c.storage_write(i, Some(address), storage.word(address, node.width), value);
+                    let old = storage.word(address, node.width);
+                    c.storage_write(i, Some(address), old, value);
+                    if node.kind == Kind::Ram {
+                        *c.written_ram.entry(i).or_default() |=
+                            (old.known ^ value.known) | (old.bits ^ value.bits);
+                    }
                 }
             }
             storage.commit(change, node.width);
@@ -334,9 +341,11 @@ impl Engine {
                 && c.count == self.frontier.len()
                 && self.frontier.iter().all(|&i| c.pending[i])
             {
-                self.loop_nodes = self
-                    .circuit
-                    .oscillating_nodes(&c.changed_bits, &c.changed_known);
+                self.loop_nodes = self.circuit.oscillating_nodes(
+                    &c.changed_bits,
+                    &c.changed_known,
+                    &c.written_ram,
+                );
                 return;
             }
             if c.age < c.period_limit {

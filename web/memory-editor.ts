@@ -5,7 +5,18 @@ const form = memoryDialog.querySelector('form')!
 const words = memoryDialog.querySelector('textarea')!
 const error = memoryDialog.querySelector<HTMLElement>('[role="alert"]')!
 const apply = memoryDialog.querySelector<HTMLButtonElement>('[type="submit"]')!
-memoryDialog.querySelector<HTMLButtonElement>('[type="button"]')!.onclick = () => memoryDialog.close()
+const cancel = memoryDialog.querySelector<HTMLButtonElement>('[type="button"]')!
+cancel.onclick = () => memoryDialog.close()
+memoryDialog.addEventListener('cancel', event => {
+  if (apply.disabled) event.preventDefault()
+})
+
+function setApplying(pending: boolean) {
+  words.readOnly = pending
+  apply.disabled = pending
+  cancel.disabled = pending
+  apply.textContent = pending ? 'Applying…' : 'Apply'
+}
 
 export function openMemoryEditor(node: Component, commit: (contents: MemoryContents) => Promise<boolean>) {
   const addressBits = node.addressBits ?? MEMORY_DEFAULTS.addressBits
@@ -15,13 +26,13 @@ export function openMemoryEditor(node: Component, commit: (contents: MemoryConte
     (2 ** addressBits).toLocaleString() + ' words × ' + node.width + ' bits'
   words.value = formatMemoryImage(node.contents, node.width, addressBits)
   error.hidden = true
-  apply.disabled = false
   form.onsubmit = async event => {
     event.preventDefault()
     if (apply.disabled) return
     try {
       const contents = parseMemoryImage(words.value, node.width, addressBits)
-      apply.disabled = true
+      error.hidden = true
+      setApplying(true)
       if (await commit(contents)) memoryDialog.close()
       else throw Error('The circuit could not apply these contents. Check the engine status and try again.')
     } catch (cause) {
@@ -29,7 +40,7 @@ export function openMemoryEditor(node: Component, commit: (contents: MemoryConte
       error.hidden = false
       words.focus()
     } finally {
-      apply.disabled = false
+      setApplying(false)
     }
   }
   memoryDialog.showModal()

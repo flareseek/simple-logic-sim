@@ -78,6 +78,10 @@ impl Kind {
         )
     }
 
+    fn ram_write_pin(self, pin: usize) -> bool {
+        self == Self::Ram && pin != 0
+    }
+
     fn has_no_new_feedback_inputs<T: Ord>(
         self,
         before: impl Iterator<Item = (usize, T)> + Clone,
@@ -562,7 +566,9 @@ impl Circuit {
             .filter_map(move |(pin, &input)| {
                 let slot = input?;
                 let driver = self.owners[slot];
-                (self.feedback[driver] == self.feedback[i]).then(|| (pin, self.pin_id(slot)))
+                (!self.nodes[i].kind.ram_write_pin(pin)
+                    && self.feedback[driver] == self.feedback[i])
+                    .then(|| (pin, self.pin_id(slot)))
             })
     }
 
@@ -900,10 +906,13 @@ impl Circuit {
                 old_bits[old_slot] &= !bits;
             }
         }
+        // Edits settle the asynchronous read paths before any clocked writes
+        // are possible. Reconnecting a RAM write pin cannot close a read loop.
+        let written_ram = HashMap::new();
         let mut old_cycles = HashMap::new();
         if old_groups.contains(&true) {
-            previous.visit_feedback_lanes(&old_bits, &|_, _, _| true, |cycle| {
-                old_cycles.extend(cycle.iter().map(|&lane| (lane, cycle[0])));
+            previous.visit_feedback_lanes(&old_bits, &written_ram, &|_, _, _| true, |cycle| {
+                old_cycles.extend(cycle.iter().map(|&lane| (lane, cycle[0])))
             });
         }
         let old_lane = |slot: usize, bit| {
@@ -925,7 +934,7 @@ impl Circuit {
                     return false;
                 };
                 let before = previous
-                    .lane_inputs(prior_slot, prior_bit)
+                    .lane_inputs(prior_slot, prior_bit, false)
                     .filter(|&(_, s, b)| {
                         old_cycles.get(&(s, b)) == Some(group)
                             && (!require_active_before
@@ -936,7 +945,7 @@ impl Circuit {
                     .filter(|&(_, s, b)| old_cycles.get(&(s, b)) == Some(group))
                     .map(|(pin, s, b)| (pin, Some((s, b))));
                 let after = self
-                    .lane_inputs(slot, bit)
+                    .lane_inputs(slot, bit, false)
                     .filter(|&(_, s, b)| active_input(self.owners[slot], s, b))
                     .filter(|(_, s, b)| members.contains(&(*s, *b)))
                     .flat_map(|(pin, s, b)| self.physical_drivers(s).map(move |d| (pin, d, b)))
@@ -966,7 +975,7 @@ impl Circuit {
             };
             let mut anchors = HashSet::new();
             let mut unstable_groups = HashSet::new();
-            self.visit_feedback_lanes(&new_bits, &active, |cycle| {
+            self.visit_feedback_lanes(&new_bits, &written_ram, &active, |cycle| {
                 if cycle_is_retained(cycle, &active, true) {
                     anchors.extend(cycle.iter().copied().filter(|&(s, b)| was_known(s, b)));
                 } else {
@@ -990,7 +999,7 @@ impl Circuit {
                         if !matches!(node.kind, Kind::Joiner | Kind::Splitter | Kind::BitExtender) {
                             break;
                         }
-                        let Some((_, s, b)) = self.lane_inputs(lane.0, lane.1).next() else {
+                        let Some((_, s, b)) = self.lane_inputs(lane.0, lane.1, false).next() else {
                             break;
                         };
                         lane = (s, b);
@@ -999,7 +1008,7 @@ impl Circuit {
             }
         }
         let active = |sink, driver, bit| !canceled.contains(&(sink, driver, bit));
-        self.visit_feedback_lanes(&new_bits, &active, |cycle| {
+        self.visit_feedback_lanes(&new_bits, &written_ram, &active, |cycle| {
             if !cycle_is_retained(cycle, &active, false) {
                 for &(slot, bit) in cycle {
                     levels[slot].known &= !(1 << bit);
@@ -1024,11 +1033,13 @@ impl Circuit {
         &self,
         slot: usize,
         bit: usize,
+        include_ram_writes: bool,
     ) -> impl Iterator<Item = (usize, usize, usize)> + Clone {
         let node = &self.nodes[self.owners[slot]];
         let (pins, first_pin, input_bit) = match node.kind {
             Kind::Joiner => (&node.inputs[bit..=bit], bit, 0),
             Kind::Splitter => (&node.inputs[..], 0, slot - node.first),
+            Kind::Ram if !include_ram_writes => (&node.inputs[..1], 0, bit),
             Kind::BitExtender if bit < node.input_width.into() => (&node.inputs[..1], 0, bit),
             Kind::BitExtender => match node.extension_type {
                 ExtensionType::Zero | ExtensionType::One => (&node.inputs[..0], 0, 0),
@@ -1185,7 +1196,7 @@ impl Circuit {
             {
                 continue;
             }
-            pending.extend(self.lane_inputs(slot, lane).filter_map(|(_, s, b)| {
+            pending.extend(self.lane_inputs(slot, lane, true).filter_map(|(_, s, b)| {
                 // Known transitions on a repeated parity input cannot select a
                 // winner when the latch releases. An X can still propagate.
                 let canceled =
@@ -1200,6 +1211,7 @@ impl Circuit {
         &self,
         changed_bits: &[u128],
         changed_known: &HashMap<usize, u128>,
+        written_ram: &HashMap<usize, u128>,
     ) -> Vec<String> {
         let mut members = vec![false; self.nodes.len()];
         // A known XOR/XNOR input repeated an even number of times cancels out.
@@ -1210,7 +1222,7 @@ impl Circuit {
                     .get(&driver)
                     .is_some_and(|mask| mask & (1 << bit) != 0)
         };
-        self.visit_feedback_lanes(changed_bits, &active_input, |component| {
+        self.visit_feedback_lanes(changed_bits, written_ram, &active_input, |component| {
             for &(slot, _) in component {
                 members[self.owners[slot]] = true;
             }
@@ -1228,6 +1240,7 @@ impl Circuit {
     fn visit_feedback_lanes(
         &self,
         active_bits: &[u128],
+        written_ram: &HashMap<usize, u128>,
         active_input: &impl Fn(usize, usize, usize) -> bool,
         mut visit: impl FnMut(&[(usize, usize)]),
     ) {
@@ -1253,8 +1266,12 @@ impl Circuit {
             lanes.len(),
             |i| {
                 let (slot, bit) = lanes[i];
-                self.lane_inputs(slot, bit)
-                    .filter(move |&(_, s, b)| active_input(self.owners[slot], s, b))
+                let owner = self.owners[slot];
+                let was_written = written_ram
+                    .get(&owner)
+                    .is_some_and(|mask| mask & (1 << bit) != 0);
+                self.lane_inputs(slot, bit, was_written)
+                    .filter(move |&(_, s, b)| active_input(owner, s, b))
                     .filter_map(move |(_, s, b)| lane(s, b))
             },
             |i| {
@@ -1292,6 +1309,12 @@ impl Circuit {
                     } else {
                         out..out + 1
                     };
+                    let mask = if node.kind.ram_write_pin(pin) {
+                        written_ram.get(&sink).copied().unwrap_or_default()
+                    } else {
+                        u128::MAX
+                    };
+                    let bits = bits.filter(move |&b| mask & (1 << b) != 0);
                     outputs.flat_map(move |s| bits.clone().filter_map(move |b| lane(s, b)))
                 })
             },

@@ -112,10 +112,13 @@ function around(start: Point, end: Point, boxes: readonly Obstacle[], departure:
     columns.add(start.x - GRID).add(end.x + GRID).add(between(start.x, end.x))
     rows.add(start.y - GRID).add(start.y + GRID).add(end.y - GRID).add(end.y + GRID)
   }
-  if (endpointTracksOnly) {
+  // A pin can lie on the last grid line before a neighboring body. Include
+  // room to turn there alongside the tracks that skirt the other obstacles.
+  if (boxes.length) {
     addClearanceTracks(columns, boxes, 'left', 'right', start.x, end.x)
     addClearanceTracks(rows, boxes, 'top', 'bottom', start.y, end.y)
-  } else {
+  }
+  if (!endpointTracksOnly) {
     for (const box of boxes) {
       columns.add(before(box.left)).add(after(box.right))
       rows.add(before(box.top)).add(after(box.bottom))
@@ -189,13 +192,11 @@ function around(start: Point, end: Point, boxes: readonly Obstacle[], departure:
 function findRoute(initial: Point[], departure: Lead, arrival: Lead, bodies: readonly Bounds[], foreign: readonly Track[]): Point[] | undefined {
   const start = initial[0], end = initial[initial.length - 1]
   let path = initial
-  let hits: Obstacle[] = []
+  let hits = obstructions(path, bodies, foreign)
   const blockers = new Map<string, Obstacle>()
   // Only bodies and wire runs actually hit by a candidate enter the search.
   // Bound its grid for crowded imports, then try exterior tracks in linear time.
-  for (let pass = 0; pass < 8; pass++) {
-    hits = obstructions(path, bodies, foreign)
-    if (!hits.length) return path
+  for (let pass = 0; hits.length && pass < 8; pass++) {
     for (const b of hits) {
       const key = [b.left, b.top, b.right, b.bottom, !!b.run].join(',')
       blockers.set(key, b)
@@ -205,7 +206,9 @@ function findRoute(initial: Point[], departure: Lead, arrival: Lead, bodies: rea
     const next = around(start, end, [...blockers.values()], departure, arrival)
     if (!next) break
     path = next
+    hits = obstructions(path, bodies, foreign)
   }
+  if (!hits.length) return path
   if (arrival !== 'right' || !['right', 'h', 'v'].includes(departure)) {
     // A large row of obstructions can be bypassed as a single rectangle.
     const envelope = [...blockers.values(), ...hits].reduce((a, b) => ({

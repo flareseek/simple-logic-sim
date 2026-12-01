@@ -989,9 +989,12 @@ menu.querySelectorAll<HTMLElement>('[data-example]').forEach((button) => {
   }
 })
 const rename = el<HTMLDialogElement>('rename-dialog')
-rename.addEventListener('keydown', event => {
-  if (isImeKey(event) && (event.key === 'Enter' || event.key === 'Escape')) event.preventDefault()
-})
+for (const dialog of [rename, memoryDialog]) {
+  dialog.addEventListener('keydown', event => {
+    if (isImeKey(event) && (event.key === 'Escape' || (dialog === rename && event.key === 'Enter')))
+      event.preventDefault()
+  })
+}
 rename.querySelector('[value="cancel"]')!.addEventListener('click', () => rename.close())
 el('rename').onclick = () => {
   el<HTMLInputElement>('circuit-name').value = doc.name

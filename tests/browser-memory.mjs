@@ -197,5 +197,22 @@ await withBrowser(async (page, _version, origin) => {
   await signal('out', '00000000');
   await step();
   await signal('out', '00101010');
+  const wire = (from, to, pin = 0) => ({ from: { node: from, pin: 0 }, to: { node: to, pin }, points: [] });
+  await open({
+    ...documentWith('Undriven register enable', [
+      clock, node('Data', 'Input', 96, 504, 1, { value: '1' }), node('Floating', 'Tunnel', 96, 216),
+      node('Wired', 'Register', 432, 216), node('Unwired', 'Register', 432, 456),
+      node('WiredQ', 'Probe', 816, 216), node('UnwiredQ', 'Probe', 816, 456),
+    ]),
+    wires: [
+      wire('Clock', 'Wired', 1), wire('Clock', 'Unwired', 1), wire('Data', 'Wired'), wire('Data', 'Unwired'),
+      wire('Floating', 'Wired', 2), wire('Wired', 'WiredQ'), wire('Unwired', 'UnwiredQ'),
+    ],
+  });
+  await signal('WiredQ', '0');
+  await signal('UnwiredQ', '0');
+  await step();
+  await signal('WiredQ', 'X');
+  await signal('UnwiredQ', '1');
   console.log('Memory palette passed canvas-wired JK and register edges, asynchronous clear, ROM programming, RAM writes, independent addresses, image validation and file round trips.');
 });

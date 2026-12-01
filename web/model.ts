@@ -337,9 +337,9 @@ function endpoint(v: unknown, target = false): WireTarget {
   if (!record(v) || typeof v.node !== 'string' || typeof v.pin !== 'number' || !Number.isInteger(v.pin))
     throw Error('Invalid wire endpoint.')
   const pin = { node: v.node, pin: v.pin }
-  if (!target || v.side === undefined) return pin
+  if (v.side === undefined) return pin
   if (v.side !== 'out') throw Error('Invalid wire endpoint side.')
-  return { ...pin, side: 'out' }
+  return target ? { ...pin, side: 'out' } : pin
 }
 
 function checkPins(nodes: Map<string, Component>, from: Endpoint, to: WireTarget) {
@@ -463,7 +463,8 @@ function usesElectricalNets(node: Component) {
   return node.kind === 'Tunnel' || node.kind === 'Transistor'
 }
 
-export function connectPins(doc: CircuitDocument, from: Endpoint, target: WireTarget, points: Point[]): Wire {
+export function connectPins(doc: CircuitDocument, source: Endpoint, target: WireTarget, points: Point[]): Wire {
+  const from = endpoint(source)
   const to = endpoint(target, true)
   const nodes = new Map(doc.nodes.map(n => [n.id, n]))
   checkPins(nodes, from, to)
@@ -610,16 +611,27 @@ export function topology(doc: CircuitDocument): EngineCircuit {
   if (!doc.nodes.some(usesElectricalNets)) return { nodes, wires: doc.wires.map(({ from, to }) => ({ from, to })) }
 
   const byId = new Map(doc.nodes.map(n => [n.id, n]))
+  function internalId(base: string) {
+    let id = base
+    while (byId.has(id)) id = '#' + id
+    return id
+  }
   const wires: EngineCircuit['wires'] = []
   for (const net of electricalNets(byId, doc.wires)) {
-    if (!net.drivers.length) continue
     let driver = net.drivers[0]
-    if (net.drivers.length > 1) {
+    if (!driver) {
+      const tunnels = net.sinks.filter(e => byId.get(e.node)!.kind === 'Tunnel')
+      if (tunnels.length === net.sinks.length) continue
+      // A pin wired to an undriven tunnel reads X even when it has a different disconnected default.
+      const id = internalId('@undriven:' + tunnels.map(e => e.node).sort()[0])
+      const width = net.width!
+      nodes.push({ id, kind: 'Input', width, value: 'X'.repeat(width) })
+      driver = { node: id, pin: 0 }
+    } else if (net.drivers.length > 1) {
       // Sort to preserve resolver identity and pin assignments on reorder or reroute.
       net.drivers.sort((a, b) => a.node < b.node ? -1 : a.node > b.node ? 1 : 0)
       // One physical drain belongs to exactly one net, even when it has many wires.
-      let id = '@resolved:' + net.drivers[0].node
-      while (byId.has(id)) id = '#' + id
+      const id = internalId('@resolved:' + net.drivers[0].node)
       nodes.push({ id, kind: 'Resolved Net', width: net.width!, inputCount: net.drivers.length })
       net.drivers.forEach((from, pin) => wires.push({ from, to: { node: id, pin } }))
       driver = { node: id, pin: 0 }

@@ -724,6 +724,34 @@ await withBrowser(async (page, _version, origin) => {
     'copy from the visible outgoing circuit replaces the previous clipboard');
   assert.equal(transferred.wires.length, parallels.wires.length);
 
+  await page.goto(origin + '/?example=rom-to-ram');
+  await signal('out', '00000000');
+  await click(336, 120);
+  await el('#edit-memory').click();
+  const memoryDialog = el('#memory-dialog');
+  const memoryWords = el('#memory-words');
+  await memoryWords.fill('0: 42');
+  await holdReply();
+  await memoryDialog.getByRole('button', { name: 'Apply' }).click();
+  await replyHeld();
+  await page.keyboard.press('Escape');
+  assert(await memoryDialog.isVisible(), 'Escape cannot discard a memory edit already being applied');
+  assert(await memoryDialog.getByRole('button', { name: 'Cancel' }).isDisabled());
+  assert.equal(await memoryWords.isEditable(), false, 'new keystrokes cannot be silently lost during Apply');
+  await releaseReply();
+  await memoryDialog.waitFor({ state: 'hidden' });
+  await textIs('#component-signal', '01000010');
+  await el('#edit-memory').click();
+  assert(await memoryWords.isEditable());
+  await memoryWords.fill('0: FF');
+  await composing('ㅎ');
+  await page.keyboard.press('Escape');
+  assert(await memoryDialog.isVisible(), 'cancelling IME composition preserves the memory draft');
+  await composing('');
+  await page.keyboard.press('Escape');
+  await memoryDialog.waitFor({ state: 'hidden' });
+  assert.equal((await save()).nodes.find(n => n.kind === 'ROM').contents[0], '01000010');
+
   // The 2 Hz selector gives one edge every 500 ms including the Worker's time.
   const clockOrigin = Date.UTC(2025, 0, 1);
   await page.clock.install({ time: clockOrigin });

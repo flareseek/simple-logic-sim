@@ -2596,3 +2596,135 @@ fn edited_clear_samples_the_settled_level_of_a_new_control_path() {
         }
     }
 }
+
+#[test]
+fn an_input_change_during_an_edited_wave_does_not_clock_storage() {
+    let nodes = vec![
+        input("data", "1"),
+        input("low", "0"),
+        input("high", "1"),
+        input("spare", "0"),
+        node("q", "Flip-Flop", 1),
+    ];
+    let mut wires = vec![wire("data", 0, "q", 0), wire("low", 0, "q", 1)];
+    let mut run = Run::new(nodes.clone(), wires.clone());
+    run.settle(1);
+
+    wires[1] = wire("high", 0, "q", 1);
+    run.sim = run
+        .sim
+        .edited(&json!({"nodes":nodes,"wires":wires}).to_string())
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&run.sim.advance(1)).unwrap()["status"],
+        "running"
+    );
+    run.set("spare", "1");
+    assert_eq!(run.settle(1).0["status"], "stable");
+    assert_eq!(run.value("q"), "0");
+
+    run.set("high", "0");
+    run.settle(1);
+    run.set("high", "1");
+    run.settle(1);
+    assert_eq!(run.value("q"), "1");
+}
+
+#[test]
+fn oscillation_diagnostics_follow_ram_data_only_when_the_loop_writes_memory() {
+    for (address, we, members) in [
+        ("osc", "0", json!(["osc"])),
+        ("zero", "1", json!(["osc", "ram", "data"])),
+    ] {
+        let mut run = Run::new(
+            vec![
+                input("run", "0"),
+                input("zero", "0"),
+                node("osc", "NAND", 1),
+                json!({"id":"ram","kind":"RAM","width":1,"addressBits":1,"contents":{"1":"1"}}),
+                node("data", "NOT", 1),
+                input("we", we),
+            ],
+            vec![
+                wire("run", 0, "osc", 0),
+                wire("osc", 0, "osc", 1),
+                wire(address, 0, "ram", 0),
+                wire("osc", 0, "ram", 2),
+                wire("ram", 0, "data", 0),
+                wire("data", 0, "ram", 1),
+                wire("we", 0, "ram", 3),
+            ],
+        );
+        assert_eq!(run.settle(1).0["status"], "stable");
+        run.set("run", "1");
+        let report = run.settle(1).0;
+        assert_eq!(report["status"], "oscillating");
+        assert_eq!(report["loopNodes"], members, "WE={we}");
+    }
+}
+
+#[test]
+fn editing_a_ram_data_wire_preserves_a_latch_on_the_address_bus() {
+    let mut nodes = vec![
+        input("set", "1"),
+        input("zero", "0"),
+        node("addr", "OR", 1),
+        json!({"id":"ram","kind":"RAM","width":1,"addressBits":1,"contents":{"1":"1"}}),
+    ];
+    let mut wires = vec![
+        wire("set", 0, "addr", 0),
+        wire("ram", 0, "addr", 1),
+        wire("addr", 0, "ram", 0),
+        wire("zero", 0, "ram", 1),
+    ];
+    let mut run = Run::new(nodes.clone(), wires.clone());
+    run.settle(1);
+    nodes[0]["value"] = json!("0");
+    run.set("set", "0");
+    run.settle(1);
+    assert_eq!(run.value("addr"), "1");
+
+    wires[3] = wire("addr", 0, "ram", 1);
+    run.sim = run
+        .sim
+        .edited(&json!({"nodes":nodes,"wires":wires}).to_string())
+        .unwrap();
+    assert_eq!(run.settle(1).0["status"], "stable");
+    assert_eq!(run.value("addr"), "1");
+}
+
+#[test]
+fn ram_writes_on_one_lane_do_not_make_another_lanes_readback_oscillate() {
+    let mut run = Run::new(
+        vec![
+            input("run", "0"),
+            input("one", "1"),
+            node("osc", "NAND", 1),
+            json!({"id":"toggle","kind":"Flip-Flop","width":1,"flipFlopType":"t"}),
+            json!({"id":"ram","kind":"RAM","width":2,"addressBits":1,"contents":{"1":"10"}}),
+            node("split", "Splitter", 2),
+            node("join", "Joiner", 2),
+            node("buffer", "OR", 1),
+        ],
+        vec![
+            wire("run", 0, "osc", 0),
+            wire("osc", 0, "osc", 1),
+            wire("one", 0, "toggle", 0),
+            wire("osc", 0, "toggle", 1),
+            wire("osc", 0, "ram", 0),
+            wire("osc", 0, "ram", 2),
+            wire("one", 0, "ram", 3),
+            wire("ram", 0, "split", 0),
+            wire("toggle", 0, "join", 0),
+            wire("join", 0, "ram", 1),
+            wire("split", 1, "buffer", 0),
+            wire("split", 1, "buffer", 1),
+            wire("buffer", 0, "join", 1),
+        ],
+    );
+    assert_eq!(run.settle(1).0["status"], "stable");
+    run.set("run", "1");
+    let report = run.settle(1).0;
+    assert_eq!(report["status"], "oscillating");
+    assert_eq!(report["loopNodes"], json!(["osc"]));
+}

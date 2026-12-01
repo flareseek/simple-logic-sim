@@ -334,12 +334,29 @@ test('tunnel labels are exact and unnamed terminals only connect through physica
     component('g', 'NOT'), tunnel('a', 'Q'), tunnel('b', 'Q'),
     tunnel('lower', 'q'), tunnel('empty', ''), tunnel('alsoEmpty', ''), component('q', 'Output'),
   ], wires: [line('g', 'a'), line('b', 'g'), line('lower', 'q'), line('a', 'empty')] }
-  let compiled = topology(validateDocument(doc))
-  assert.deepEqual(compiled.wires.map(w => w.to.node).sort(), ['a', 'b', 'empty', 'g'])
-  assert(compiled.wires.every(w => w.from.node === 'g'), 'feedback returns directly to the gate')
+  const drivenByGate = () => topology(validateDocument(doc)).wires
+    .filter(w => w.from.node === 'g').map(w => w.to.node).sort()
+  assert.deepEqual(drivenByGate(), ['a', 'b', 'empty', 'g'], 'feedback returns directly to the gate')
   doc.nodes[2].label = 'new'
-  compiled = topology(validateDocument(doc))
-  assert.deepEqual(compiled.wires.map(w => w.to.node).sort(), ['a', 'empty'])
+  assert.deepEqual(drivenByGate(), ['a', 'empty'])
+})
+
+test('an undriven tunnel supplies its unknown reading to wired register controls and transistor sources', () => {
+  const doc = { ...circuit(), nodes: [
+    tunnel('en', 'ENABLE'), tunnel('clr', 'ENABLE'), component('r', 'Register'),
+    tunnel('bus', 'DATA', 4), component('t', 'Transistor', 4), component('observe', 'Probe'),
+  ], wires: [line('en', 'r', 0, 2), line('clr', 'r', 0, 3), line('bus', 't'), line('bus', 'observe')] }
+  const compiled = topology(validateDocument(doc))
+  function source(node, pin = 0) {
+    const wire = compiled.wires.find(w => w.to.node === node && w.to.pin === pin)
+    return compiled.nodes.find(n => n.id === wire?.from.node)
+  }
+  assert.equal(source('r', 2)?.value, 'X')
+  assert.equal(source('r', 3), source('r', 2))
+  assert.equal(source('t')?.value, 'XXXX')
+  assert.equal(source('observe'), source('t'))
+  assert.equal(source('t', 1), undefined)
+  assert.deepEqual(validateDocument(doc).wires, doc.wires)
 })
 
 test('physical tunnel links join named nets transitively regardless of wire direction and order', () => {
@@ -452,6 +469,19 @@ test('a drain-to-drain wire preserves its side and remains distinct from a sourc
   assert.throws(() => connectPins(doc, endpoint('b'), drain('b'), []), /itself|same/i)
   assert.throws(() => connectPins(doc, endpoint('a'), drain('i'), []), /drain|transistor|output/i)
   assert.throws(() => connectPins(doc, endpoint('i'), drain('b'), []), /drain|transistor|output/i)
+})
+
+test('a wire cannot silently reinterpret an explicitly selected input as its source', () => {
+  const doc = { ...circuit(), nodes: [component('ff', 'Flip-Flop'), component('out', 'Output')] }
+  const to = endpoint('out')
+  const source = side => ({ ...endpoint('ff'), side })
+  for (const side of ['in', 'east', null]) {
+    assert.throws(() => validateDocument({ ...doc, wires: [{ from: source(side), to, points: [] }] }), /side|output/i)
+    assert.throws(() => connectPins(doc, source(side), to, []), /side|output/i)
+  }
+  const expected = line('ff', 'out')
+  assert.deepEqual(connectPins(doc, source('out'), to, []), expected)
+  assert.deepEqual(validateDocument({ ...doc, wires: [{ ...expected, from: source('out') }] }).wires, [expected])
 })
 
 test('transistor sharing checks every driver and bus width, including connections through probes', () => {
