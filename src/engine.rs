@@ -2,6 +2,7 @@ use crate::circuit::{Circuit, ExtensionType, Kind};
 use crate::signal::Signal;
 use serde::Serialize;
 use serde::ser::{SerializeMap, Serializer};
+use std::collections::HashMap;
 
 /// One checkpoint for Brent's cycle detection. Updating the distance on pin
 /// writes gives exact comparisons without hashing or copying every wave.
@@ -11,6 +12,7 @@ struct Checkpoint {
     count: usize,
     different: usize,
     changed_bits: Vec<u128>,
+    changed_known: HashMap<usize, u128>,
     period_limit: u64,
     age: u64,
 }
@@ -23,12 +25,17 @@ impl Checkpoint {
             count,
             different: 0,
             changed_bits: vec![0; levels.len()],
+            changed_known: HashMap::new(),
             period_limit,
             age: 0,
         }
     }
     fn write(&mut self, slot: usize, old: Signal, new: Signal) {
-        self.changed_bits[slot] |= (old.known ^ new.known) | (old.ones ^ new.ones);
+        let known = old.known ^ new.known;
+        self.changed_bits[slot] |= known | (old.ones ^ new.ones);
+        if known != 0 {
+            *self.changed_known.entry(slot).or_default() |= known;
+        }
         if old == self.levels[slot] {
             self.different += 1;
         } else if new == self.levels[slot] {
@@ -231,7 +238,9 @@ impl Engine {
                 && c.count == self.frontier.len()
                 && self.frontier.iter().all(|&i| c.pending[i])
             {
-                self.loop_nodes = self.circuit.oscillating_nodes(&c.changed_bits);
+                self.loop_nodes = self
+                    .circuit
+                    .oscillating_nodes(&c.changed_bits, &c.changed_known);
                 return;
             }
             if c.age < c.period_limit {

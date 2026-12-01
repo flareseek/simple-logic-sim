@@ -641,7 +641,7 @@ impl Circuit {
         }
         let mut old_cycles = HashMap::new();
         if old_groups.contains(&true) {
-            previous.visit_feedback_lanes(&old_bits, |cycle| {
+            previous.visit_feedback_lanes(&old_bits, &|_, _, _| true, |cycle| {
                 old_cycles.extend(cycle.iter().map(|&lane| (lane, cycle[0])));
             });
         }
@@ -649,7 +649,7 @@ impl Circuit {
             let i = self.owners[slot];
             retained[i].map(|j| (previous.nodes[j].first + (slot - self.nodes[i].first), bit))
         };
-        self.visit_feedback_lanes(&new_bits, |cycle| {
+        self.visit_feedback_lanes(&new_bits, &|_, _, _| true, |cycle| {
             let members: HashSet<_> = cycle.iter().copied().collect();
             let retained_feedback = cycle.iter().all(|&(slot, bit)| {
                 let Some((prior_slot, prior_bit)) = old_lane(slot, bit) else {
@@ -849,9 +849,23 @@ impl Circuit {
         false
     }
 
-    pub(crate) fn oscillating_nodes(&self, changed_bits: &[u128]) -> Vec<String> {
+    pub(crate) fn oscillating_nodes(
+        &self,
+        changed_bits: &[u128],
+        changed_known: &HashMap<usize, u128>,
+    ) -> Vec<String> {
         let mut members = vec![false; self.nodes.len()];
-        self.visit_feedback_lanes(changed_bits, |component| {
+        // A known XOR/XNOR input repeated an even number of times cancels out.
+        // A transition to or from X still affects the gate's output certainty.
+        let active_input = |sink: usize, driver: usize, bit: usize| {
+            let node = &self.nodes[sink];
+            !matches!(node.kind, Kind::Xor | Kind::Xnor)
+                || changed_known
+                    .get(&driver)
+                    .is_some_and(|mask| mask & (1 << bit) != 0)
+                || node.inputs.iter().filter(|&&s| s == Some(driver)).count() % 2 != 0
+        };
+        self.visit_feedback_lanes(changed_bits, &active_input, |component| {
             for &(slot, _) in component {
                 members[self.owners[slot]] = true;
             }
@@ -866,7 +880,12 @@ impl Circuit {
 
     /// Find cycles among the selected signal bits. A joiner and splitter can
     /// connect two lanes of one bus without returning a bit to its own lane.
-    fn visit_feedback_lanes(&self, active_bits: &[u128], mut visit: impl FnMut(&[(usize, usize)])) {
+    fn visit_feedback_lanes(
+        &self,
+        active_bits: &[u128],
+        active_input: &impl Fn(usize, usize, usize) -> bool,
+        mut visit: impl FnMut(&[(usize, usize)]),
+    ) {
         let mut lanes = Vec::new();
         let mut first = Vec::with_capacity(active_bits.len());
         for (slot, &changed) in active_bits.iter().enumerate() {
@@ -890,11 +909,15 @@ impl Circuit {
             |i| {
                 let (slot, bit) = lanes[i];
                 self.lane_inputs(slot, bit)
+                    .filter(move |&(_, s, b)| active_input(self.owners[slot], s, b))
                     .filter_map(move |(_, s, b)| lane(s, b))
             },
             |i| {
                 let (slot, bit) = lanes[i];
-                self.sinks[slot].iter().flat_map(move |&(sink, pin)| {
+                let sinks = self.sinks[slot]
+                    .iter()
+                    .filter(move |&&(sink, _)| active_input(sink, slot, bit));
+                sinks.flat_map(move |&(sink, pin)| {
                     let node = &self.nodes[sink];
                     let (out, bits) = match node.kind {
                         Kind::Joiner => (node.first, pin..pin + 1),

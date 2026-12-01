@@ -1047,6 +1047,64 @@ fn downstream_toggler_with_an_inactive_return_path_is_not_an_oscillating_loop() 
 }
 
 #[test]
+fn duplicated_xor_feedback_cannot_make_a_known_follower_an_oscillator() {
+    for budget in [1, 64] {
+        let mut run = Run::new(
+            vec![
+                input("enable", "0"),
+                node("ring", "NAND", 1),
+                gate("follower", "XOR", 1, 3),
+                node("return", "AND", 1),
+            ],
+            vec![
+                wire("enable", 0, "ring", 0),
+                wire("ring", 0, "ring", 1),
+                wire("ring", 0, "follower", 0),
+                wire("return", 0, "follower", 1),
+                wire("return", 0, "follower", 2),
+                wire("enable", 0, "return", 0),
+                wire("follower", 0, "return", 1),
+            ],
+        );
+        assert_eq!(run.settle(budget).0["status"], "stable");
+        assert_eq!(run.value("follower"), "1");
+        run.set("enable", "1");
+        let report = run.settle(budget).0;
+        assert_eq!(report["status"], "oscillating");
+        assert_eq!(report["loopNodes"], json!(["ring"]));
+    }
+}
+
+#[test]
+fn duplicated_xor_feedback_can_propagate_an_oscillating_unknown_bit() {
+    let mut run = Run::new(
+        vec![
+            input("enable", "0"),
+            input("pulse", "0"),
+            gate("q", "XOR", 1, 3),
+            node("return", "AND", 1),
+        ],
+        vec![
+            wire("pulse", 0, "q", 0),
+            wire("return", 0, "q", 1),
+            wire("return", 0, "q", 2),
+            wire("enable", 0, "return", 0),
+            wire("q", 0, "return", 1),
+        ],
+    );
+    run.settle(1);
+    run.set("enable", "1");
+    run.settle(1);
+    assert_eq!(run.value("q"), "0");
+
+    // A one-wave X pulse travels around the two gates after the pulse ends.
+    run.set("pulse", "X");
+    run.sim.advance(1);
+    run.set("pulse", "0");
+    assert_eq!(run.settle(1).0["loopNodes"], json!(["q", "return"]));
+}
+
+#[test]
 fn copying_an_oscillating_bit_to_another_lane_is_not_a_feedback_loop() {
     let mut run = Run::new(
         vec![
