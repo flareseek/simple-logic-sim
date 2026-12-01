@@ -15,6 +15,7 @@ const paths: Record<string, string> = {
   NOT: '<path d="M5 4.5 17 12 5 19.5zm-4 7.5h4m16 0h2"/><circle cx="19" cy="12" r="2"/>',
   Splitter: '<path d="M1 12h7l8-7m-8 7 8 7m-8-7h14M16 5h6m-6 14h6"/><circle cx="8" cy="12" r="1.7" fill="currentColor" stroke="none"/>',
   Joiner: '<path d="M1 5h6l8 7-8 7H1m0-7h22"/><circle cx="15" cy="12" r="1.7" fill="currentColor" stroke="none"/>',
+  'Bit Extender': '<path d="M1 12h4m0-3 6-4h8v14h-8l-6-4zm14 3h4M8 12h8m-3-3 3 3-3 3"/>',
   new: '<path d="M13 3H5v18h14V9z M13 3v6h6M9 15h6m-3-3v6"/>',
   open: '<path d="M3 18V6h6l2 3h9v2 M2 18l3-7h17l-3 8H3z"/>',
   save: '<path d="M4 4h13l3 3v13H4z M8 4v6h8V4M8 20v-7h8v7"/>',

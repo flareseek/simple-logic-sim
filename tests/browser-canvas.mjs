@@ -990,6 +990,56 @@ await withBrowser(async (page) => {
   assert.deepEqual(pixelEditing, { crossesNeighbor: false, body: 'right', centerPin: null,
     centerHandle: null, rightPin: 'right' }, 'wires, selection and handles respect adjacent LED cells')
 
+  const extenderChecks = await page.evaluate(async () => {
+    const { drawNode } = await import('/web/canvas-symbols.ts')
+    const { pins, rotateOffset } = await import('/web/canvas-geometry.ts')
+    const { crossesBody } = await import('/web/wire-routing.ts')
+    const preview = view.placement('Bit Extender', { x: 180, y: 132 }).node
+    const ctx = new OffscreenCanvas(400, 400).getContext('2d', { willReadFrequently: true })
+    const failures = []
+    for (const rotation of [0, 90, 180, 270]) {
+      const node = { ...preview, id: 'ext', label: 'E', inputWidth: 7, width: 31, extensionType: 'input', rotation }
+      const source = { id: 'fill', label: '', kind: 'Input', width: 1, x: 24, y: 252 }
+      const wire = { from: { node: source.id, pin: 0 }, to: { node: node.id, pin: 1 }, points: [] }
+      view.setCircuit({ version: 1, name: '', nodes: [source, node], wires: [wire] })
+      const ends = pins(node), fill = ends.find(p => p.side === 'in' && p.pin === 1)
+      const outward = rotateOffset({ x: 0, y: -1 }, rotation)
+      const output = pins(source)[0]
+      const forward = view.pathToPin({ start: output, path: [output], axis: 'h' }, fill)
+      const reverse = view.pathToPin({ start: fill, path: [fill], axis: 'h' }, output).reverse()
+      for (const path of [view.lines[0].path, forward, reverse]) {
+        const before = path.at(-2), dx = before.x - fill.x, dy = before.y - fill.y
+        if (dx * outward.x + dy * outward.y <= 0 || dx * outward.y !== dy * outward.x ||
+            view.obstacles.some(box => crossesBody(path, box))) failures.push({ rotation, path })
+      }
+      ctx.clearRect(0, 0, 400, 400)
+      const words = []
+      const fillText = ctx.fillText.bind(ctx)
+      ctx.fillText = (text, ...args) => {
+        if (Math.abs(ctx.getTransform().b) < 0.001 && ctx.getTransform().a > 0) words.push(text)
+        fillText(text, ...args)
+      }
+      drawNode(ctx, node, ends, ['0'.repeat(31)], false, false, null)
+      delete ctx.fillText
+      const bounds = view.items.get(node.id).bounds
+      const clipped = ctx.getImageData(0, 0, 400, 400).data.some((channel, i) => {
+        if (i % 4 !== 3 || !channel) return false
+        const x = Math.floor(i / 4) % 400, y = Math.floor(i / 1600)
+        return x < bounds.left || x > bounds.right || y < bounds.top || y > bounds.bottom
+      })
+      if (clipped) failures.push({ rotation, clipped })
+      if (!words.some(word => word.includes('7') && word.includes('31'))) failures.push({ rotation, words })
+      // Every pixel on the fill lead, from the top edge of the symbol to the pin, is painted.
+      for (let d = 21; d <= 36; d++) {
+        if (!ctx.getImageData(node.x + d * outward.x, node.y + d * outward.y, 1, 1).data[3])
+          failures.push({ rotation, gap: d })
+      }
+    }
+    return { preview: [preview.inputWidth, preview.width, preview.extensionType], failures }
+  })
+  assert.deepEqual(extenderChecks, { preview: [8, 16, 'sign'], failures: [] },
+    'the bit extender previews its default widths, shows the conversion upright, and routes along its fill lead')
+
   const overviewColors = await page.evaluate(() => {
     const nodes = Array.from({ length: 1024 }, (_, i) => ({
       id: String(i), x: (i % 32) * 24, y: Math.floor(i / 32) * 24, kind: 'LED', label: '', width: 1,

@@ -1,15 +1,16 @@
 import type { Kind, Endpoint, Point, CircuitDocument, Component, Wire } from './model'
-import { componentScale, MIN_SIZE_PERCENT, MAX_SIZE_PERCENT } from './model'
+import { componentScale, defaultComponentProperties, MIN_SIZE_PERCENT, MAX_SIZE_PERCENT } from './model'
 import {
   GRID,
   LED_SIDE,
   snap,
   same,
   compact,
-  bodyHeight,
   componentBounds,
   selectionBounds,
+  selectionHalfHeight,
   selectionHalfWidth,
+  flipLabelSide,
   tunnelShape,
   verticalPins,
   bendPath,
@@ -129,12 +130,15 @@ function bodyBounds(node: Component, halfWidth: number): Bounds {
 function routingBounds(node: Component): Bounds {
   const box = bodyBounds(node, 48), scale = componentScale(node)
   if (node.kind === 'Tunnel' || node.kind === 'LED') return box
+  const flip = flipLabelSide(node)
+  const before = (flip ? 6 : 24) * scale
+  const after = (flip ? 24 : 6) * scale
   if (verticalPins(node)) {
-    box.left -= 24 * scale
-    box.right += 6 * scale
+    box.left -= before
+    box.right += after
   } else {
-    box.top -= 24 * scale
-    box.bottom += 6 * scale
+    box.top -= before
+    box.bottom += after
   }
   return box
 }
@@ -270,7 +274,7 @@ export class CircuitCanvas {
       } else if (g?.type === 'resize') {
         const node = this.items.get(g.node.id)?.node
         if (!node || !same(node, g.node) || node.kind !== g.node.kind || node.rotation !== g.node.rotation ||
-            componentScale(node) !== componentScale(g.node) || bodyHeight(node) !== bodyHeight(g.node) ||
+            componentScale(node) !== componentScale(g.node) || selectionHalfHeight(node) !== selectionHalfHeight(g.node) ||
             selectionHalfWidth(node) !== selectionHalfWidth(g.node)) {
           this.releaseGesture()
         } else {
@@ -412,17 +416,19 @@ export class CircuitCanvas {
   private makeItem(node: Component): Placed {
     if (node.kind === 'Tunnel' || node.kind === 'LED') return { node, pins: pins(node), bounds: selectionBounds(node) }
     const bounds = componentBounds(node, 60), scale = componentScale(node)
+    const flip = flipLabelSide(node)
     if (verticalPins(node)) {
       // The label sits beside the body; upright pin readouts extend beyond its end.
-      bounds.left -= (12 + Math.min(155, (node.label || node.kind).length * 12)) * scale
-      bounds.right += 60 * scale
+      const labelWidth = 12 + Math.min(155, (node.label || node.kind).length * 12)
+      bounds.left -= (flip ? 18 : labelWidth) * scale
+      bounds.right += (flip ? Math.max(60, labelWidth) : 60) * scale
       bounds.top -= (node.rotation === 270 ? 54 : 14) * scale
       bounds.bottom += (node.rotation === 90 ? 54 : 14) * scale
     } else {
       bounds.left -= (node.rotation === 180 ? 65 : 22) * scale
       bounds.right += (node.rotation === 180 ? 22 : 65) * scale
       bounds.top -= 56 * scale
-      bounds.bottom += 10 * scale
+      bounds.bottom += (node.kind === 'Bit Extender' && node.extensionType === 'input' ? 22 : 10) * scale
     }
     return { node, pins: pins(node), bounds }
   }
@@ -559,13 +565,14 @@ export class CircuitCanvas {
         if (inBox(point, body)) return n
         continue
       }
+      const flip = flipLabelSide(n)
       if (verticalPins(n)) {
         body.left -= 4 * scale
         body.right += 4 * scale
-        if (point.x <= body.left && Math.abs(point.y - n.y) <= 8 * scale) return n
+        if ((flip ? point.x >= body.right : point.x <= body.left) && Math.abs(point.y - n.y) <= 8 * scale) return n
       } else {
-        body.top -= 22 * scale
-        body.bottom += 4 * scale
+        body.top -= (flip ? 4 : 22) * scale
+        body.bottom += (flip ? 22 : 4) * scale
       }
       if (inBox(point, body)) return n
     }
@@ -1097,7 +1104,7 @@ export class CircuitCanvas {
     if (this.tapPreview?.placement.node.kind === kind && same(pos, this.tapPreview.pos))
       return this.tapPreview.placement
     const node: Component = {
-      id: '', kind, label: kind === 'Tunnel' ? '' : kind, width: kind === 'Splitter' || kind === 'Joiner' ? 4 : 1,
+      id: '', kind, label: kind === 'Tunnel' ? '' : kind, ...defaultComponentProperties(kind),
       x: snap(pos.x), y: snap(pos.y),
     }
     if (kind !== 'Probe' && kind !== 'Tunnel') return { node }

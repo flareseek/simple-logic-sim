@@ -75,6 +75,25 @@ test('the low bit is the first numbered splitter and joiner pin', () => {
   }
 })
 
+test('a bit extender keeps the data pins centered and rotates its optional fill pin and lead together', () => {
+  const extender = { id: 'ext', label: 'Extend', kind: 'Bit Extender', inputWidth: 6, width: 13,
+    x: 120, y: 120, sizePercent: 150 }
+  for (const [rotation, west, north, east] of [
+    [0, [57, 120], [120, 66], [183, 120]], [90, [120, 57], [174, 120], [120, 183]],
+    [180, [183, 120], [120, 174], [57, 120]], [270, [120, 183], [66, 120], [120, 57]],
+  ]) {
+    for (const extensionType of ['zero', 'one', 'sign', 'input']) {
+      const node = { ...extender, rotation, extensionType }
+      const ends = pins(node), box = selectionBounds(node)
+      const expected = [['in', 0, 6, ...west, rotation]]
+      if (extensionType === 'input') expected.push(['in', 1, 1, ...north, (rotation + 90) % 360])
+      expected.push(['out', 0, 13, ...east, rotation])
+      assert.deepEqual(ends.map(p => [p.side, p.pin, p.width, p.x, p.y, p.rotation ?? 0]), expected)
+      for (const p of ends) assert(box.left < p.x && p.x < box.right && box.top < p.y && p.y < box.bottom)
+    }
+  }
+})
+
 test('both tunnel wiring roles share a single physical tip through all four rotations', () => {
   const node = { id: 'net', label: 'DATA', kind: 'Tunnel', width: 8, x: 120, y: 120, sizePercent: 150 }
   for (const [rotation, x, y] of [[0, 48, 120], [90, 120, 78], [180, 192, 120], [270, 120, 162]]) {

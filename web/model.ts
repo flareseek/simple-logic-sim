@@ -14,8 +14,17 @@ export const kinds = [
   'XNOR',
   'Splitter',
   'Joiner',
+  'Bit Extender',
 ] as const
 export type Kind = (typeof kinds)[number]
+export const extensionTypes = ['zero', 'one', 'sign', 'input'] as const
+export type ExtensionType = (typeof extensionTypes)[number]
+export const BIT_EXTENDER_DEFAULTS = { width: 16, inputWidth: 8, extensionType: 'sign' } as const
+
+export function defaultComponentProperties(kind: Kind) {
+  if (kind === 'Bit Extender') return BIT_EXTENDER_DEFAULTS
+  return { width: kind === 'Splitter' || kind === 'Joiner' ? 4 : 1 }
+}
 export type Rotation = 0 | 90 | 180 | 270
 const multiInputGates = new Set<Kind>(['AND', 'OR', 'NAND', 'NOR', 'XOR', 'XNOR'])
 
@@ -35,6 +44,8 @@ export interface Component extends Point {
   id: string
   kind: Kind
   width: number
+  inputWidth?: number
+  extensionType?: ExtensionType
   inputCount?: number
   sizePercent?: number
   rotation?: Rotation
@@ -96,6 +107,10 @@ export function pinWidths(node: Component, side: 'from' | 'to'): number[] {
   }
   if (kind === 'Input' || kind === 'Clock') return []
   if (kind === 'Joiner') return Array(width).fill(1)
+  if (kind === 'Bit Extender') {
+    const dataWidth = node.inputWidth ?? BIT_EXTENDER_DEFAULTS.inputWidth
+    return node.extensionType === 'input' ? [dataWidth, 1] : [dataWidth]
+  }
   if (kind === 'NOT' || kind === 'Output' || kind === 'LED' || kind === 'Probe' || kind === 'Splitter') return [width]
   return Array(node.inputCount ?? 2).fill(width)
 }
@@ -284,6 +299,17 @@ export function validateDocument(data: unknown): CircuitDocument {
     )
       throw Error(`Use a width of 1–${MAX_DATA_BITS} bits. Clocks and LEDs have a fixed width of 1 bit.`)
     const node: Component = { id: raw.id, kind, width, label: raw.label, ...point(raw) }
+    if (kind === 'Bit Extender') {
+      const { inputWidth = BIT_EXTENDER_DEFAULTS.inputWidth, extensionType = BIT_EXTENDER_DEFAULTS.extensionType } = raw
+      if (typeof inputWidth !== 'number' || !Number.isInteger(inputWidth) || inputWidth < 1 || inputWidth > MAX_DATA_BITS)
+        throw Error(`Input Bits must be an integer from 1 to ${MAX_DATA_BITS}.`)
+      if (!extensionTypes.includes(extensionType as ExtensionType))
+        throw Error('Invalid Bit Extender extension type. Choose Zero, One, Sign, or Input.')
+      node.inputWidth = inputWidth
+      node.extensionType = extensionType as ExtensionType
+    } else if (raw.inputWidth !== undefined || raw.extensionType !== undefined) {
+      throw Error('Input Bits and Extension Type apply only to a Bit Extender.')
+    }
     if (raw.rotation !== undefined) {
       const r = raw.rotation
       if (r !== 0 && r !== 90 && r !== 180 && r !== 270)
@@ -348,11 +374,15 @@ function simulationWires(doc: CircuitDocument) {
 
 export function topology(doc: CircuitDocument) {
   return {
-    nodes: doc.nodes.map(({ id, kind, width, inputCount, value }) => ({
+    nodes: doc.nodes.map(({ id, kind, width, inputCount, inputWidth, extensionType, value }) => ({
       id,
       kind: kind === 'Tunnel' ? 'Probe' as const : kind,
       width,
       ...(inputCount !== undefined && { inputCount }),
+      ...(kind === 'Bit Extender' && {
+        inputWidth: inputWidth ?? BIT_EXTENDER_DEFAULTS.inputWidth,
+        extensionType: extensionType ?? BIT_EXTENDER_DEFAULTS.extensionType,
+      }),
       ...(kind === 'Input' && { value }),
     })),
     wires: simulationWires(doc),

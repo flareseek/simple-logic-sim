@@ -1,6 +1,6 @@
-import { componentScale, type Component, type Point, type Rotation } from './model'
+import { BIT_EXTENDER_DEFAULTS, componentScale, type Component, type Point, type Rotation } from './model'
 import {
-  baseBodyHeight, LED_SIDE, pinOffsetX, rotateOffset, selectionHalfHeight, selectionHalfWidth, tunnelLabel, tunnelShape, verticalPins, type Pin,
+  baseBodyHeight, flipLabelSide, LED_SIDE, pinOffsetX, rotateOffset, selectionHalfHeight, selectionHalfWidth, tunnelLabel, tunnelShape, verticalPins, type Pin,
 } from './canvas-geometry'
 
 const INK = '#2c4241',
@@ -140,6 +140,30 @@ function bus(ctx: CanvasRenderingContext2D, node: Component) {
     ctx.fillText(String(pin), 0, 0)
     ctx.restore()
   }
+}
+
+function bitExtender(ctx: CanvasRenderingContext2D, node: Component) {
+  ctx.beginPath()
+  ctx.moveTo(-32, -12)
+  ctx.lineTo(-12, -21)
+  ctx.lineTo(32, -21)
+  ctx.lineTo(32, 21)
+  ctx.lineTo(-12, 21)
+  ctx.lineTo(-32, 12)
+  ctx.closePath()
+  ctx.fillStyle = '#f4f8f2'
+  ctx.fill()
+  ctx.stroke()
+  if (node.rotation) ctx.rotate(-node.rotation * Math.PI / 180)
+  const textWidth = verticalPins(node) ? 33 : 56
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  ctx.fillStyle = INK
+  ctx.font = '600 12px ' + MONO
+  ctx.fillText(`${node.inputWidth ?? BIT_EXTENDER_DEFAULTS.inputWidth}→${node.width}`, 0, -6, textWidth)
+  ctx.fillStyle = '#587566'
+  ctx.font = '500 10px ' + SANS
+  ctx.fillText((node.extensionType ?? BIT_EXTENDER_DEFAULTS.extensionType).toUpperCase(), 0, 8, textWidth)
 }
 
 function wideBusText(bits: string): string {
@@ -295,6 +319,10 @@ export function drawNode(
   for (const pin of nodePins) {
     const y = ((pin.x - node.x) * rowAxis.x + (pin.y - node.y) * rowAxis.y) / scale
     const isInput = pin.side === 'in'
+    if (node.kind === 'Bit Extender' && isInput && pin.pin === 1) {
+      trace(ctx, [{ x: 0, y }, { x: 0, y: -21 }])
+      continue
+    }
     const inside =
       node.kind === 'Joiner' || node.kind === 'Splitter'
         ? 31
@@ -312,6 +340,7 @@ export function drawNode(
   const isBus = node.kind === 'Splitter' || node.kind === 'Joiner'
   if (isTerminal) terminal(ctx, node)
   else if (isBus) bus(ctx, node)
+  else if (node.kind === 'Bit Extender') bitExtender(ctx, node)
   else gate(ctx, node.kind, h)
   ctx.restore()
 
@@ -324,12 +353,14 @@ export function drawNode(
 
   ctx.font = '550 11px ' + SANS
   ctx.fillStyle = INK
-  ctx.textAlign = vertical ? 'right' : 'center'
-  ctx.textBaseline = vertical ? 'middle' : 'bottom'
+  const flip = flipLabelSide(node)
+  ctx.textAlign = vertical ? (flip ? 'left' : 'right') : 'center'
+  ctx.textBaseline = vertical ? 'middle' : flip ? 'top' : 'bottom'
   const label = node.label || node.kind
   const labelDistance = h / 2 + (isBus ? 3 : node.kind === 'Probe' ? 2 : 0)
-  const labelX = vertical ? -labelDistance : 0
-  const labelY = vertical ? 0 : -labelDistance
+  const labelOffset = flip ? labelDistance : -labelDistance
+  const labelX = vertical ? labelOffset : 0
+  const labelY = vertical ? 0 : labelOffset
   if (selected || oscillating) {
     // Keep the label legible where the dashed border runs behind it.
     ctx.strokeStyle = PAPER

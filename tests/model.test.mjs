@@ -153,6 +153,39 @@ test('legacy gates keep their two pins and saved document shape', () => {
   assert.deepEqual(topology(doc).nodes[0], { id: 'g', kind: 'XOR', width: 32 })
 })
 
+test('Bit Extender preserves independent pin widths and extension mode in files and engine netlists', () => {
+  const base = component('e', 'Bit Extender', 128)
+  const defaulted = validateDocument({ ...circuit(), nodes: [base] }).nodes[0]
+  assert.deepEqual(pinWidths(defaulted, 'to'), [8])
+  assert.deepEqual(pinWidths(defaulted, 'from'), [128])
+  for (const extensionType of ['zero', 'one', 'sign', 'input']) {
+    const extender = { ...base, inputWidth: 4, extensionType }
+    const nodes = [component('data', 'Input', 4), component('fill', 'Input'), extender, component('q', 'Probe')]
+    const doc = { ...circuit(), nodes, wires: [line('data', 'e'), line('e', 'q')] }
+    assert.deepEqual(pinWidths(extender, 'to'), extensionType === 'input' ? [4, 1] : [4])
+    if (extensionType === 'input') doc.wires.push(connectPins(doc, endpoint('fill'), endpoint('e', 1), []))
+    else assert.throws(() => connectPins(doc, endpoint('fill'), endpoint('e', 1), []), /pin/i)
+    const restored = validateDocument(JSON.parse(JSON.stringify(doc)))
+    assert.deepEqual(restored.nodes[2], extender)
+    assert.equal(restored.nodes[3].width, 128)
+    assert.deepEqual(topology(restored).nodes[2], { id: 'e', kind: 'Bit Extender', width: 128, inputWidth: 4, extensionType })
+  }
+})
+
+test('Bit Extender rejects invalid properties and wrong-width data and fill connections', () => {
+  const extender = { ...component('e', 'Bit Extender', 1), inputWidth: 128, extensionType: 'input' }
+  for (const inputWidth of [0, 129, 2.5, null, '4']) {
+    assert.throws(() => validateDocument({ ...circuit(), nodes: [{ ...extender, inputWidth }] }), /input.*(width|bits)/i)
+  }
+  for (const extensionType of [null, 'bogus', 1]) {
+    assert.throws(() => validateDocument({ ...circuit(), nodes: [{ ...extender, extensionType }] }), /extension/i)
+  }
+  const doc = { ...circuit(), nodes: [component('bit', 'Input'), component('bus', 'Input', 128), extender] }
+  assert.throws(() => connectPins(doc, endpoint('bit'), endpoint('e'), []), /width/i)
+  assert.throws(() => connectPins(doc, endpoint('bus'), endpoint('e', 1), []), /width/i)
+  assert.throws(() => validateDocument({ ...doc, nodes: [{ ...extender, kind: 'AND' }] }), /extender/i)
+})
+
 test('quarter turns persist in the file, rotate each selected part in place and keep the original topology', () => {
   const original = circuit()
   original.nodes[1].x = 276

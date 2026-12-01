@@ -3,7 +3,7 @@ use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "UPPERCASE")]
+#[serde(variant_identifier, rename_all = "UPPERCASE")]
 pub(crate) enum Kind {
     #[serde(rename = "Input")]
     Input,
@@ -25,6 +25,18 @@ pub(crate) enum Kind {
     Splitter,
     #[serde(rename = "Joiner")]
     Joiner,
+    #[serde(rename = "Bit Extender")]
+    BitExtender,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(variant_identifier, rename_all = "lowercase")]
+pub(crate) enum ExtensionType {
+    Zero,
+    One,
+    #[default]
+    Sign,
+    Input,
 }
 
 impl Kind {
@@ -79,7 +91,12 @@ impl Kind {
             == normalize(after.map(|(_, driver)| driver).collect())
     }
 
-    fn inputs(self, width: u8, count: Option<u8>) -> Result<usize, &'static str> {
+    fn inputs(
+        self,
+        width: u8,
+        count: Option<u8>,
+        extension: ExtensionType,
+    ) -> Result<usize, &'static str> {
         if let Some(count) = count {
             if !self.is_gate() || self == Self::Not {
                 return Err("Input count is fixed for this component");
@@ -93,6 +110,7 @@ impl Kind {
             Self::Clock | Self::Input => 0,
             Self::Splitter | Self::Output | Self::Probe | Self::Led | Self::Not => 1,
             Self::Joiner => width.into(),
+            Self::BitExtender => 1 + usize::from(extension == ExtensionType::Input),
             _ => 2,
         })
     }
@@ -110,13 +128,19 @@ struct NodeSpec {
     kind: Kind,
     width: u8,
     value: Option<String>,
-    #[serde(default, rename = "inputCount", deserialize_with = "present_count")]
+    #[serde(default, rename = "inputCount", deserialize_with = "present")]
     input_count: Option<u8>,
+    #[serde(default, rename = "inputWidth", deserialize_with = "present")]
+    input_width: Option<u8>,
+    #[serde(default, rename = "extensionType", deserialize_with = "present")]
+    extension_type: Option<ExtensionType>,
 }
 
-// Missing means the legacy pin layout; a supplied value must be an integer.
-fn present_count<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u8>, D::Error> {
-    u8::deserialize(d).map(Some)
+// Missing settings take their defaults; an explicit null is invalid.
+fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
 }
 
 #[derive(Deserialize)]
@@ -135,12 +159,19 @@ pub(crate) struct Node {
     pub(crate) id: String,
     pub(crate) kind: Kind,
     pub(crate) width: u8,
+    /// Width of input pin zero. The Bit Extender's optional fill pin is always one bit.
+    pub(crate) input_width: u8,
+    pub(crate) extension_type: ExtensionType,
     pub(crate) inputs: Box<[Option<usize>]>,
     pub(crate) first: usize,
     pub(crate) source: Signal,
 }
 
 impl Node {
+    fn same_input_layout(&self, old: &Self) -> bool {
+        self.input_width == old.input_width && self.extension_type == old.extension_type
+    }
+
     pub(crate) fn outputs(&self) -> usize {
         if self.kind == Kind::Splitter {
             self.width.into()
@@ -186,6 +217,26 @@ impl Circuit {
             {
                 return Err(format!("Invalid pin width {} on '{}'", item.width, item.id));
             }
+            if (item.input_width.is_some() || item.extension_type.is_some())
+                && item.kind != Kind::BitExtender
+            {
+                return Err(format!(
+                    "Only a Bit Extender accepts inputWidth or extensionType on '{}'",
+                    item.id
+                ));
+            }
+            let input_width = match item.kind {
+                Kind::BitExtender => item.input_width.unwrap_or(8),
+                Kind::Joiner => 1,
+                _ => item.width,
+            };
+            if !(1..=Signal::MAX_WIDTH).contains(&input_width) {
+                return Err(format!(
+                    "Invalid input width {input_width} on '{}'",
+                    item.id
+                ));
+            }
+            let extension_type = item.extension_type.unwrap_or_default();
             let source = match item.kind {
                 Kind::Input => match item.value {
                     Some(bits) => {
@@ -201,12 +252,14 @@ impl Circuit {
             };
             let inputs = item
                 .kind
-                .inputs(item.width, item.input_count)
+                .inputs(item.width, item.input_count, extension_type)
                 .map_err(|e| format!("{}: {e}", item.id))?;
             let node = Node {
                 id: item.id,
                 kind: item.kind,
                 width: item.width,
+                input_width,
+                extension_type,
                 inputs: vec![None; inputs].into_boxed_slice(),
                 first: owners.len(),
                 source,
@@ -235,11 +288,12 @@ impl Circuit {
             let sink = &mut nodes[target];
             if sink.kind == Kind::Probe {
                 sink.width = width;
+                sink.input_width = width;
             }
-            let input_width = if sink.kind == Kind::Joiner {
+            let input_width = if sink.kind == Kind::BitExtender && wire.to.pin == 1 {
                 1
             } else {
-                sink.width
+                sink.input_width
             };
             let pin = sink
                 .inputs
@@ -337,6 +391,7 @@ impl Circuit {
             let unchanged = retained[i].is_some_and(|j| {
                 let old = &previous.nodes[j];
                 !old_pending[j]
+                    && node.same_input_layout(old)
                     && !self.feedback[i].is_some_and(|g| changed_groups[g])
                     && (!matches!(node.kind, Kind::Input | Kind::Clock)
                         || node.source == old_levels[old.first])
@@ -393,6 +448,7 @@ impl Circuit {
             if let Some(group) = self.feedback[i] {
                 let same = old.is_some_and(|j| {
                     previous.feedback[j].is_some()
+                        && node.same_input_layout(&previous.nodes[j])
                         && node.kind.same_feedback_inputs(
                             previous.feedback_inputs(j),
                             self.feedback_inputs(i),
@@ -454,13 +510,15 @@ impl Circuit {
         }
         // Uniform wiring can reset the whole changed component without
         // expanding wide buses if no source blocks an internal path.
-        let uses_joiner = |c: &Circuit, groups: &[bool]| {
-            c.nodes
-                .iter()
-                .enumerate()
-                .any(|(i, n)| n.kind == Kind::Joiner && c.feedback[i].is_some_and(|g| groups[g]))
+        let uses_mapped_lanes = |c: &Circuit, groups: &[bool]| {
+            c.nodes.iter().enumerate().any(|(i, n)| {
+                matches!(n.kind, Kind::Joiner | Kind::BitExtender)
+                    && c.feedback[i].is_some_and(|g| groups[g])
+            })
         };
-        if blocked.is_empty() && !uses_joiner(self, &changed) && !uses_joiner(previous, &old_groups)
+        if blocked.is_empty()
+            && !uses_mapped_lanes(self, &changed)
+            && !uses_mapped_lanes(previous, &old_groups)
         {
             for (i, node) in self.nodes.iter().enumerate() {
                 if self.feedback[i].is_some_and(|g| changed[g]) {
@@ -535,6 +593,12 @@ impl Circuit {
         let (pins, first_pin, input_bit) = match node.kind {
             Kind::Joiner => (&node.inputs[bit..=bit], bit, 0),
             Kind::Splitter => (&node.inputs[..], 0, slot - node.first),
+            Kind::BitExtender if bit < node.input_width.into() => (&node.inputs[..1], 0, bit),
+            Kind::BitExtender => match node.extension_type {
+                ExtensionType::Zero | ExtensionType::One => (&node.inputs[..0], 0, 0),
+                ExtensionType::Sign => (&node.inputs[..1], 0, usize::from(node.input_width - 1)),
+                ExtensionType::Input => (&node.inputs[1..], 1, 0),
+            },
             _ => (&node.inputs[..], 0, bit),
         };
         pins.iter()
@@ -662,13 +726,28 @@ impl Circuit {
             },
             |i| {
                 let (slot, bit) = lanes[i];
-                self.sinks[slot].iter().filter_map(move |&(sink, pin)| {
+                self.sinks[slot].iter().flat_map(move |&(sink, pin)| {
                     let node = &self.nodes[sink];
-                    match node.kind {
-                        Kind::Joiner => lane(node.first, pin),
-                        Kind::Splitter => lane(node.first + bit, 0),
-                        _ => lane(node.first, bit),
-                    }
+                    let (out, bits) = match node.kind {
+                        Kind::Joiner => (node.first, pin..pin + 1),
+                        Kind::Splitter => (node.first + bit, 0..1),
+                        Kind::BitExtender => {
+                            let in_width = usize::from(node.input_width);
+                            let out_width = usize::from(node.width);
+                            let bits = if pin == 1 {
+                                in_width..out_width
+                            } else if node.extension_type == ExtensionType::Sign
+                                && bit + 1 == in_width
+                            {
+                                bit..out_width
+                            } else {
+                                bit..(bit + 1).min(out_width)
+                            };
+                            (node.first, bits)
+                        }
+                        _ => (node.first, bit..bit + 1),
+                    };
+                    bits.filter_map(move |b| lane(out, b))
                 })
             },
             |component| {

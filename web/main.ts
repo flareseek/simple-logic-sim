@@ -4,7 +4,8 @@ import { closeCanvasMenu, openCanvasMenu, type MenuAction } from './context-menu
 import { icon } from './icons'
 import { exampleDocument } from './examples'
 import {
-  connectPins, emptyCircuit, kinds, MAX_DATA_BITS, MAX_GATE_INPUTS, MAX_SIZE_PERCENT, MIN_SIZE_PERCENT, moveComponents,
+  BIT_EXTENDER_DEFAULTS, connectPins, defaultComponentProperties, emptyCircuit, extensionTypes, kinds,
+  MAX_DATA_BITS, MAX_GATE_INPUTS, MAX_SIZE_PERCENT, MIN_SIZE_PERCENT, moveComponents,
   normalizeValue, pinWidths, rebasePoint, resizeComponent, rotateComponents, supportsInputCount, topology, validateDocument,
 } from './model'
 import type { Component, CircuitDocument, Kind, Point } from './model'
@@ -159,16 +160,15 @@ const view = new CircuitCanvas(el<HTMLCanvasElement>('schematic'), {
     if (!type) return
     const id = newComponentId()
     insertComponents(async () => {
-      const width = type === 'Splitter' || type === 'Joiner' ? 4 : 1
       const label = type === 'Tunnel' ? '' : availableLabel(type, new Set(doc.nodes.map(node => node.label)))
       const n: Component = {
         id,
         kind: type,
-        width,
+        ...defaultComponentProperties(type),
         x,
         y,
         label,
-        ...(type === 'Input' && { value: '0'.repeat(width) }),
+        ...(type === 'Input' && { value: '0' }),
       }
       const next = { ...doc, nodes: [...doc.nodes, n] }
       if (tap) {
@@ -287,7 +287,7 @@ function insertComponents(create: () => Promise<ReadonlySet<string> | undefined>
 const groups: [string, Kind[]][] = [
   ['Inputs & outputs', ['Input', 'Output', 'Clock', 'Probe', 'LED']],
   ['Logic gates', ['AND', 'OR', 'NOT', 'NAND', 'NOR', 'XOR', 'XNOR']],
-  ['Wiring & bus tools', ['Tunnel', 'Splitter', 'Joiner']],
+  ['Wiring & bus tools', ['Tunnel', 'Splitter', 'Joiner', 'Bit Extender']],
 ]
 function renderPalette() {
   const query = el<HTMLInputElement>('search').value.toLowerCase().trim()
@@ -337,27 +337,32 @@ function setComponentSize(id: string, percent: number, center?: Point) {
   })
 }
 
-function editPinConfiguration(id: string, property: 'width' | 'inputCount', value: number) {
+function editPinConfiguration(id: string, property: 'width' | 'inputWidth' | 'inputCount', value: number) {
   void editCurrentDocument(async () => {
     const node = doc.nodes.find(item => item.id === id)
     if (!node) return
-    const isWidth = property === 'width'
+    const isWidth = property !== 'inputCount'
     const minimum = isWidth ? 1 : 2
     const maximum = isWidth ? MAX_DATA_BITS : MAX_GATE_INPUTS
     if (!Number.isInteger(value) || value < minimum || value > maximum) {
-      const label = isWidth ? 'Data Bits' : 'Number of Inputs'
+      const label = {
+        inputWidth: 'Input Bits',
+        width: node.kind === 'Bit Extender' ? 'Output Bits' : 'Data Bits',
+        inputCount: 'Number of Inputs',
+      }[property]
       throw Error(`${label} must be an integer from ${minimum} to ${maximum}.`)
     }
-    if ((node[property] ?? 2) === value) {
+    const current = node[property] ?? (property === 'inputWidth' ? BIT_EXTENDER_DEFAULTS.inputWidth : 2)
+    if (current === value) {
       renderProperties()
       return
     }
-    if (!isWidth) {
+    if (property === 'inputCount') {
       const removed = doc.wires.find(wire => wire.to.node === id && wire.to.pin >= value)
       if (removed) throw Error(`Disconnect input ${removed.to.pin + 1} before reducing Number of Inputs.`)
     }
     const updated = { ...node, [property]: value }
-    if (isWidth && node.kind === 'Input') updated.value = node.value!.slice(-value).padStart(value, '0')
+    if (property === 'width' && node.kind === 'Input') updated.value = node.value!.slice(-value).padStart(value, '0')
     const nodes = doc.nodes.map(item => item.id === id ? updated : item)
     await loadTopology({ ...doc, nodes })
   }, 'topology')
@@ -366,7 +371,8 @@ function editPinConfiguration(id: string, property: 'width' | 'inputCount', valu
 function renderProperties() {
   const panel = el('properties')
   const n = selected.size === 1 ? doc.nodes.find((node) => selected.has(node.id)) : undefined
-  const showSignal = n && (n.kind === 'LED' || (n.width > 32 &&
+  const extender = n?.kind === 'Bit Extender'
+  const showSignal = n && (extender || n.kind === 'LED' || (n.width > 32 &&
     (supportsInputCount(n.kind) || n.kind === 'NOT' || n.kind === 'Joiner' || n.kind === 'Tunnel')))
   const signal = el<HTMLOutputElement>('component-signal')
   el('selected-signal').hidden = !showSignal
@@ -378,6 +384,10 @@ function renderProperties() {
       panel.querySelector('small')!.textContent = n.width + '-bit component'
       displayField('component-label', n.label)
       displayField('component-width', String(n.width))
+      if (extender) {
+        displayField('component-input-width', String(n.inputWidth ?? BIT_EXTENDER_DEFAULTS.inputWidth))
+        el<HTMLSelectElement>('component-extension-type').value = n.extensionType ?? BIT_EXTENDER_DEFAULTS.extensionType
+      }
       displayField('component-size', String(n.sizePercent ?? 100))
       if (supportsInputCount(n.kind)) displayField('component-input-count', String(n.inputCount ?? 2))
       if (n.kind === 'Input') displayField('component-value', n.value!)
@@ -413,7 +423,9 @@ function renderProperties() {
       ? ' list="tunnel-names" aria-describedby="tunnel-hint"><datalist id="tunnel-names"></datalist>' +
         '<p class="field-note" id="tunnel-hint">Tunnels with the same label and Data Bits share a signal. Labels are case-sensitive.</p>'
       : '>') +
-    `<label for="component-width">Data Bits</label><input id="component-width" type="number" min="1" max="${MAX_DATA_BITS}" step="1">` +
+    (extender ? `<label for="component-input-width">Input Bits</label><input id="component-input-width" type="number" min="1" max="${MAX_DATA_BITS}" step="1">` : '') +
+    `<label for="component-width">${extender ? 'Output Bits' : 'Data Bits'}</label><input id="component-width" type="number" min="1" max="${MAX_DATA_BITS}" step="1">` +
+    (extender ? '<label for="component-extension-type">Extension Type</label><select id="component-extension-type"></select>' : '') +
     (n.kind === 'Probe' ? '<p class="field-note">Follows the connected signal’s width.</p>' : '') +
     (supportsInputCount(n.kind)
       ? `<label for="component-input-count">Number of Inputs</label><input id="component-input-count" type="number" min="2" max="${MAX_GATE_INPUTS}" step="1">`
@@ -466,6 +478,25 @@ function renderProperties() {
   displayField('component-width', String(n.width))
   width.disabled = n.kind === 'Clock' || n.kind === 'Probe' || n.kind === 'LED'
   width.onchange = () => editPinConfiguration(n.id, 'width', width.valueAsNumber)
+  if (extender) {
+    const inputWidth = el<HTMLInputElement>('component-input-width')
+    inputWidth.value = String(n.inputWidth ?? BIT_EXTENDER_DEFAULTS.inputWidth)
+    inputWidth.onchange = () => editPinConfiguration(n.id, 'inputWidth', inputWidth.valueAsNumber)
+    const mode = el<HTMLSelectElement>('component-extension-type')
+    for (const type of extensionTypes) mode.add(new Option(type[0].toUpperCase() + type.slice(1), type))
+    mode.value = n.extensionType ?? BIT_EXTENDER_DEFAULTS.extensionType
+    mode.onchange = () => {
+      const extensionType = extensionTypes[mode.selectedIndex]
+      void editCurrentDocument(async () => {
+        const target = doc.nodes.find(node => node.id === n.id)
+        if (!target || target.extensionType === extensionType) return
+        if (extensionType !== 'input' && doc.wires.some(w => w.to.node === n.id && w.to.pin === 1))
+          throw Error('Disconnect the fill input before changing Extension Type.')
+        const nodes = doc.nodes.map(node => node === target ? { ...node, extensionType } : node)
+        await loadTopology({ ...doc, nodes })
+      }, 'topology')
+    }
+  }
   if (supportsInputCount(n.kind)) {
     const count = el<HTMLInputElement>('component-input-count')
     displayField('component-input-count', String(n.inputCount ?? 2))

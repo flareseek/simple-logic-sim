@@ -1,4 +1,4 @@
-use crate::circuit::{Circuit, Kind, Node};
+use crate::circuit::{Circuit, ExtensionType, Kind, Node};
 use crate::signal::Signal;
 use serde::Serialize;
 use serde::ser::{SerializeMap, Serializer};
@@ -66,7 +66,12 @@ impl Engine {
             .nodes
             .iter()
             .enumerate()
-            .filter(|(_, n)| matches!(n.kind, Kind::Input | Kind::Clock))
+            .filter(|(_, n)| {
+                matches!(n.kind, Kind::Input | Kind::Clock)
+                    || (n.kind == Kind::BitExtender
+                        && n.width > n.input_width
+                        && matches!(n.extension_type, ExtensionType::Zero | ExtensionType::One))
+            })
             .map(|(i, _)| i)
             .collect();
         let mut pending = vec![false; n];
@@ -291,6 +296,16 @@ fn evaluate(node: &Node, levels: &[Signal], staged: &mut Vec<(usize, Signal)>) {
         Kind::Nor => fold_inputs(Signal::or).invert(),
         Kind::Xor => fold_inputs(Signal::xor),
         Kind::Xnor => fold_inputs(Signal::xor).invert(),
+        Kind::BitExtender => {
+            let data = input(0);
+            let fill = match node.extension_type {
+                ExtensionType::Zero => Signal::ZERO,
+                ExtensionType::One => Signal::ZERO.invert(),
+                ExtensionType::Sign => data.bit(usize::from(node.input_width - 1)),
+                ExtensionType::Input => input(1),
+            };
+            data.resize(node.input_width, node.width, fill)
+        }
         Kind::Splitter => {
             let bus = input(0);
             for i in 0..node.outputs() {

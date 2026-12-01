@@ -11,6 +11,9 @@ fn input(id: &str, bits: &str) -> Value {
 fn gate(id: &str, kind: &str, width: u8, input_count: u8) -> Value {
     json!({ "id": id, "kind": kind, "width": width, "inputCount": input_count })
 }
+fn extender(id: &str, input_width: u8, width: u8, mode: &str) -> Value {
+    json!({ "id": id, "kind": "Bit Extender", "width": width, "inputWidth": input_width, "extensionType": mode })
+}
 fn wire(a: &str, p: usize, b: &str, q: usize) -> Value {
     json!({ "from": { "node": a, "pin": p }, "to": { "node": b, "pin": q } })
 }
@@ -48,6 +51,173 @@ impl Run {
     }
     fn set(&mut self, id: &str, bits: &str) {
         self.sim.set_input(id, bits).unwrap();
+    }
+}
+
+#[test]
+fn bit_extender_preserves_low_lanes_and_replicates_the_selected_fill() {
+    for (mode, data, fill, expected) in [
+        ("zero", "1X0", "1", "0001X0"),
+        ("one", "0X1", "0", "1110X1"),
+        ("sign", "1X0", "0", "1111X0"),
+        ("sign", "0X1", "1", "0000X1"),
+        ("sign", "X01", "1", "XXXX01"),
+        ("input", "X01", "0", "000X01"),
+        ("input", "1X0", "1", "1111X0"),
+        ("input", "1X0", "X", "XXX1X0"),
+    ] {
+        let mut wires = vec![wire("data", 0, "ext", 0)];
+        if mode == "input" {
+            wires.push(wire("fill", 0, "ext", 1));
+        }
+        let mut run = Run::new(
+            vec![
+                input("data", data),
+                input("fill", fill),
+                extender("ext", 3, 6, mode),
+            ],
+            wires,
+        );
+        assert_eq!(run.settle(1).0["status"], "stable");
+        assert_eq!(run.value("ext"), expected, "{mode}");
+        if mode == "input" {
+            run.set("fill", "1");
+            run.settle(1);
+            assert_eq!(run.value("ext"), format!("111{data}"));
+        }
+    }
+}
+
+#[test]
+fn bit_extender_uses_eight_input_bits_and_sign_fill_by_default() {
+    let mut run = Run::new(
+        vec![input("data", "1X011010"), node("ext", "Bit Extender", 10)],
+        vec![wire("data", 0, "ext", 0)],
+    );
+    run.settle(1);
+    assert_eq!(run.value("ext"), "111X011010");
+}
+
+#[test]
+fn bit_extender_handles_cold_floating_inputs_and_full_width_masks() {
+    let mut run = Run::new(
+        vec![
+            extender("zero", 1, 128, "zero"),
+            extender("one", 1, 128, "one"),
+            input("wide", &format!("{}X01", "1".repeat(125))),
+            extender("low", 128, 3, "input"),
+            extender("same", 3, 3, "input"),
+            input("fill", "X"),
+        ],
+        vec![
+            wire("wide", 0, "low", 0),
+            wire("fill", 0, "low", 1),
+            wire("low", 0, "same", 0),
+        ],
+    );
+    run.settle(1);
+    assert_eq!(run.value("zero"), format!("{}X", "0".repeat(127)));
+    assert_eq!(run.value("one"), format!("{}X", "1".repeat(127)));
+    assert_eq!(run.value("low"), "X01");
+    assert_eq!(run.value("same"), "X01");
+}
+
+#[test]
+fn bit_extender_validates_settings_and_individual_pin_widths() {
+    let parse = |nodes: Vec<Value>, wires: Vec<Value>| {
+        Simulator::new(&json!({ "nodes": nodes, "wires": wires }).to_string())
+    };
+    let mut invalid_kind = node("ext", "Bit Extender", 8);
+    invalid_kind["kind"] = json!({"Bit Extender": null});
+    assert!(parse(vec![invalid_kind], vec![]).is_err());
+    for (key, invalid) in [
+        ("extensionType", json!("other")),
+        ("extensionType", json!({"zero": null})),
+        ("extensionType", Value::Null),
+        ("inputWidth", json!(0)),
+        ("inputWidth", json!(129)),
+        ("inputWidth", json!(1.5)),
+        ("inputWidth", Value::Null),
+        ("inputWidth", json!("3")),
+    ] {
+        let mut spec = node("ext", "Bit Extender", 8);
+        spec[key] = invalid;
+        assert!(parse(vec![spec.clone()], vec![]).is_err(), "{spec}");
+    }
+    for (key, value) in [("extensionType", json!("sign")), ("inputWidth", json!(2))] {
+        let mut spec = node("gate", "AND", 2);
+        spec[key] = value;
+        assert!(parse(vec![spec.clone()], vec![]).is_err(), "{spec}");
+    }
+    for (mode, pin, bits) in [
+        ("one", 1, "1"),
+        ("input", 1, "11"),
+        ("input", 0, "111"),
+        ("input", 2, "1"),
+    ] {
+        assert!(
+            parse(
+                vec![extender("ext", 2, 3, mode), input("src", bits)],
+                vec![wire("src", 0, "ext", pin)]
+            )
+            .is_err()
+        );
+    }
+}
+
+#[test]
+fn bit_extender_feedback_can_return_through_a_replicated_high_bit() {
+    for (mode, feedback_pin) in [("sign", 0), ("input", 1)] {
+        let mut run = Run::new(
+            vec![
+                input("en", "0"),
+                node("osc", "NAND", 1),
+                extender("ext", 1, 128, mode),
+                node("split", "Splitter", 128),
+            ],
+            vec![
+                wire("en", 0, "osc", 0),
+                wire("osc", 0, "ext", feedback_pin),
+                wire("ext", 0, "split", 0),
+                wire("split", 127, "osc", 1),
+            ],
+        );
+        assert_eq!(run.settle(4).0["status"], "stable");
+        run.set("en", "1");
+        let report = run.settle(4).0;
+        assert_eq!(report["status"], "oscillating");
+        assert_eq!(report["loopNodes"], json!(["osc", "ext", "split"]));
+    }
+}
+
+#[test]
+fn editing_bit_extender_fill_preserves_existing_loops_and_resets_new_ones() {
+    for (return_bit, expected) in [(0, "00"), (1, "XX")] {
+        let mut nodes = vec![
+            input("enable", "0"),
+            node("held", "AND", 1),
+            extender("ext", 1, 2, "zero"),
+            node("split", "Splitter", 2),
+        ];
+        let wires = vec![
+            wire("enable", 0, "held", 0),
+            wire("split", return_bit, "held", 1),
+            wire("held", 0, "ext", 0),
+            wire("ext", 0, "split", 0),
+        ];
+        let mut run = Run::new(nodes.clone(), wires.clone());
+        run.settle(1);
+        run.set("enable", "1");
+        run.settle(1);
+        assert_eq!(run.value("ext"), "00");
+        nodes[0]["value"] = json!("1");
+        nodes[2]["extensionType"] = json!("sign");
+        run.sim = run
+            .sim
+            .edited(&json!({"nodes":nodes, "wires":wires}).to_string())
+            .unwrap();
+        assert_eq!(run.settle(1).0["status"], "stable");
+        assert_eq!(run.value("ext"), expected);
     }
 }
 

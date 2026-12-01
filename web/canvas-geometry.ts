@@ -3,6 +3,7 @@ export { translatedWirePoints } from './model.ts'
 
 export const GRID = 12
 export const LED_SIDE = 18
+const EXTENDER_FILL_OFFSET = 3 * GRID
 export const snap = (n: number) => Math.round(n / GRID) * GRID
 export const same = (a: Point, b: Point) => a.x === b.x && a.y === b.y
 export type Side = 'in' | 'out'
@@ -52,6 +53,12 @@ export function verticalPins(node: Component): boolean {
   return node.rotation === 90 || node.rotation === 270
 }
 
+/** Keep the label and its routing clearance on the side opposite the extender's fill pin. */
+export function flipLabelSide(node: Component): boolean {
+  return node.kind === 'Bit Extender' && node.extensionType === 'input' &&
+    (!node.rotation || node.rotation === 270)
+}
+
 /** Dimensions in the pin's coordinate system. The name always reads horizontally. */
 export function tunnelShape(node: Component) {
   let textWidth = 0
@@ -88,6 +95,8 @@ export function selectionBounds(node: Component): Bounds {
 }
 
 export function selectionHalfHeight(node: Component): number {
+  if (node.kind === 'Bit Extender' && node.extensionType === 'input')
+    return EXTENDER_FILL_OFFSET + SELECTION_VERTICAL_PADDING
   return node.kind === 'LED' ? GRID : baseBodyHeight(node) / 2 + SELECTION_VERTICAL_PADDING
 }
 
@@ -124,21 +133,21 @@ export function pins(node: Component): Pin[] {
   const scale = componentScale(node)
   for (const side of ['in', 'out'] as const) {
     const widths = pinWidths(node, side === 'in' ? 'to' : 'from')
-    const x = pinOffsetX(node, side) * scale
-    // The two connection roles of a tunnel lead away from the same physical tip.
-    const rotation = node.kind === 'Tunnel' && side === 'out'
-      ? (((node.rotation ?? 0) + 180) % 360) as Rotation : node.rotation
+    const x = pinOffsetX(node, side)
     for (const [pin, width] of widths.entries()) {
-      const offset = rotateOffset({
-        x, y: (pin - (widths.length - 1) / 2) * 24 * scale,
-      }, node.rotation)
+      const fill = node.kind === 'Bit Extender' && side === 'in' && pin === 1
+      const y = node.kind === 'Bit Extender' ? 0 : (pin - (widths.length - 1) / 2) * 24
+      const offset = rotateOffset(fill ? { x: 0, y: -EXTENDER_FILL_OFFSET } : { x, y }, node.rotation)
+      // The router takes the heading into an input or out of an output.
+      const turn = fill ? 90 : node.kind === 'Tunnel' && side === 'out' ? 180 : 0
+      const rotation = (((node.rotation ?? 0) + turn) % 360) as Rotation
       result.push({
         side,
         pin,
         width,
         node: node.id,
-        x: node.x + offset.x,
-        y: node.y + offset.y,
+        x: node.x + offset.x * scale,
+        y: node.y + offset.y * scale,
         ...(rotation && { rotation }),
       })
     }

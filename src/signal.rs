@@ -62,6 +62,15 @@ impl Signal {
         }
     }
 
+    pub(crate) fn resize(self, input_width: u8, output_width: u8, fill: Self) -> Self {
+        let low = Self::zero(input_width.min(output_width)).known;
+        let high = Self::zero(output_width).known & !low;
+        Self {
+            known: (self.known & low) | if fill.known != 0 { high } else { 0 },
+            ones: (self.ones & low) | if fill.ones != 0 { high } else { 0 },
+        }
+    }
+
     pub(crate) fn zeros(self) -> u128 {
         self.known & !self.ones
     }
