@@ -83,9 +83,11 @@ function checkSizePercent(value: unknown): asserts value is number {
 }
 
 export function normalizeValue(raw: string, width: number): string {
-  const text = raw.trim().toUpperCase()
+  const trimmed = raw.trim()
+  const text = trimmed.toUpperCase()
   let bits = text.replace(/^0B/, '')
-  if (raw.trim().startsWith('0x')) {
+  // A leading 0X can also be two binary digits, as in the bus value 0X01.
+  if (trimmed.startsWith('0x') || (text.startsWith('0X') && /[2-9A-F]/.test(text.slice(2)))) {
     if (!/^[0-9A-FX]+$/.test(text.slice(2))) throw Error('Use hexadecimal digits after 0x.')
     bits = [...text.slice(2)]
       .map((c) => (c === 'X' ? 'XXXX' : parseInt(c, 16).toString(2).padStart(4, '0')))

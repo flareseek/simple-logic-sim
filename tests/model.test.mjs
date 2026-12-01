@@ -27,6 +27,12 @@ test('bus input retains unknown bits and the unsigned 32nd bit', () => {
   assert.throws(() => normalizeValue('0x10', 4))
   assert.throws(() => normalizeValue('102', 4))
 })
+test('uppercase hexadecimal input accepts unambiguous digits and preserves binary unknown bits', () => {
+  assert.equal(normalizeValue('0XFF', 8), '11111111')
+  assert.equal(normalizeValue('0X' + 'A'.repeat(31) + 'X', 128), '1010'.repeat(31) + 'XXXX')
+  assert.equal(normalizeValue('0X01', 4), '0X01')
+  assert.throws(() => normalizeValue('0X1FF', 8), /width/i)
+})
 test('wide buses preserve bit 127 and partial unknowns through file and pin validation', () => {
   const value = normalizeValue('0x8' + '0'.repeat(15) + 'X' + 'F'.repeat(15), 128)
   assert.equal(value, '1' + '0'.repeat(63) + 'XXXX' + '1'.repeat(60))
