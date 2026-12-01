@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="theme-color" content="#153f37" />
+    <title>Logicbench · Circuit simulator</title>
+    <link rel="icon" type="image/svg+xml" href="./web/mark.svg" />
+  </head>
+  <body>
+    <header class="mast">
+      <div class="brand">
+        <img src="./web/mark.svg" alt="" width="33" height="33" /><span>Logicbench</span>
+      </div>
+      <span class="brand-context">Circuit simulator</span>
+      <nav class="file-actions" aria-label="Circuit files">
+        <button id="new" title="New circuit"><i data-icon="new"></i><span>New</span></button>
+        <button id="open" title="Open circuit"><i data-icon="open"></i><span>Open</span></button>
+        <button id="save" title="Save circuit"><i data-icon="save"></i><span>Save</span></button>
+        <span class="nav-divider"></span>
+        <button id="examples" class="examples-btn" aria-expanded="false">
+          <i data-icon="examples"></i>Examples<i data-icon="down"></i>
+        </button>
+      </nav>
+      <div id="example-menu" class="popover" hidden>
+        <button data-example="adder">
+          <strong>4-bit ripple-carry adder</strong><small>Bus wiring and carry propagation</small>
+        </button>
+        <button data-example="latch">
+          <strong>NAND latch</strong><small>Feedback and stored state</small>
+        </button>
+        <button data-example="gated-sr">
+          <strong>Gated SR latch</strong><small>Clock-enabled set and reset</small>
+        </button>
+        <button data-example="d-latch">
+          <strong>D latch</strong><small>Follows D while the clock is high</small>
+        </button>
+        <button data-example="d-flip-flop">
+          <strong>D flip-flop</strong><small>Samples D on the rising edge</small>
+        </button>
+      </div>
+      <input id="file" type="file" accept=".json,application/json" hidden />
+    </header>
+    <section class="project-bar" aria-label="Simulation controls">
+      <div class="project-heading">
+        <span class="project-chip"><i data-icon="wire"></i></span>
+        <h1 id="project-title">Untitled circuit</h1>
+        <button id="rename" class="icon-btn" title="Rename circuit" aria-label="Rename circuit">
+          <i data-icon="edit"></i>
+        </button>
+      </div>
+      <div class="run-controls">
+        <span id="run-status" class="badge"><b></b><span>Paused</span></span
+        ><span class="control-divider"></span>
+        <label class="speed" title="Clock edges per second"
+          ><select id="speed" aria-label="Simulation speed">
+            <option value="1">1 Hz</option>
+            <option value="2" selected>2 Hz</option>
+            <option value="4">4 Hz</option>
+            <option value="8">8 Hz</option>
+            <option value="16">16 Hz</option></select
+          ><i data-icon="down"></i
+        ></label>
+        <button id="step" class="outline"><i data-icon="step"></i>Step</button
+        ><button id="run" class="primary"><i data-icon="play"></i><span>Run</span></button>
+      </div>
+    </section>
+    <main class="workbench">
+      <aside id="library" class="library" aria-label="Component library">
+        <div class="rail-heading">
+          <h2>Components</h2>
+          <span class="counter" id="component-count"></span
+          ><button class="drawer-close icon-btn" aria-label="Close library" data-close>
+            <i data-icon="close"></i>
+          </button>
+        </div>
+        <label class="search"
+          ><i data-icon="search"></i
+          ><input
+            id="search"
+            placeholder="Find a component"
+            type="search"
+            autocomplete="off"
+            aria-label="Find a component"
+          /><kbd>/</kbd></label
+        >
+        <div id="palette"></div>
+      </aside>
+      <section class="sheet" aria-label="Circuit workspace">
+        <canvas
+          id="schematic"
+          aria-label="Schematic canvas. Drag to select components, or drag a selected corner to resize. Right-click or press Shift+F10 for editing actions."
+          aria-haspopup="menu"
+          tabindex="0"
+        ></canvas>
+        <div class="canvas-top">
+          <button
+            id="show-library"
+            aria-controls="library"
+            aria-expanded="false"
+            class="tool small-screen"
+            title="Show components"
+            aria-label="Show components"
+          >
+            <i data-icon="sidebar"></i>
+          </button>
+          <div class="tools" role="toolbar" aria-label="Canvas tools">
+            <button class="tool active" data-tool="select" aria-label="Select tool" title="Select (V) — drag the grid to select a group, or drag a selected corner to resize">
+              <i data-icon="select"></i></button
+            ><button class="tool" data-tool="wire" aria-label="Wire tool" title="Wire (W)">
+              <i data-icon="wire"></i></button
+            ><button class="tool" data-tool="pan" aria-label="Pan tool" title="Pan (H) — drag, or scroll with two fingers">
+              <i data-icon="pan"></i>
+            </button>
+          </div>
+          <div class="tools" role="toolbar" aria-label="Edit circuit">
+            <button id="undo" class="tool" aria-label="Undo" title="Undo" disabled><i data-icon="undo"></i></button>
+            <button id="redo" class="tool" aria-label="Redo" title="Redo" disabled><i data-icon="redo"></i></button>
+            <button id="rotate" class="tool" aria-label="Rotate clockwise" title="Rotate clockwise (R), counterclockwise (Shift+R)" disabled><i data-icon="rotate"></i></button>
+          </div>
+          <button
+            id="show-inspector"
+            aria-controls="inspector"
+            aria-expanded="false"
+            class="tool medium-screen"
+            title="Show inspector"
+            aria-label="Show inspector"
+          >
+            <i data-icon="inspector"></i>
+          </button>
+        </div>
+        <div class="empty" id="empty">
+          <div class="empty-content">
+            <svg viewBox="0 0 232 110" class="empty-diagram" aria-hidden="true">
+              <path d="M36 26h32v25h26m-58 34h32V67h26m62-8h36" class="trace" />
+              <path d="M94 38h28a21 21 0 0 1 0 42H94z" class="logic-shape" />
+              <path d="M143 59h14" class="trace" />
+              <rect x="13" y="15" width="24" height="22" rx="5" />
+              <rect x="13" y="74" width="24" height="22" rx="5" />
+              <rect x="189" y="48" width="28" height="22" rx="5" />
+              <g class="bits">
+                <text x="25" y="30">1</text>
+                <text x="25" y="89">0</text>
+                <text x="203" y="63">0</text>
+              </g>
+              <g class="contacts">
+                <rect x="91" y="48" width="6" height="6" />
+                <rect x="91" y="64" width="6" height="6" />
+                <rect x="140" y="56" width="6" height="6" />
+              </g>
+            </svg>
+            <h2>Build your first circuit</h2>
+            <p>Choose a component from the library,<br />then click the grid to place it.</p>
+            <button id="place-input" class="outline"><i data-icon="plus"></i>Place an input</button>
+          </div>
+        </div>
+        <div id="toast" role="status" hidden></div>
+        <div class="zoom-panel">
+          <button id="zoom-out" aria-label="Zoom out" title="Zoom out"><i data-icon="minus"></i></button
+          ><span id="zoom-label" title="Pinch or Ctrl+wheel to zoom at the pointer">100%</span
+          ><button id="zoom-in" aria-label="Zoom in" title="Zoom in"><i data-icon="plus"></i></button
+          ><span></span
+          ><button id="fit" aria-label="Fit circuit" title="Fit circuit (F)">
+            <i data-icon="fit"></i>
+          </button>
+        </div>
+      </section>
+      <aside id="inspector" class="inspector" aria-label="Inspector">
+        <div class="rail-heading">
+          <h2>Inspector</h2>
+          <i data-icon="inspector"></i
+          ><button class="drawer-close icon-btn" data-close aria-label="Close inspector">
+            <i data-icon="close"></i>
+          </button>
+        </div>
+        <div id="properties"></div>
+        <div id="selected-signal" hidden>
+          <label for="component-signal">Signal value</label>
+          <output id="component-signal" aria-live="off"></output>
+        </div>
+        <section class="monitor">
+          <div class="section-title">
+            <i data-icon="probe"></i>
+            <h3>Signal monitor</h3>
+          </div>
+          <div id="signals" aria-live="off"></div>
+        </section>
+        <section class="signal-key">
+          <h3>Signal key</h3>
+          <div>
+            <span><b class="swatch low"></b>Low <code>0</code></span
+            ><span><b class="swatch high"></b>High <code>1</code></span
+            ><span><b class="swatch unknown"></b>Unknown <code>X</code></span>
+          </div>
+        </section>
+      </aside>
+    </main>
+    <footer>
+      <span class="engine-indicator" id="engine-indicator"></span
+      ><span id="engine-status" role="status">Starting engine</span><span class="foot-divider"></span
+      ><span id="counts">0 components · 0 wires</span><span class="foot-spacer"></span
+      ><span id="edge-count">Edge 0</span><span class="foot-divider"></span><i data-icon="chip"></i
+      ><span class="wasm-label">Rust / WASM</span>
+    </footer>
+    <div id="canvas-menu" role="menu" aria-label="Canvas actions" hidden></div>
+    <dialog id="rename-dialog">
+      <form method="dialog">
+        <h2>Rename circuit</h2>
+        <label for="circuit-name">Circuit name</label
+        ><input id="circuit-name" required maxlength="120" />
+        <div class="dialog-actions">
+          <button value="cancel" type="button" class="outline">Cancel</button
+          ><button value="confirm" class="primary">Rename</button>
+        </div>
+      </form>
+    </dialog>
+    <script type="module" src="./web/main.ts"></script>
+  </body>
+</html>

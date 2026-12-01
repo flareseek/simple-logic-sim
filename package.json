@@ -1,0 +1,28 @@
+{
+  "name": "logicbench",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "wasm": "node scripts/build-wasm.mjs",
+    "dev": "npm run wasm && vite",
+    "build": "npm run wasm && tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test:model": "node --experimental-strip-types --test tests/*.test.mjs",
+    "test:browser": "node tests/browser-engine.mjs && node tests/browser-canvas.mjs && node tests/browser-editor.mjs && node tests/browser-gate-properties.mjs && node tests/browser-resize.mjs && node tests/browser-wiring.mjs && node tests/browser-state-circuits.mjs && node tests/browser-probe.mjs && node tests/browser-led.mjs && node tests/browser-tunnel.mjs && node tests/browser-history.mjs && node tests/browser-edit-tools.mjs && node tests/browser-layout.mjs",
+    "test": "cargo test && npm run test:model && npm run wasm && npm run test:browser",
+    "bench": "npm run wasm && node bench/run.mjs"
+  },
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "devDependencies": {
+    "playwright-core": "1.61.1",
+    "typescript": "5.9.3",
+    "vite": "7.3.8"
+  },
+  "dependencies": {
+    "@fontsource/geist": "5.3.0",
+    "@fontsource/ibm-plex-mono": "5.3.0"
+  }
+}

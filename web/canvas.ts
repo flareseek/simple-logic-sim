@@ -1,0 +1,1478 @@
+import type { Kind, Endpoint, Point, CircuitDocument, Component, Wire } from './model'
+import { componentScale, MIN_SIZE_PERCENT, MAX_SIZE_PERCENT } from './model'
+import {
+  GRID,
+  LED_SIDE,
+  snap,
+  same,
+  compact,
+  bodyHeight,
+  componentBounds,
+  selectionBounds,
+  selectionHalfWidth,
+  tunnelShape,
+  verticalPins,
+  bendPath,
+  pinPath,
+  pinOffsetX,
+  pins,
+  route,
+  translatedWirePoints,
+  hitSegment,
+  compileBranches,
+  fitViewport,
+  type Bounds,
+  type Pin,
+  type Junction,
+} from './canvas-geometry'
+import { autoBranch, autoRoute, crossesBody, fromPin, joinBranch, reattachWire, toPin } from './wire-routing'
+import { drawNode, drawWire, ledColor, signalColor } from './canvas-symbols'
+
+type Tool = 'select' | 'pan' | 'wire' | Kind
+type WireTap = { from: Endpoint; points: Point[]; via?: Endpoint }
+export type CanvasMenuTarget =
+  | { kind: 'components'; addProbe?: () => void }
+  | { kind: 'wire'; addProbe(): void; remove(): void }
+  | { kind: 'grid'; point: Point; placeInput(): void }
+export interface CanvasCallbacks {
+  select(ids: ReadonlySet<string>): void
+  place(x: number, y: number, kind?: Kind, tap?: WireTap): void
+  move(ids: ReadonlySet<string>, dx: number, dy: number): void
+  resize(id: string, sizePercent: number, center: Point): void
+  connect(from: Endpoint, to: Endpoint, points: Point[]): void
+  toggle(id: string): void
+  message(message: string): void
+  zoom(percent: number): void
+  deleteWire(index: number): void
+  contextMenu?(client: Point, target: CanvasMenuTarget): void
+}
+type Placed = { node: Component; pins: Pin[]; bounds: Bounds }
+type Trace = { source: Endpoint; path: Point[]; bounds: Bounds }
+type Line = Trace & { wire: Wire; index: number }
+type Hit = { line: Line; segment: number; at: Point; junction?: Junction }
+type Draft = { start: Pin; path: Point[]; axis: 'h' | 'v'; trunk?: Point[]; tappedLine?: Line }
+type Placement = { node: Component; branch?: { draft: Draft; path: Point[] } }
+type MoveGesture = {
+  type: 'move'
+  start: Point
+  ids: ReadonlySet<string>
+  nodes: Component[]
+  delta: Point
+  moved: boolean
+}
+type ResizeHandle = { node: Component; corner: Point }
+type ResizeGesture = ResizeHandle & { type: 'resize'; start: Point; sizePercent: number }
+type Gesture =
+  | { type: 'pan'; start: Point; origin: Point }
+  | { type: 'tap' }
+  | MoveGesture
+  | ResizeGesture
+  | { type: 'marquee'; start: Point; box: Bounds | null; additive: boolean }
+  | { type: 'startWire'; start: Point }
+const endpoint = (p: Endpoint): Endpoint => ({ node: p.node, pin: p.pin })
+const intersects = (a: Bounds, b: Bounds) =>
+  a.left <= b.right && a.right >= b.left && a.top <= b.bottom && a.bottom >= b.top
+const inBox = (p: Point, b: Bounds) => p.x >= b.left && p.x <= b.right && p.y >= b.top && p.y <= b.bottom
+const netKey = (p: Endpoint) => JSON.stringify([p.node, p.pin])
+const samePin = (a: Endpoint, b: Endpoint) => a.node === b.node && a.pin === b.pin
+const drivenInputMessage = 'This input already has a driver. Remove its wire before connecting another output.'
+const JUNCTION_RADIUS = 3.8
+
+function lineBounds(path: Point[]): Bounds {
+  const b = { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity }
+  for (const p of path) {
+    b.left = Math.min(b.left, p.x)
+    b.right = Math.max(b.right, p.x)
+    b.top = Math.min(b.top, p.y)
+    b.bottom = Math.max(b.bottom, p.y)
+  }
+  return b
+}
+
+function elbow(a: Point, b: Point, axis: 'h' | 'v'): Point {
+  return axis === 'h' ? { x: b.x, y: a.y } : { x: a.x, y: b.y }
+}
+
+function bodyBounds(node: Component, halfWidth: number): Bounds {
+  if (node.kind === 'LED') return componentBounds(node, LED_SIDE / 2)
+  if (node.kind === 'Tunnel') {
+    const { halfLength, halfHeight } = tunnelShape(node)
+    return componentBounds(node, halfLength + 2, halfHeight + 2)
+  }
+  const box = componentBounds(node, halfWidth), scale = componentScale(node)
+  // Keep half a grid clear at each pin while enclosing the full body on a pinless side.
+  const inputInset = node.kind === 'Input' || node.kind === 'Clock' ? 0
+    : Math.max(0, halfWidth + pinOffsetX(node, 'in') + GRID / 2) * scale
+  const outputInset = node.kind === 'Output' || node.kind === 'Probe' ? 0
+    : Math.max(0, halfWidth - pinOffsetX(node, 'out') + GRID / 2) * scale
+  switch (node.rotation) {
+    case 90:
+      box.top += inputInset
+      box.bottom -= outputInset
+      break
+    case 180:
+      box.right -= inputInset
+      box.left += outputInset
+      break
+    case 270:
+      box.bottom -= inputInset
+      box.top += outputInset
+      break
+    default:
+      box.left += inputInset
+      box.right -= outputInset
+  }
+  return box
+}
+
+// Leave clearance around the symbol and its label, with the pin ends accessible.
+function routingBounds(node: Component): Bounds {
+  const box = bodyBounds(node, 48), scale = componentScale(node)
+  if (node.kind === 'Tunnel' || node.kind === 'LED') return box
+  if (verticalPins(node)) {
+    box.left -= 24 * scale
+    box.right += 6 * scale
+  } else {
+    box.top -= 24 * scale
+    box.bottom += 6 * scale
+  }
+  return box
+}
+
+function resizeCorners(node: Component): Point[] {
+  const { left, right, top, bottom } = selectionBounds(node)
+  return [{ x: left, y: top }, { x: right, y: top }, { x: right, y: bottom }, { x: left, y: bottom }]
+}
+
+function resizeCursor({ node, corner }: ResizeHandle) {
+  return (corner.x < node.x) === (corner.y < node.y) ? 'nwse-resize' : 'nesw-resize'
+}
+
+export class CircuitCanvas {
+  private canvas: HTMLCanvasElement
+  private ctx: CanvasRenderingContext2D
+  private callbacks: CanvasCallbacks
+  private doc: CircuitDocument = { version: 1, name: '', nodes: [], wires: [] }
+  private items = new Map<string, Placed>()
+  private routingObstacles: Bounds[] | null = null
+  private tapPreview: { pos: Point; placement: Placement } | null = null
+  private autoWire: { from: Pin; to: Pin; start: Point; axis?: Draft['axis']; path: Point[] } | null = null
+  private lines: Line[] = []
+  private traces: Trace[] = []
+  private sharedPaintOrder = new Map<string, number>()
+  private junctions: Junction[] = []
+  private sources = new Map<string, Endpoint>()
+  private visibleNodes: Placed[] = []
+  private visibleLines: Line[] = []
+  private visibleTraces: Trace[] = []
+  private visibleDots: Junction[] = []
+  private overview: { image: HTMLCanvasElement; leds: { id: string; x: number; y: number; side: number }[] } | null = null
+  private values: Record<string, string[]> = {}
+  private loops = new Set<string>()
+  private selection: ReadonlySet<string> = new Set()
+  private selectedWire: number | null = null
+  private tool: Tool = 'select'
+  private scale = 1
+  private origin: Point = { x: 0, y: 0 }
+  private width = 0
+  private height = 0
+  private dpr = 1
+  private viewDirty = true
+  private pointerScreen: Point | null = null
+  private hover: Pin | null = null
+  private draft: Draft | null = null
+  private shiftDown = false
+  private gesture: Gesture | null = null
+  private pinch: { startZoom: number; anchor: Point; touchDistance?: number } | null = null
+  private space = false
+  private activePointer: number | null = null
+
+  constructor(canvas: HTMLCanvasElement, callbacks: CanvasCallbacks) {
+    this.canvas = canvas
+    this.ctx = canvas.getContext('2d')!
+    this.callbacks = callbacks
+    canvas.tabIndex = 0
+    canvas.style.touchAction = 'none'
+    canvas.addEventListener('pointerdown', this.down)
+    canvas.addEventListener('contextmenu', (event) => {
+      event.preventDefault()
+      this.openContextMenu(this.screen(event))
+    })
+    canvas.addEventListener('pointermove', this.move)
+    canvas.addEventListener('pointerup', this.up)
+    const cancelPointer = (event: PointerEvent) => {
+      if (event.pointerId === this.activePointer) this.cancelGesture()
+    }
+    canvas.addEventListener('pointercancel', cancelPointer)
+    canvas.addEventListener('lostpointercapture', cancelPointer)
+    canvas.addEventListener('pointerleave', () => {
+      if (this.activePointer === null) {
+        this.pointerScreen = null
+        this.hover = null
+        this.render()
+      }
+    })
+    canvas.addEventListener('wheel', this.wheel, { passive: false })
+    for (const type of ['touchstart', 'touchmove', 'touchend', 'touchcancel'] as const)
+      canvas.addEventListener(type, this.touchPinch, { passive: false })
+    canvas.addEventListener('gesturestart', this.startPinch, { passive: false })
+    canvas.addEventListener('keydown', this.keyDown)
+    const blur = () => {
+      this.space = false
+      this.shiftDown = false
+      this.cancelActiveGestures()
+      this.cursor()
+      if (this.draft) this.render()
+    }
+    canvas.addEventListener('blur', () => {
+      canvas.classList.remove('pointer-focus')
+      blur()
+    })
+    window.addEventListener('blur', blur)
+    window.addEventListener('keyup', (e) => {
+      if (e.key === 'Shift' && this.shiftDown) {
+        this.shiftDown = false
+        if (this.draft) this.render()
+      }
+      if (e.code === 'Space' && this.space) {
+        this.space = false
+        this.cursor()
+      }
+    })
+    new ResizeObserver(() => this.render()).observe(canvas)
+    this.cursor()
+    this.render()
+  }
+
+  setCircuit(doc: CircuitDocument, preserveInteraction = false) {
+    const selected =
+      preserveInteraction && this.selectedWire !== null
+        ? this.lines.find((line) => line.index === this.selectedWire)?.wire
+        : undefined
+    this.doc = doc
+    this.items.clear()
+    for (const node of doc.nodes) this.items.set(node.id, this.makeItem(node))
+    this.selectedWire = null
+    if (preserveInteraction) {
+      if ([...this.selection].some(id => !this.items.has(id)))
+        this.selection = new Set([...this.selection].filter(id => this.items.has(id)))
+      if (selected) {
+        const index = doc.wires.findIndex((w) => samePin(w.from, selected.from) && samePin(w.to, selected.to))
+        if (index >= 0) this.selectedWire = index
+      }
+      const g = this.gesture
+      if (g?.type === 'move') {
+        if (g.nodes.some(node => !this.items.has(node.id))) this.releaseGesture()
+        else {
+          g.nodes = g.nodes.map(node => this.items.get(node.id)!.node)
+          if (g.moved) this.previewNodes(g)
+        }
+      } else if (g?.type === 'resize') {
+        const node = this.items.get(g.node.id)?.node
+        if (!node || !same(node, g.node) || node.kind !== g.node.kind || node.rotation !== g.node.rotation ||
+            componentScale(node) !== componentScale(g.node) || bodyHeight(node) !== bodyHeight(g.node) ||
+            selectionHalfWidth(node) !== selectionHalfWidth(g.node)) {
+          this.releaseGesture()
+        } else {
+          g.node = { ...node }
+          this.previewResize(g)
+        }
+      }
+      if (this.hover) {
+        const pin = this.getPin(this.hover, this.hover.side)
+        const pointer = this.pointer
+        this.hover =
+          pin && pointer && Math.hypot(pin.x - pointer.x, pin.y - pointer.y) * this.scale <= 9
+            ? pin
+            : null
+      }
+    } else {
+      this.releaseGesture()
+      this.endPinch()
+      this.selection = new Set()
+      this.draft = null
+      this.hover = null
+    }
+    this.rebuildLines()
+    if (this.draft) {
+      const { start, path, tappedLine } = this.draft
+      const pin = this.getPin(start, start.side)
+      const current = tappedLine && this.lines.find(({ wire }) =>
+        samePin(wire.from, start) && samePin(wire.to, tappedLine.wire.to))
+      const lostTrunk = tappedLine && (!current || current.path.length !== tappedLine.path.length ||
+        current.path.some((p, i) => !same(p, tappedLine.path[i])))
+      if (!pin || pin.width !== start.width || pin.rotation !== start.rotation || this.isDriven(pin) || lostTrunk)
+        this.draft = null
+      else {
+        this.draft.start = pin
+        if (path.length === 1) this.draft.path = [pin]
+        else if (!same(start, pin)) {
+          const lead = pin.rotation ? fromPin(pin, path[1], [routingBounds(this.items.get(pin.node)!.node)])
+            : [pin, elbow(pin, path[1], 'h'), path[1]]
+          this.draft.path = compact([...lead, ...path.slice(2)])
+        }
+      }
+    }
+    this.render()
+  }
+
+  private releaseGesture() {
+    const id = this.activePointer
+    this.gesture = null
+    this.activePointer = null
+    if (id !== null && this.canvas.hasPointerCapture(id)) this.canvas.releasePointerCapture(id)
+  }
+
+  setValues(values: Record<string, string[]>, loopNodes: string[]) {
+    this.values = values
+    this.loops = new Set(loopNodes)
+    this.render()
+  }
+
+  setSelection(ids: ReadonlySet<string>) {
+    this.selection = new Set([...ids].filter(id => this.items.has(id)))
+    const g = this.gesture
+    if (g?.type === 'resize' && (this.selection.size !== 1 || !this.selection.has(g.node.id)))
+      this.cancelGesture()
+    if (this.selection.size) this.selectedWire = null
+    this.render()
+  }
+
+  private selectNodes(ids: ReadonlySet<string>) {
+    this.selection = ids
+    this.callbacks.select(ids)
+  }
+
+  setTool(tool: Tool) {
+    if (this.gesture?.type === 'move' || this.gesture?.type === 'marquee' || this.gesture?.type === 'resize' || this.gesture?.type === 'tap')
+      this.cancelGesture()
+    this.tool = tool
+    this.draft = null
+    this.hover = null
+    this.cursor()
+    this.render()
+  }
+
+  private cancelActiveGestures() {
+    if (this.activePointer !== null) this.cancelGesture()
+    this.endPinch()
+  }
+
+  zoomBy(factor: number) {
+    this.cancelActiveGestures()
+    this.zoomAt(this.scale * factor, { x: this.width / 2, y: this.height / 2 })
+  }
+
+  keyboardPasteAnchor(nodes: readonly Point[], origin: Point, lastPaste: Point): Point {
+    const next = { x: lastPaste.x + 4 * GRID, y: lastPaste.y + 6 * GRID }
+    const leftTop = this.world({ x: 0, y: 0 })
+    const rightBottom = this.world({ x: this.width, y: this.height })
+    let width = 0, height = 0
+    for (const node of nodes) {
+      const dx = node.x - origin.x, dy = node.y - origin.y
+      const x = next.x + dx, y = next.y + dy
+      if (x >= leftTop.x && x <= rightBottom.x && y >= leftTop.y && y <= rightBottom.y) return next
+      width = Math.max(width, dx)
+      height = Math.max(height, dy)
+    }
+    // Center a group that fits. For a very large group, keep a real component in view.
+    const center = this.world({ x: this.width / 2, y: this.height / 2 })
+    const dx = width <= rightBottom.x - leftTop.x ? width / 2 : nodes[0].x - origin.x
+    const dy = height <= rightBottom.y - leftTop.y ? height / 2 : nodes[0].y - origin.y
+    return { x: snap(center.x - dx), y: snap(center.y - dy) }
+  }
+
+  fit() {
+    this.cancelActiveGestures()
+    if (!this.items.size) {
+      this.scale = 1
+      this.origin = { x: 0, y: 0 }
+    } else {
+      let left = Infinity,
+        top = Infinity,
+        right = -Infinity,
+        bottom = -Infinity
+      const include = (b: Bounds) => {
+        left = Math.min(left, b.left)
+        right = Math.max(right, b.right)
+        top = Math.min(top, b.top)
+        bottom = Math.max(bottom, b.bottom)
+      }
+      for (const item of this.items.values()) include(item.bounds)
+      for (const line of this.lines) include(line.bounds)
+      const view = fitViewport({ left, top, right, bottom }, this.width, this.height)
+      this.scale = view.scale
+      this.origin = view.origin
+    }
+    this.callbacks.zoom(Number((this.scale * 100).toPrecision(3)))
+    this.viewDirty = true
+    this.render()
+  }
+
+  private makeItem(node: Component): Placed {
+    if (node.kind === 'Tunnel' || node.kind === 'LED') return { node, pins: pins(node), bounds: selectionBounds(node) }
+    const bounds = componentBounds(node, 60), scale = componentScale(node)
+    if (verticalPins(node)) {
+      // The label sits beside the body; upright pin readouts extend beyond its end.
+      bounds.left -= (12 + Math.min(155, (node.label || node.kind).length * 12)) * scale
+      bounds.right += 60 * scale
+      bounds.top -= (node.rotation === 270 ? 54 : 14) * scale
+      bounds.bottom += (node.rotation === 90 ? 54 : 14) * scale
+    } else {
+      bounds.left -= (node.rotation === 180 ? 65 : 22) * scale
+      bounds.right += (node.rotation === 180 ? 22 : 65) * scale
+      bounds.top -= 56 * scale
+      bounds.bottom += 10 * scale
+    }
+    return { node, pins: pins(node), bounds }
+  }
+
+  private getPin(p: Endpoint, side: Pin['side']) {
+    return this.items.get(p.node)?.pins.find((pin) => pin.side === side && pin.pin === p.pin)
+  }
+
+  private isDriven(pin: Pin) {
+    return pin.side === 'in' && this.items.get(pin.node)?.node.kind !== 'Tunnel' &&
+      this.doc.wires.some(wire => samePin(wire.to, pin))
+  }
+
+  private widthsMatch(a: Pin, b: Pin) {
+    const input = a.side === 'in' ? a : b
+    return a.width === b.width || this.items.get(input.node)?.node.kind === 'Probe'
+  }
+
+  private get obstacles() {
+    return this.routingObstacles ??= Array.from(this.items.values(), ({ node }) => routingBounds(node))
+  }
+
+  private previewNodes(g: MoveGesture) {
+    for (const node of g.nodes) {
+      const placed = { ...node, x: node.x + g.delta.x, y: node.y + g.delta.y }
+      this.items.set(node.id, this.makeItem(placed))
+    }
+  }
+
+  private previewResize(g: ResizeGesture) {
+    const node = g.node
+    const growth = g.sizePercent / (node.sizePercent ?? 100) - 1
+    const resized = { ...node, sizePercent: g.sizePercent,
+      x: node.x + (g.corner.x - node.x) * growth,
+      y: node.y + (g.corner.y - node.y) * growth,
+    }
+    this.items.set(node.id, this.makeItem(resized))
+  }
+
+  private wirePath(from: Pin, to: Pin, points: Point[]) {
+    const endpointBodies = [
+      routingBounds(this.items.get(from.node)!.node), routingBounds(this.items.get(to.node)!.node),
+    ]
+    if (!from.rotation && !to.rotation) {
+      const path = route(from, to, points)
+      const first = path[1], last = path.at(-2)
+      if ((!first || !last || (first.x > from.x && first.y === from.y && last.x < to.x && last.y === to.y)) &&
+          !endpointBodies.some(box => crossesBody(path, box)))
+        return path
+    }
+    return reattachWire(from, to, points, endpointBodies)
+  }
+
+  private rebuildLines() {
+    this.routingObstacles = null
+    this.autoWire = null
+    const nets = new Map<string, Point[][]>()
+    this.sources.clear()
+    this.lines = []
+    for (const [index, wire] of this.doc.wires.entries()) {
+      const a = this.getPin(wire.from, 'out'),
+        b = this.getPin(wire.to, 'in')
+      if (!a || !b) continue
+      const g = this.gesture
+      const points = g?.type === 'move' && g.moved
+        ? translatedWirePoints(wire, g.ids, g.delta.x, g.delta.y)
+        : wire.points
+      const path = this.wirePath(a, b, points)
+      this.lines.push({ index, wire, source: wire.from, path, bounds: lineBounds(path) })
+      const key = netKey(wire.from)
+      const net = nets.get(key)
+      if (net) net.push(path)
+      else {
+        nets.set(key, [path])
+        this.sources.set(key, wire.from)
+      }
+    }
+    const { shared, junctions } = compileBranches(nets)
+    this.junctions = junctions
+    // Individual wires stay selectable, while a common trunk is painted only once.
+    this.traces = this.lines.filter((line) => !shared.has(netKey(line.source)))
+    this.sharedPaintOrder.clear()
+    for (const [net, paths] of shared) {
+      this.sharedPaintOrder.set(net, this.doc.wires.length + this.sharedPaintOrder.size)
+      const source = this.sources.get(net)!
+      for (const path of paths) this.traces.push({ source, path, bounds: lineBounds(path) })
+    }
+    this.viewDirty = true
+  }
+
+  private screen(e: Pick<MouseEvent, 'clientX' | 'clientY'>): Point {
+    const b = this.canvas.getBoundingClientRect()
+    return { x: e.clientX - b.left, y: e.clientY - b.top }
+  }
+  private world(p: Point): Point {
+    return { x: (p.x - this.origin.x) / this.scale, y: (p.y - this.origin.y) / this.scale }
+  }
+  private get pointer(): Point | null {
+    return this.pointerScreen && this.world(this.pointerScreen)
+  }
+  private pinAt(point: Point): Pin | null {
+    const tol = Math.max(5, Math.min(14, 9 / this.scale))
+    const start = this.draft?.start
+    let nearest: Pin | null = null
+    let distance = Infinity
+    for (let i = this.visibleNodes.length - 1; i >= 0; i--) {
+      const item = this.visibleNodes[i]
+      if (!inBox(point, item.bounds)) continue
+      const scale = componentScale(item.node)
+      const radius = item.node.kind === 'LED' ? 4.5 * scale : Math.max(tol, 4.5 * scale)
+      for (const pin of item.pins) {
+        const d = Math.hypot(pin.x - point.x, pin.y - point.y)
+        // When pins coincide, a wire in progress can still reach its opposite end.
+        const opposite = start && pin.side !== start.side
+        const sameTunnel = item.node.kind === 'Tunnel' && nearest?.node === pin.node
+        const prefer = opposite && nearest && (sameTunnel || this.widthsMatch(start, pin)) &&
+          (nearest.side === start.side || !this.widthsMatch(start, nearest))
+        if (d <= radius && (d < distance || (d === distance && prefer))) {
+          nearest = pin
+          distance = d
+        }
+      }
+      // The foreground body covers any pins drawn underneath it.
+      if (inBox(point, bodyBounds(item.node, 49))) break
+    }
+    return nearest
+  }
+  private nodeAt(point: Point): Component | null {
+    for (let i = this.visibleNodes.length - 1; i >= 0; i--) {
+      const item = this.visibleNodes[i]
+      if (!inBox(point, item.bounds)) continue
+      const n = item.node, scale = componentScale(n), body = bodyBounds(n, 49)
+      if (n.kind === 'Tunnel' || n.kind === 'LED') {
+        if (inBox(point, body)) return n
+        continue
+      }
+      if (verticalPins(n)) {
+        body.left -= 4 * scale
+        body.right += 4 * scale
+        if (point.x <= body.left && Math.abs(point.y - n.y) <= 8 * scale) return n
+      } else {
+        body.top -= 22 * scale
+        body.bottom += 4 * scale
+      }
+      if (inBox(point, body)) return n
+    }
+    if (this.overview) {
+      // Tiny gates are drawn as at least one screen pixel in the overview.
+      let nearest: Component | null = null, distance = 2 / this.scale
+      for (const { node } of this.visibleNodes) {
+        const d = Math.hypot(node.x - point.x, node.y - point.y)
+        if (d < distance) {
+          nearest = node
+          distance = d
+        }
+      }
+      return nearest
+    }
+    return null
+  }
+
+  private resizableNode() {
+    if (this.tool !== 'select' || this.draft || this.gesture?.type === 'marquee' || this.selection.size !== 1)
+      return null
+    const [id] = this.selection
+    return this.items.get(id)?.node
+  }
+
+  private resizeHandleAt(pos: Point, pin: Pin | null): ResizeHandle | null {
+    const node = this.resizableNode()
+    if (!node || this.shiftDown) return null
+    // At small zoom levels the hit areas can overlap a pin or the body center.
+    // Give the nearest target the gesture, leaving even small symbols movable.
+    let distance = Math.hypot(pos.x - node.x, pos.y - node.y)
+    if (pin) distance = Math.min(distance, Math.hypot(pos.x - pin.x, pos.y - pin.y))
+    const radius = node.kind === 'LED' ? Math.min(10 / this.scale, GRID / 2 * componentScale(node)) : 10 / this.scale
+    let handle: ResizeHandle | null = null
+    for (const corner of resizeCorners(node)) {
+      const d = Math.hypot(pos.x - corner.x, pos.y - corner.y)
+      if (d < distance && d <= radius) {
+        handle = { node, corner }
+        distance = d
+      }
+    }
+    return handle
+  }
+  private wireAt(point: Point): Hit | null {
+    let junction: Junction | undefined
+    for (let i = this.visibleDots.length - 1; i >= 0; i--) {
+      const dot = this.visibleDots[i]
+      if (Math.hypot(point.x - dot.x, point.y - dot.y) <= JUNCTION_RADIUS) {
+        junction = dot
+        break
+      }
+    }
+    const target = junction ?? point
+    const tol = Math.min(16, 6 / this.scale)
+    const box = { left: target.x - tol, right: target.x + tol, top: target.y - tol, bottom: target.y + tol }
+    const paintOrder = (line: Line) => line.index === this.selectedWire ? Infinity
+      : this.sharedPaintOrder.get(netKey(line.source)) ?? line.index
+    let best: Hit | null = null,
+      distance = Infinity
+    for (let i = this.visibleLines.length - 1; i >= 0; i--) {
+      const line = this.visibleLines[i]
+      if (!intersects(box, line.bounds) || (junction && netKey(line.source) !== junction.net)) continue
+      const hit = hitSegment(line.path, target, junction ? 0 : tol)
+      if (hit && (hit.distance < distance ||
+          (hit.distance === distance && best && paintOrder(line) > paintOrder(best.line)))) {
+        best = { line, at: hit.at, segment: hit.segment, junction }
+        distance = hit.distance
+      }
+    }
+    return best
+  }
+
+  private zoomAt(scale: number, center: Point, anchor = this.world(center)) {
+    this.scale = Math.max(Math.min(0.000001, this.scale), Math.min(4, scale))
+    this.origin = { x: center.x - anchor.x * this.scale, y: center.y - anchor.y * this.scale }
+    this.callbacks.zoom(Number((this.scale * 100).toPrecision(3)))
+    this.viewDirty = true
+    this.render()
+  }
+
+  private wheel = (e: WheelEvent) => {
+    e.preventDefault()
+    if (this.pinch || this.activePointer !== null) return
+    const mode = e.deltaMode
+    const line = mode === WheelEvent.DOM_DELTA_LINE
+    const page = mode === WheelEvent.DOM_DELTA_PAGE
+    const dx = e.deltaX * (page ? this.width : line ? 16 : 1)
+    const dy = e.deltaY * (page ? this.height : line ? 16 : 1)
+    const center = this.screen(e)
+    this.pointerScreen = center
+    if (e.ctrlKey) {
+      const factor = Math.exp(-Math.max(-50, Math.min(50, dy)) / 100)
+      this.zoomAt(this.scale * factor, center)
+    } else {
+      this.origin.x -= e.shiftKey ? dx || dy : dx
+      if (!e.shiftKey) this.origin.y -= dy
+      this.viewDirty = true
+      this.render()
+    }
+  }
+
+  private touchPinch = (event: TouchEvent) => {
+    const [a, b] = event.targetTouches
+    if (!b) {
+      if (this.pinch?.touchDistance !== undefined) this.endPinch()
+      return
+    }
+    event.preventDefault()
+    const center = this.screen({ clientX: (a.clientX + b.clientX) / 2, clientY: (a.clientY + b.clientY) / 2 })
+    const distance = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY)
+    if (event.type !== 'touchmove') {
+      this.cancelActiveGestures()
+      this.pinch = { startZoom: this.scale, anchor: this.world(center), touchDistance: Math.max(1, distance) }
+    } else if (this.pinch?.touchDistance && distance > 0) {
+      this.pointerScreen = center
+      this.zoomAt(this.pinch.startZoom * distance / this.pinch.touchDistance, center, this.pinch.anchor)
+    }
+  }
+
+  // WebKit reports the total magnification since gesturestart. Keep one world
+  // point under the gesture center, even if the center moves during the pinch.
+  private startPinch = (event: Event) => {
+    event.preventDefault()
+    if (this.activePointer !== null || this.pinch) return
+    const e = event as MouseEvent & { scale: number }
+    const center = this.screen(e)
+    this.pinch = { startZoom: this.scale, anchor: this.world(center) }
+    window.addEventListener('gesturechange', this.changePinch, { passive: false })
+    window.addEventListener('gestureend', this.changePinch, { passive: false })
+    window.addEventListener('blur', this.endPinch)
+    this.changePinch(event)
+  }
+
+  private changePinch = (event: Event) => {
+    if (!this.pinch) return
+    event.preventDefault()
+    const e = event as MouseEvent & { scale: number }
+    if (Number.isFinite(e.scale) && e.scale > 0) {
+      this.pointerScreen = this.screen(e)
+      this.zoomAt(this.pinch.startZoom * e.scale, this.pointerScreen, this.pinch.anchor)
+    }
+    if (e.type === 'gestureend') this.endPinch()
+  }
+
+  private endPinch = () => {
+    this.pinch = null
+    window.removeEventListener('gesturechange', this.changePinch)
+    window.removeEventListener('gestureend', this.changePinch)
+    window.removeEventListener('blur', this.endPinch)
+  }
+
+  private focusForEditing() {
+    // Our pointer handlers prevent the native click that normally clears
+    // a text selection, which otherwise still receives the next Copy.
+    window.getSelection()?.removeAllRanges()
+    this.canvas.focus({ preventScroll: true })
+  }
+
+  private down = (e: PointerEvent) => {
+    // R and other editing shortcuts can activate :focus-visible after a pointer click.
+    this.canvas.classList.add('pointer-focus')
+    if (e.ctrlKey && e.button === 0 && !this.pinch && this.activePointer === null) {
+      e.preventDefault()
+      this.openContextMenu(this.screen(e))
+      return
+    }
+    if (this.pinch || this.activePointer !== null || (e.button !== 0 && e.button !== 1)) return
+    e.preventDefault()
+    this.focusForEditing()
+    this.activePointer = e.pointerId
+    this.shiftDown = e.shiftKey
+    this.canvas.setPointerCapture(e.pointerId)
+    const screen = this.screen(e),
+      pos = this.world(screen)
+    this.pointerScreen = screen
+    if (this.tool === 'pan' || this.space || e.button === 1 || e.altKey) {
+      this.gesture = { type: 'pan', start: screen, origin: { ...this.origin } }
+    } else if ((this.tool !== 'select' && this.tool !== 'wire') || this.draft) {
+      // A second finger can turn this contact into a pinch. Commit touch edits on release.
+      if (e.pointerType === 'touch') this.gesture = { type: 'tap' }
+      else this.commitTap(pos, e.shiftKey)
+    } else {
+      const pin = this.pinAt(pos)
+      this.hover = pin
+      const handle = this.resizeHandleAt(pos, pin)
+      if (handle) {
+        this.hover = null
+        this.gesture = {
+          type: 'resize', node: { ...handle.node }, corner: handle.corner, start: pos,
+          sizePercent: handle.node.sizePercent ?? 100,
+        }
+      } else if (pin) {
+        if (this.isDriven(pin)) this.callbacks.message(drivenInputMessage)
+        else {
+          this.draft = { start: pin, path: [pin], axis: 'h' }
+          this.selectedWire = null
+          this.gesture = { type: 'startWire', start: screen }
+          this.callbacks.message(
+            this.items.get(pin.node)?.node.kind === 'Tunnel' ? 'Choose a pin or wire to connect this tunnel.' : pin.side === 'out'
+              ? 'Choose an input pin. Click the grid to add a bend.'
+              : 'Choose an output pin or a wire.',
+          )
+        }
+      } else {
+        const node = this.nodeAt(pos)
+        const hit = node ? null : this.wireAt(pos)
+        if (hit && (this.tool === 'wire' || e.shiftKey)) {
+          this.draft = this.branch(hit)
+          this.selectedWire = null
+          this.gesture = { type: 'startWire', start: screen }
+          this.callbacks.message('Branch started. Choose an input pin.')
+        } else if (this.tool === 'select' && node) {
+          this.selectedWire = null
+          if (e.shiftKey) {
+            const ids = new Set(this.selection)
+            if (!ids.delete(node.id)) ids.add(node.id)
+            this.selectNodes(ids)
+          } else {
+            if (!this.selection.has(node.id)) this.selectNodes(new Set([node.id]))
+            const nodes = [node]
+            for (const id of this.selection) {
+              if (id !== node.id) nodes.push(this.items.get(id)!.node)
+            }
+            this.gesture = {
+              type: 'move', start: pos, ids: this.selection, nodes, delta: { x: 0, y: 0 }, moved: false,
+            }
+          }
+        } else if (hit && this.tool === 'select') {
+          this.selectNodes(new Set())
+          this.selectedWire = hit.line.index
+          this.callbacks.message('Wire selected. Press Delete to remove it.')
+        } else if (this.tool === 'select') {
+          this.gesture = { type: 'marquee', start: pos, box: null, additive: e.shiftKey }
+        } else {
+          this.selectedWire = null
+          this.selectNodes(new Set())
+          this.callbacks.message('Start at a pin or click an existing wire to branch.')
+        }
+      }
+    }
+    this.cursor()
+    this.render()
+  }
+
+  private commitTap(pos: Point, shift: boolean) {
+    if (this.tool !== 'select' && this.tool !== 'wire' && this.tool !== 'pan') {
+      this.placeComponent(this.placement(this.tool, pos))
+    } else if (this.draft) {
+      this.hover = this.pinAt(pos)
+      if (this.hover) this.finishWire(this.hover)
+      else {
+        const hit = !shift && !this.nodeAt(pos) && this.wireAt(pos)
+        if (hit) this.finishOnWire(hit)
+        else this.addBend(pos)
+      }
+    }
+  }
+
+  private updateDrag(g: Extract<Gesture, { type: 'move' | 'marquee' | 'resize' }>, pos: Point) {
+    const dx = pos.x - g.start.x, dy = pos.y - g.start.y
+    const dragged = Math.hypot(dx, dy) * this.scale > 4
+    if (g.type === 'marquee') {
+      if (dragged || g.box) g.box = lineBounds([g.start, pos])
+      return
+    }
+    if (g.type === 'resize') {
+      const original = g.node.sizePercent ?? 100
+      if (!dragged && g.sizePercent === original) return
+      // Project the drag onto the selection diagonal to preserve the aspect ratio.
+      const width = 2 * (g.corner.x - g.node.x), height = 2 * (g.corner.y - g.node.y)
+      const growth = (dx * width + dy * height) / (width * width + height * height)
+      const percent = Math.max(MIN_SIZE_PERCENT, Math.min(MAX_SIZE_PERCENT, Math.round(original * (1 + growth))))
+      if (percent !== g.sizePercent) {
+        g.sizePercent = percent
+        this.previewResize(g)
+        this.rebuildLines()
+      }
+      return
+    }
+    g.moved ||= dragged
+    if (!g.moved) return
+    // A group keeps every relative offset, even when imported parts came off-grid.
+    const anchor = g.nodes.length === 1 ? g.nodes[0] : { x: 0, y: 0 }
+    const delta = { x: snap(anchor.x + dx) - anchor.x, y: snap(anchor.y + dy) - anchor.y }
+    if (!same(delta, g.delta)) {
+      g.delta = delta
+      this.previewNodes(g)
+      this.rebuildLines()
+    }
+  }
+
+  private trackPointer(screen: Point): Point {
+    this.pointerScreen = screen
+    const g = this.gesture
+    if (g?.type === 'pan') {
+      this.origin = { x: g.origin.x + screen.x - g.start.x, y: g.origin.y + screen.y - g.start.y }
+      this.viewDirty = true
+    }
+    return this.world(screen)
+  }
+
+  private move = (e: PointerEvent) => {
+    if (this.pinch || (this.activePointer !== null && this.activePointer !== e.pointerId)) return
+    this.shiftDown = e.shiftKey
+    const pos = this.trackPointer(this.screen(e))
+    const g = this.gesture
+    if (g?.type === 'move' || g?.type === 'marquee' || g?.type === 'resize') {
+      this.updateDrag(g, pos)
+    } else this.hover = this.pinAt(pos)
+    this.cursor()
+    this.render()
+  }
+
+  private up = (e: PointerEvent) => {
+    if (this.activePointer !== e.pointerId) return
+    const screen = this.screen(e),
+      pos = this.trackPointer(screen),
+      g = this.gesture
+    if (g?.type === 'move' || g?.type === 'marquee' || g?.type === 'resize') this.updateDrag(g, pos)
+    this.gesture = null
+    this.activePointer = null
+    if (g?.type === 'tap') {
+      if (document.elementFromPoint(e.clientX, e.clientY) === this.canvas) this.commitTap(pos, e.shiftKey)
+    } else if (g?.type === 'move') {
+      const node = g.nodes[0]
+      if (g.moved) {
+        if (g.delta.x || g.delta.y) this.callbacks.move(g.ids, g.delta.x, g.delta.y)
+      } else if (g.ids.size > 1) {
+        this.selectNodes(new Set([node.id]))
+      } else if (node.kind === 'Input' && node.width === 1) {
+        this.callbacks.toggle(node.id)
+      }
+    } else if (g?.type === 'resize') {
+      if (g.sizePercent !== (g.node.sizePercent ?? 100)) {
+        const { x, y } = this.items.get(g.node.id)!.node
+        this.callbacks.resize(g.node.id, g.sizePercent, { x, y })
+      }
+    } else if (g?.type === 'marquee') {
+      this.selectedWire = null
+      const ids = new Set(g.additive ? this.selection : [])
+      if (g.box)
+        for (const { node } of this.items.values()) if (inBox(node, g.box)) ids.add(node.id)
+      this.selectNodes(ids)
+    } else if (
+      g?.type === 'startWire' &&
+      Math.hypot(g.start.x - screen.x, g.start.y - screen.y) > 5 &&
+      this.draft
+    ) {
+      const pin = this.pinAt(pos),
+        hit = pin || this.nodeAt(pos) ? null : this.wireAt(pos)
+      if (pin) this.finishWire(pin)
+      else if (hit && !e.shiftKey) this.finishOnWire(hit)
+    }
+    this.canvas.releasePointerCapture(e.pointerId)
+    this.cursor()
+    this.render()
+  }
+
+  private cancelGesture() {
+    const g = this.gesture
+    this.releaseGesture()
+    if (g?.type === 'move' && g.moved) {
+      for (const node of g.nodes) this.items.set(node.id, this.makeItem(node))
+      this.rebuildLines()
+    } else if (g?.type === 'resize') {
+      const node = this.doc.nodes.find(node => node.id === g.node.id)
+      if (node) this.items.set(node.id, this.makeItem(node))
+      this.rebuildLines()
+    } else if (g?.type === 'startWire' && this.draft) {
+      this.draft = null
+      this.callbacks.message('')
+    }
+    this.cursor()
+    this.render()
+  }
+
+  private keyDown = (e: KeyboardEvent) => {
+    if (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey)) {
+      e.preventDefault()
+      const selected = this.selection.values().next().value
+      const node = selected ? this.items.get(selected)?.node : undefined
+      const line = this.selectedWire === null ? undefined : this.lines.find(l => l.index === this.selectedWire)
+      const path = line?.path
+      const middle = path && path.length > 1 && {
+        x: (path[0].x + path[1].x) / 2, y: (path[0].y + path[1].y) / 2,
+      }
+      const wire = line && middle ? { line, at: middle, segment: 0 } : undefined
+      const anchor = node || middle
+      this.openContextMenu(anchor
+        ? { x: anchor.x * this.scale + this.origin.x, y: anchor.y * this.scale + this.origin.y }
+        : this.pointerScreen ?? { x: this.width / 2, y: this.height / 2 }, anchor ? { node, wire } : undefined)
+      return
+    }
+    if (e.key === 'Shift' && this.draft && !this.shiftDown) {
+      this.shiftDown = true
+      this.render()
+    }
+    if (e.code === 'Space' && !this.space && !e.repeat) {
+      e.preventDefault()
+      this.space = true
+      this.cursor()
+      return
+    }
+    if (e.key === 'Escape') {
+      this.draft = null
+      this.hover = null
+      this.cancelGesture()
+      this.callbacks.message('')
+      return
+    }
+    if ((e.key === 'Delete' || e.key === 'Backspace') && this.selectedWire !== null) {
+      e.preventDefault()
+      e.stopPropagation()
+      const index = this.selectedWire
+      this.selectedWire = null
+      this.callbacks.deleteWire(index)
+    }
+  }
+
+  private placeComponent({ node, branch }: Placement) {
+    this.callbacks.place(node.x, node.y, node.kind, branch && {
+      from: endpoint(branch.draft.start), via: branch.draft.tappedLine?.wire.to, points: branch.path.slice(1, -1),
+    })
+  }
+
+  private openContextMenu(screen: Point, selected?: { node?: Component; wire?: Hit }) {
+    if (!this.callbacks.contextMenu) return
+    this.cancelActiveGestures()
+    this.draft = null
+    this.pointerScreen = screen
+    this.focusForEditing()
+    const pos = this.world(screen)
+    const pin = selected ? null : this.pinAt(pos)
+    const node = selected ? selected.node : pin ? this.items.get(pin.node)?.node : this.nodeAt(pos)
+    const hit = selected ? selected.wire : node ? null : this.wireAt(pos)
+    this.selectedWire = hit?.line.index ?? null
+    this.selectNodes(node ? (this.selection.has(node.id) ? this.selection : new Set([node.id])) : new Set())
+    let target: CanvasMenuTarget
+    if (node) {
+      const probe = pin && this.placement('Probe', pos)
+      target = { kind: 'components', addProbe: probe?.branch ? () => this.placeComponent(probe) : undefined }
+    } else if (hit) {
+      const wire = hit.line.wire
+      const probe = this.tapPlacement(this.branch(hit), 'Probe')
+      target = {
+        kind: 'wire',
+        addProbe: () => this.placeComponent(probe),
+        remove: () => {
+          const index = this.doc.wires.findIndex(w => samePin(w.from, wire.from) && samePin(w.to, wire.to))
+          if (index >= 0) this.callbacks.deleteWire(index)
+        },
+      }
+    } else target = { kind: 'grid', point: { x: snap(pos.x), y: snap(pos.y) },
+      placeInput: () => this.placeComponent(this.placement('Input', pos)) }
+    this.render()
+    const bounds = this.canvas.getBoundingClientRect()
+    this.callbacks.contextMenu({ x: bounds.left + screen.x, y: bounds.top + screen.y }, target)
+  }
+
+  private branch(hit: Hit): Draft {
+    const { line, segment } = hit,
+      a = line.path[segment],
+      b = line.path[segment + 1]
+    const horizontal = a.y === b.y
+    const clamp = (v: number, a: number, b: number) => Math.max(Math.min(a, b), Math.min(v, Math.max(a, b)))
+    const tap = hit.junction ?? (horizontal
+      ? { x: clamp(snap(hit.at.x), a.x, b.x), y: a.y }
+      : { x: a.x, y: clamp(snap(hit.at.y), a.y, b.y) })
+    return {
+      start: this.getPin(line.wire.from, 'out')!,
+      path: compact([...line.path.slice(0, segment + 1), tap]),
+      axis: horizontal ? 'v' : 'h',
+      trunk: line.path,
+      tappedLine: line,
+    }
+  }
+
+  private tapSource(pos: Point): Draft | null {
+    let pin = this.pinAt(pos)
+    if (pin && this.items.get(pin.node)?.node.kind === 'Tunnel') pin = this.getPin(pin, 'out')!
+    if (pin?.side === 'out') return { start: pin, path: [pin], axis: 'h' }
+    if (pin) {
+      const line = this.lines.find(line => samePin(line.wire.to, pin))
+      if (!line) return null
+      return {
+        start: this.getPin(line.source, 'out')!, path: line.path, trunk: line.path, tappedLine: line,
+        axis: line.path.at(-2)?.x === pin.x ? 'h' : 'v',
+      }
+    }
+    const hit = !this.nodeAt(pos) && this.wireAt(pos)
+    return hit ? this.branch(hit) : null
+  }
+
+  private tapPosition(tap: Point, node: Component): Point {
+    const body = routingBounds({ ...node, x: 0, y: 0 })
+    const tl = this.world({ x: 0, y: 0 }), br = this.world({ x: this.width, y: this.height })
+    let best = { x: 0, y: 0, cost: Infinity }
+    for (const dx of [8 * GRID, -8 * GRID]) {
+      const x = snap(tap.x + dx)
+      // In each nearby column, jump to the first free grid row above and below the tap.
+      const blocked = this.obstacles.filter(box => x + body.right >= box.left && x + body.left <= box.right)
+        .sort((a, b) => a.top - b.top)
+      let below = snap(tap.y + 7 * GRID), above = snap(tap.y - 7 * GRID)
+      for (const box of blocked) {
+        if (below + body.bottom >= box.top && below + body.top <= box.bottom)
+          below = (Math.floor((box.bottom - body.top) / GRID) + 1) * GRID
+      }
+      for (const box of blocked.reverse()) {
+        if (above + body.top <= box.bottom && above + body.bottom >= box.top)
+          above = (Math.ceil((box.top - body.bottom) / GRID) - 1) * GRID
+      }
+      for (const y of [below, above]) {
+        const clipped = Math.max(0, tl.x - x - body.left, x + body.right - br.x) +
+          Math.max(0, tl.y - y - body.top, y + body.bottom - br.y)
+        const cost = Math.abs(y - tap.y) + 2 * clipped
+        if (cost < best.cost) best = { x, y, cost }
+      }
+    }
+    return { x: best.x, y: best.y }
+  }
+
+  private tapPlacement(draft: Draft, kind: 'Probe' | 'Tunnel'): Placement {
+    const node: Component = { id: '', kind, label: kind === 'Tunnel' ? '' : kind, width: draft.start.width, x: 0, y: 0 }
+    Object.assign(node, this.tapPosition(draft.path.at(-1)!, node))
+    return { node, branch: { draft, path: this.pathToPin(draft, pins(node)[0], node) } }
+  }
+
+  private placement(kind: Kind, pos: Point): Placement {
+    if (this.tapPreview?.placement.node.kind === kind && same(pos, this.tapPreview.pos))
+      return this.tapPreview.placement
+    const node: Component = {
+      id: '', kind, label: kind === 'Tunnel' ? '' : kind, width: kind === 'Splitter' || kind === 'Joiner' ? 4 : 1,
+      x: snap(pos.x), y: snap(pos.y),
+    }
+    if (kind !== 'Probe' && kind !== 'Tunnel') return { node }
+    const draft = this.tapSource(pos)
+    const placement = draft ? this.tapPlacement(draft, kind) : { node }
+    this.tapPreview = { pos, placement }
+    return placement
+  }
+
+  private addBend(pos: Point) {
+    const draft = this.draft!
+    const path = this.pathToBend(draft, pos)
+    const end = path[path.length - 1]
+    if (same(draft.path[draft.path.length - 1], end)) return
+    draft.path = path
+    draft.trunk = undefined
+    const last = path.at(-2)
+    draft.axis = last && last.x === end.x ? 'h' : 'v'
+    this.callbacks.message('Bend added. Choose a pin to finish.')
+  }
+
+  private pathToBend(draft: Draft, pos: Point): Point[] {
+    const node = this.items.get(draft.start.node)!.node
+    const start = draft.path.length === 1 ? { side: draft.start.side, bounds: routingBounds(node) } : undefined
+    const path = bendPath(draft.path, draft.axis, pos, start)
+    if (start && draft.start.rotation && !draft.trunk)
+      return fromPin(draft.start, path[path.length - 1], this.obstacles)
+    return draft.trunk ? joinBranch(draft.path, draft.axis, draft.trunk, [path[path.length - 1]]) : path
+  }
+
+  private pathToPin(draft: Draft, target: Pin, placed?: Component): Point[] {
+    const forward = draft.start.side === 'out'
+    if (draft.path.length > 1 && !draft.trunk) {
+      const bounds = routingBounds(this.items.get(target.node)!.node)
+      const path = target.rotation || draft.start.rotation ? toPin(draft.path, target, this.obstacles)
+        : pinPath(draft.path, draft.axis, target, forward ? 1 : -1, bounds)
+      return this.attachDrawnPath(draft.start, target, path)
+    }
+    const from = forward ? draft.start : target
+    const to = forward ? target : draft.start
+    const start = draft.trunk ? draft.path[draft.path.length - 1] : from
+    const axis = draft.trunk ? draft.axis : undefined
+    if (this.autoWire?.from !== from || this.autoWire.to !== to || this.autoWire.axis !== axis ||
+        !same(this.autoWire.start, start)) {
+      // A new branch must leave its own trunk at the chosen tap, including
+      // when the tapped segment turns a corner there.
+      const tracks = this.traces.filter(trace => axis || !samePin(trace.source, from)).map(trace => trace.path)
+      const obstacles = placed ? [...this.obstacles, routingBounds(placed)] : this.obstacles
+      const path = axis
+        ? autoBranch(start, axis, to, obstacles, tracks)
+        : autoRoute(from, to, obstacles, tracks)
+      this.autoWire = { from, to, start, axis, path }
+    }
+    if (draft.trunk) return compact([...draft.path, ...this.autoWire.path.slice(1)])
+    return forward ? this.autoWire.path : this.autoWire.path.slice().reverse()
+  }
+
+  private attachDrawnPath(start: Pin, end: Pin, path: Point[]) {
+    const points = path.slice(1, -1)
+    return start.side === 'out' ? this.wirePath(start, end, points)
+      : this.wirePath(end, start, points.reverse()).reverse()
+  }
+
+  private branchPath(branch: Draft, input: Draft): Point[] {
+    if (input.path.length === 1) return this.pathToPin(branch, input.start)
+    const path = joinBranch(branch.path, branch.axis, branch.trunk!, input.path.slice().reverse())
+    return this.attachDrawnPath(branch.start, input.start, path)
+  }
+
+  private finishOnWire(hit: Hit) {
+    if (this.draft?.start.side === 'out') {
+      this.callbacks.message(
+        'This wire already has a driver. Choose an input pin or Shift-click to place a crossing bend.',
+      )
+      return
+    }
+    const original = this.draft!,
+      branch = this.branch(hit)
+    this.finishWire(original.start, branch, this.branchPath(branch, original))
+  }
+
+  private finishWire(pin: Pin, d = this.draft!, path?: Point[]) {
+    if (samePin(d.start, pin) && this.items.get(pin.node)?.node.kind === 'Tunnel') {
+      this.callbacks.message('Choose a different pin to connect this tunnel.')
+      return
+    }
+    d = this.draftForTarget(d, pin)
+    if (d.start.side === pin.side) {
+      this.callbacks.message(
+        pin.side === 'out'
+          ? 'Two outputs cannot drive the same wire. Choose an input pin.'
+          : 'A wire needs an output driver. Choose an output pin.',
+      )
+      return
+    }
+    if (!this.widthsMatch(d.start, pin)) {
+      this.callbacks.message(
+        'Pin widths differ (' + d.start.width + ' and ' + pin.width + ' bits). Use a splitter or joiner.',
+      )
+      return
+    }
+    const output = d.start.side === 'out' ? d.start : pin,
+      input = d.start.side === 'in' ? d.start : pin
+    if (this.isDriven(input)) {
+      this.callbacks.message(drivenInputMessage)
+      return
+    }
+    const connection = path ?? this.pathToPin(d, pin)
+    if (d.start.side === 'in') connection.reverse()
+    const defaultRoute = this.wirePath(output, input, [])
+    const automatic = d.path.length === 1 && connection.length === defaultRoute.length &&
+      connection.every((point, i) => same(point, defaultRoute[i]))
+    const points = automatic ? [] : connection.slice(1, -1)
+    this.draft = null
+    this.callbacks.connect(endpoint(output), endpoint(input), points)
+  }
+
+  // A wire started from a tunnel gets its direction from the other endpoint.
+  // A tapped wire already has a fixed source, even when that wire starts at a tunnel.
+  private draftForTarget(draft: Draft, target: Pin): Draft {
+    if (draft.start.side !== target.side || draft.tappedLine || this.items.get(draft.start.node)?.node.kind !== 'Tunnel')
+      return draft
+    const start = this.getPin(draft.start, target.side === 'in' ? 'out' : 'in')!
+    return { ...draft, start }
+  }
+
+  private cursor() {
+    let style = 'default'
+    if (this.gesture?.type === 'resize') style = resizeCursor(this.gesture)
+    else if (this.gesture?.type === 'pan' || (this.gesture?.type === 'move' && this.gesture.moved)) style = 'grabbing'
+    else if (this.tool === 'pan' || this.space) style = 'grab'
+    else if (this.tool !== 'select' || this.draft || this.gesture?.type === 'marquee') style = 'crosshair'
+    else if (this.pointer) {
+      const handle = this.resizeHandleAt(this.pointer, this.hover)
+      if (handle) style = resizeCursor(handle)
+      else if (this.hover) style = 'crosshair'
+      else {
+        const node = this.nodeAt(this.pointer)
+        if (node) style = this.selection.size > 1 && this.selection.has(node.id) ? 'grab' : 'pointer'
+      }
+    }
+    this.canvas.style.cursor = style
+  }
+
+  private grid() {
+    const ctx = this.ctx
+    ctx.fillStyle = '#fafbf7'
+    ctx.fillRect(0, 0, this.width, this.height)
+    let step = GRID * this.scale
+    while (step < 10) step *= 2
+    const offset = (v: number) => ((v % step) + step) % step
+    ctx.fillStyle = '#c7cdc4'
+    for (let x = offset(this.origin.x); x < this.width; x += step) {
+      for (let y = offset(this.origin.y); y < this.height; y += step)
+        ctx.fillRect(Math.floor(x), Math.floor(y), 1, 1)
+    }
+  }
+
+  /** Below a few pixels per gate, rasterize the visible geometry once per viewport. */
+  private makeOverview() {
+    if (this.scale >= 0.04 || this.visibleNodes.length < 1000) return null
+    const image = document.createElement('canvas')
+    image.width = this.width
+    image.height = this.height
+    const ctx = image.getContext('2d')!
+    const x = (value: number) => value * this.scale + this.origin.x
+    const y = (value: number) => value * this.scale + this.origin.y
+    ctx.strokeStyle = '#9aa9a0'
+    ctx.lineWidth = 0.75
+    ctx.beginPath()
+    for (const { path } of this.visibleTraces) {
+      ctx.moveTo(x(path[0].x), y(path[0].y))
+      for (let i = 1; i < path.length; i++) ctx.lineTo(x(path[i].x), y(path[i].y))
+    }
+    ctx.stroke()
+    ctx.fillStyle = '#405b50'
+    const leds = []
+    for (const { node } of this.visibleNodes) {
+      if (node.kind === 'LED') {
+        const side = Math.max(1, Math.round(LED_SIDE * componentScale(node) * this.scale))
+        leds.push({ id: node.id, x: Math.round(x(node.x) - side / 2), y: Math.round(y(node.y) - side / 2), side })
+        continue
+      }
+      const box = componentBounds(node, 40)
+      ctx.fillRect(
+        x(box.left),
+        y(box.top),
+        Math.max(1, (box.right - box.left) * this.scale),
+        Math.max(1, (box.bottom - box.top) * this.scale),
+      )
+    }
+    return { image, leds }
+  }
+
+  private isSelected(node: Component) {
+    const g = this.gesture
+    if (g?.type === 'marquee' && g.box) return inBox(node, g.box) || (g.additive && this.selection.has(node.id))
+    return this.selection.has(node.id)
+  }
+
+  private drawResizeHandles() {
+    const node = this.resizableNode()
+    if (!node) return
+    const ctx = this.ctx
+    ctx.save()
+    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0)
+    ctx.fillStyle = '#fffefa'
+    ctx.strokeStyle = '#21816b'
+    const side = node.kind === 'LED' ? Math.min(7, GRID / 2 * componentScale(node) * this.scale) : 7
+    ctx.lineWidth = Math.min(1.5, side / 2)
+    for (const corner of resizeCorners(node)) {
+      const x = this.origin.x + corner.x * this.scale - side / 2
+      const y = this.origin.y + corner.y * this.scale - side / 2
+      ctx.fillRect(x, y, side, side)
+      ctx.strokeRect(x, y, side, side)
+    }
+    ctx.restore()
+  }
+
+  private drawMarquee() {
+    const g = this.gesture
+    if (g?.type !== 'marquee' || !g.box) return
+    const { left, top, right, bottom } = g.box
+    const ctx = this.ctx
+    ctx.save()
+    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0)
+    ctx.beginPath()
+    ctx.rect(left * this.scale + this.origin.x, top * this.scale + this.origin.y,
+      (right - left) * this.scale, (bottom - top) * this.scale)
+    ctx.fillStyle = 'rgba(33, 129, 107, 0.09)'
+    ctx.fill()
+    ctx.strokeStyle = '#21816b'
+    ctx.lineWidth = 1
+    ctx.setLineDash([5, 3])
+    ctx.stroke()
+    ctx.restore()
+  }
+
+  private drawWirePreview(path: Point[], value: string, tap?: Point) {
+    const ctx = this.ctx
+    ctx.save()
+    ctx.setLineDash([5, 4])
+    drawWire(ctx, path, value, false)
+    ctx.restore()
+    if (tap) {
+      ctx.fillStyle = signalColor(value)
+      ctx.beginPath()
+      ctx.arc(tap.x, tap.y, JUNCTION_RADIUS, 0, 2 * Math.PI)
+      ctx.fill()
+    }
+  }
+
+  render() {
+    const w = this.canvas.clientWidth,
+      h = this.canvas.clientHeight
+    if (!w || !h) return
+    const dpr = window.devicePixelRatio || 1
+    if (w !== this.width || h !== this.height || dpr !== this.dpr) {
+      this.width = w
+      this.height = h
+      this.dpr = dpr
+      this.canvas.width = Math.round(w * dpr)
+      this.canvas.height = Math.round(h * dpr)
+      this.viewDirty = true
+    }
+    const ctx = this.ctx
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+    this.grid()
+    const pointer = this.pointer
+    if (this.viewDirty) {
+      this.tapPreview = null
+      const tl = this.world({ x: -10, y: -10 }),
+        br = this.world({ x: w + 10, y: h + 10 })
+      const box = { left: tl.x, right: br.x, top: tl.y, bottom: br.y }
+      this.visibleNodes = [...this.items.values()].filter((item) => intersects(item.bounds, box))
+      this.visibleTraces = this.traces.filter((trace) => intersects(trace.bounds, box))
+      this.visibleLines = this.lines.filter((line) => intersects(line.bounds, box))
+      this.visibleDots = this.junctions.filter((dot) => inBox(dot, box))
+      this.overview = this.makeOverview()
+      this.viewDirty = false
+      if (!this.gesture && pointer) {
+        this.hover = this.pinAt(pointer)
+        this.cursor()
+      }
+    }
+    if (this.overview) {
+      ctx.drawImage(this.overview.image, 0, 0)
+      for (const { id, x, y, side } of this.overview.leds) {
+        ctx.fillStyle = ledColor(this.values[id]?.[0])
+        ctx.fillRect(x, y, side, side)
+      }
+      if (this.selection.size || this.gesture?.type === 'marquee') {
+        ctx.fillStyle = '#21816b'
+        for (const { node } of this.visibleNodes) {
+          if (this.isSelected(node))
+            ctx.fillRect(this.origin.x + node.x * this.scale - 1, this.origin.y + node.y * this.scale - 1, 3, 3)
+        }
+      }
+      for (const id of this.loops) {
+        const node = this.items.get(id)?.node
+        if (node) {
+          ctx.fillStyle = '#bf662e'
+          ctx.fillRect(this.origin.x + node.x * this.scale - 2, this.origin.y + node.y * this.scale - 2, 4, 4)
+        }
+      }
+      this.drawMarquee()
+      this.drawResizeHandles()
+      return
+    }
+    ctx.translate(this.origin.x, this.origin.y)
+    ctx.scale(this.scale, this.scale)
+    ctx.lineCap = 'round'
+    ctx.lineJoin = 'round'
+    for (const { source, path } of this.visibleTraces) {
+      drawWire(ctx, path, this.values[source.node]?.[source.pin], false)
+    }
+    if (this.selectedWire !== null) {
+      const line = this.visibleLines.find((line) => line.index === this.selectedWire)
+      if (line) drawWire(ctx, line.path, this.values[line.source.node]?.[line.source.pin], true)
+    }
+    for (const j of this.visibleDots) {
+      const source = this.sources.get(j.net)!
+      ctx.fillStyle = signalColor(this.values[source.node]?.[source.pin])
+      ctx.beginPath()
+      ctx.arc(j.x, j.y, JUNCTION_RADIUS, 0, Math.PI * 2)
+      ctx.fill()
+    }
+    for (const { node, pins } of this.visibleNodes) {
+      drawNode(
+        ctx,
+        node,
+        pins,
+        this.values[node.id],
+        this.isSelected(node),
+        this.loops.has(node.id),
+        this.hover,
+      )
+    }
+    if (this.draft && pointer) {
+      const draft = this.hover ? this.draftForTarget(this.draft, this.hover) : this.draft
+      let path: Point[]
+      let source = draft.start.side === 'out' || this.items.get(draft.start.node)?.node.kind === 'Tunnel'
+        ? draft.start : null
+      let tap = draft.trunk ? draft.path.at(-1) : undefined
+      if (this.hover && this.hover.side !== draft.start.side) {
+        path = this.pathToPin(draft, this.hover)
+        if (this.hover.side === 'out' && this.widthsMatch(draft.start, this.hover)) source = this.hover
+      } else {
+        const hit = draft.start.side === 'in' && !this.hover && !this.shiftDown && !this.nodeAt(pointer)
+          ? this.wireAt(pointer) : null
+        if (hit && this.widthsMatch(this.getPin(hit.line.source, 'out')!, draft.start)) {
+          const branch = this.branch(hit)
+          source = branch.start
+          tap = branch.path.at(-1)
+          path = this.branchPath(branch, draft)
+        } else {
+          path = this.pathToBend(draft, pointer)
+        }
+      }
+      const value = (source && this.values[source.node]?.[source.pin]) ?? 'X'.repeat(source?.width ?? draft.start.width)
+      this.drawWirePreview(path, value, tap)
+    } else if (pointer && this.tool !== 'pan' && this.tool !== 'select' && this.tool !== 'wire') {
+      const { node, branch } = this.placement(this.tool, pointer)
+      ctx.save()
+      ctx.globalAlpha = 0.52
+      let values: string[] | undefined
+      if (branch) {
+        const { start } = branch.draft
+        values = [this.values[start.node]?.[start.pin] ?? 'X'.repeat(start.width)]
+        this.drawWirePreview(branch.path, values[0], branch.draft.trunk ? branch.draft.path.at(-1) : undefined)
+      }
+      drawNode(ctx, node, pins(node), values, false, false, null)
+      ctx.restore()
+    }
+    this.drawMarquee()
+    this.drawResizeHandles()
+  }
+}

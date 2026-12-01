@@ -1,0 +1,338 @@
+import { componentScale, pinWidths, type Component, type Endpoint, type Point, type Rotation } from './model.ts'
+export { translatedWirePoints } from './model.ts'
+
+export const GRID = 12
+export const LED_SIDE = 18
+export const snap = (n: number) => Math.round(n / GRID) * GRID
+export const same = (a: Point, b: Point) => a.x === b.x && a.y === b.y
+export type Side = 'in' | 'out'
+export type Pin = Endpoint & Point & { side: Side; width: number; rotation?: Rotation }
+
+export interface Bounds {
+  left: number
+  top: number
+  right: number
+  bottom: number
+}
+
+export function fitViewport(bounds: Bounds, width: number, height: number) {
+  const centerX = bounds.left / 2 + bounds.right / 2
+  const centerY = bounds.top / 2 + bounds.bottom / 2
+  // Halve first so finite imported coordinates cannot overflow the extent.
+  const scale = Math.min(
+    1.5,
+    Number.MAX_VALUE / Math.max(1, Math.abs(centerX), Math.abs(centerY)),
+    Math.max(1, width - 90) / 2 / Math.max(0.5, bounds.right / 2 - bounds.left / 2),
+    Math.max(1, height - 100) / 2 / Math.max(0.5, bounds.bottom / 2 - bounds.top / 2),
+  )
+  return {
+    scale,
+    origin: {
+      x: width / 2 - centerX * scale,
+      y: height / 2 - centerY * scale,
+    },
+  }
+}
+
+export function baseBodyHeight(node: Component): number {
+  if (node.kind === 'LED') return LED_SIDE
+  if (node.kind === 'Tunnel') return tunnelShape(node).halfHeight * 2
+  const rows = node.kind === 'Splitter' || node.kind === 'Joiner' ? node.width : node.inputCount ?? 2
+  return Math.max(2, rows) * 24
+}
+
+export function bodyHeight(node: Component): number {
+  return baseBodyHeight(node) * componentScale(node)
+}
+
+export const SELECTION_HALF_WIDTH = 52
+export const SELECTION_VERTICAL_PADDING = 5
+
+export function verticalPins(node: Component): boolean {
+  return node.rotation === 90 || node.rotation === 270
+}
+
+/** Dimensions in the pin's coordinate system. The name always reads horizontally. */
+export function tunnelShape(node: Component) {
+  let textWidth = 0
+  for (const char of tunnelLabel(node)) textWidth += char.charCodeAt(0) < 128 ? 7 : 12
+  const width = Math.max(38, Math.ceil((textWidth + 20) / 2))
+  return verticalPins(node) ? { halfLength: 18, halfHeight: width } : { halfLength: width, halfHeight: 18 }
+}
+
+export function tunnelLabel(node: Component) {
+  if (!node.label.trim()) return 'Unnamed'
+  return node.label.length > 120 ? node.label.slice(0, 119) + '…' : node.label
+}
+
+export function rotateOffset(point: Point, rotation: Rotation = 0): Point {
+  switch (rotation) {
+    case 90: return { x: -point.y, y: point.x }
+    case 180: return { x: -point.x, y: -point.y }
+    case 270: return { x: point.y, y: -point.x }
+    default: return point
+  }
+}
+
+/** Enclose a centered rectangle expressed at the symbol's native scale and orientation. */
+export function componentBounds(node: Component, halfWidth: number, halfHeight = baseBodyHeight(node) / 2): Bounds {
+  const scale = componentScale(node)
+  const vertical = verticalPins(node)
+  const dx = (vertical ? halfHeight : halfWidth) * scale
+  const dy = (vertical ? halfWidth : halfHeight) * scale
+  return { left: node.x - dx, right: node.x + dx, top: node.y - dy, bottom: node.y + dy }
+}
+
+export function selectionBounds(node: Component): Bounds {
+  return componentBounds(node, selectionHalfWidth(node), selectionHalfHeight(node))
+}
+
+export function selectionHalfHeight(node: Component): number {
+  return node.kind === 'LED' ? GRID : baseBodyHeight(node) / 2 + SELECTION_VERTICAL_PADDING
+}
+
+export function selectionHalfWidth(node: Component): number {
+  if (node.kind === 'LED') return GRID
+  return node.kind === 'Tunnel' ? tunnelShape(node).halfLength + 14 : SELECTION_HALF_WIDTH
+}
+
+/** Pin center in unscaled, unrotated symbol coordinates. */
+export function pinOffsetX(node: Component, side: Side): number {
+  if (node.kind === 'LED') return -10
+  if (node.kind === 'Tunnel') return -tunnelShape(node).halfLength - 10
+  if (side === 'out') {
+    switch (node.kind) {
+      case 'Input':
+      case 'NAND':
+      case 'NOR':
+      case 'XNOR':
+        return 51
+      case 'Clock':
+      case 'NOT':
+        return 45
+      default:
+        return 42
+    }
+  }
+  if (node.kind === 'Output' || node.kind === 'Probe') return -51
+  if (node.kind === 'XOR' || node.kind === 'XNOR') return -48
+  return -42
+}
+
+export function pins(node: Component): Pin[] {
+  const result: Pin[] = []
+  const scale = componentScale(node)
+  for (const side of ['in', 'out'] as const) {
+    const widths = pinWidths(node, side === 'in' ? 'to' : 'from')
+    const x = pinOffsetX(node, side) * scale
+    // The two connection roles of a tunnel lead away from the same physical tip.
+    const rotation = node.kind === 'Tunnel' && side === 'out'
+      ? (((node.rotation ?? 0) + 180) % 360) as Rotation : node.rotation
+    for (const [pin, width] of widths.entries()) {
+      const offset = rotateOffset({
+        x, y: (pin - (widths.length - 1) / 2) * 24 * scale,
+      }, node.rotation)
+      result.push({
+        side,
+        pin,
+        width,
+        node: node.id,
+        x: node.x + offset.x,
+        y: node.y + offset.y,
+        ...(rotation && { rotation }),
+      })
+    }
+  }
+  return result
+}
+
+// Drop redundant points, while preserving a user-drawn U-turn.
+export function compact(path: Point[]): Point[] {
+  const result: Point[] = []
+  for (const p of path) {
+    const b = result.at(-1)
+    if (b && same(b, p)) continue
+    const a = result.at(-2)
+    if (
+      a &&
+      b &&
+      ((a.x === b.x && b.x === p.x && (b.y - a.y) * (p.y - b.y) > 0) ||
+        (a.y === b.y && b.y === p.y && (b.x - a.x) * (p.x - b.x) > 0))
+    )
+      result.pop()
+    result.push({ x: p.x, y: p.y })
+  }
+  return result
+}
+
+function outsideRows(bounds: Bounds): [number, number] {
+  return [(Math.ceil(bounds.top / GRID) - 1) * GRID, (Math.floor(bounds.bottom / GRID) + 1) * GRID]
+}
+
+function nearerRow(startY: number, endY: number, above: number, below: number) {
+  const distance = (y: number) => Math.abs(startY - y) + Math.abs(endY - y)
+  return distance(above) < distance(below) ? above : below
+}
+
+/** Preview and commit the same snapped waypoint, including off-grid pin rows. */
+export function bendPath(
+  path: Point[], axis: 'h' | 'v', cursor: Point, start?: { side: Side; bounds: Bounds },
+): Point[] {
+  const last = path[path.length - 1]
+  const align = (value: number, previous: number) =>
+    Math.abs(value - previous) <= GRID / 2 ? previous : snap(value)
+  const end = { x: align(cursor.x, last.x), y: align(cursor.y, last.y) }
+  if (start && path.length === 1) {
+    const direction = start.side === 'out' ? 1 : -1
+    if ((end.x - last.x) * direction < 0) {
+      const exitX = last.x + direction * GRID
+      const { top, bottom } = start.bounds
+      let laneY = end.y
+      if (laneY >= top && laneY <= bottom) laneY = nearerRow(last.y, end.y, ...outsideRows(start.bounds))
+      return compact([last, { x: exitX, y: last.y }, { x: exitX, y: laneY }, { x: end.x, y: laneY }, end])
+    }
+  }
+  const corner = axis === 'h' ? { x: end.x, y: last.y } : { x: last.x, y: end.y }
+  return compact([...path, corner, end])
+}
+
+/** approach is +1 when entering an input from the left, -1 when drawing back to an output. */
+export function pinPath(
+  path: Point[], axis: 'h' | 'v', target: Point, approach: 1 | -1, bounds?: Bounds,
+): Point[] {
+  const last = path[path.length - 1]
+  if (same(last, target)) return compact(path)
+  const previous = path.at(-2)
+  const gap = (target.x - last.x) * approach
+  const retraces = previous && previous.y === last.y && (last.x - previous.x) * approach < 0
+  if (gap > 0 && (last.y !== target.y || !retraces)) {
+    if (last.y === target.y) return compact([...path, target])
+    const turnX = axis === 'v' ? last.x : target.x - approach * Math.min(GRID * 2, gap / 2)
+    return compact([...path, { x: turnX, y: last.y }, { x: turnX, y: target.y }, target])
+  }
+
+  // The waypoint is behind the pin or points the other way. Cross its column
+  // on a separate row, then turn toward the pin from the outside of the gate.
+  const stubX = target.x - approach * GRID * 2
+  const clearance = gap < 0 ? GRID * 4 : GRID
+  const crossesBody = bounds && (approach === 1 ? last.x > bounds.left : last.x < bounds.right)
+  const [above, below] = crossesBody ? outsideRows(bounds) : [target.y - clearance, target.y + clearance]
+  let laneY = last.y
+  if (axis === 'v' || (gap !== 0 && last.y > above && last.y < below)) {
+    const incomingY = previous?.x === last.x ? last.y - previous.y : 0
+    laneY = incomingY === 0 ? nearerRow(last.y, target.y, above, below) : incomingY < 0 ? above : below
+    if (laneY === last.y || (laneY - last.y) * incomingY < 0) laneY = last.y + (laneY === above ? -GRID : GRID)
+  }
+  const exitX = axis === 'h' && laneY !== last.y && previous?.x === last.x
+    ? last.x + approach * GRID : last.x
+  return compact([
+    ...path, { x: exitX, y: last.y }, { x: exitX, y: laneY },
+    { x: stubX, y: laneY }, { x: stubX, y: target.y }, target,
+  ])
+}
+
+/** Endpoints track the current pins. Saved intermediate vertices remain in world coordinates. */
+export function route(start: Point, end: Point, vertices: Point[]): Point[] {
+  if (!vertices.length) {
+    if (end.x > start.x || same(start, end)) {
+      const mid = start.x / 2 + end.x / 2
+      return compact([start, { x: mid, y: start.y }, { x: mid, y: end.y }, end])
+    }
+    const right = start.x + GRID * 2,
+      left = end.x - GRID * 2
+    const below = Math.max(start.y, end.y) + GRID * 4
+    return compact([
+      start,
+      { x: right, y: start.y },
+      { x: right, y: below },
+      { x: left, y: below },
+      { x: left, y: end.y },
+      end,
+    ])
+  }
+  const path: Point[] = [start]
+  for (const vertex of vertices) {
+    const last = path[path.length - 1]
+    path.push({ x: vertex.x, y: last.y }, vertex)
+  }
+  path.push({ x: path[path.length - 1].x, y: end.y }, end)
+  return compact(path)
+}
+
+export function hitSegment(path: Point[], point: Point, tolerance: number) {
+  let closest: { segment: number; at: Point; distance: number } | null = null
+  for (let i = 1; i < path.length; i++) {
+    const a = path[i - 1],
+      b = path[i]
+    const at = {
+      x: Math.max(Math.min(a.x, b.x), Math.min(point.x, Math.max(a.x, b.x))),
+      y: Math.max(Math.min(a.y, b.y), Math.min(point.y, Math.max(a.y, b.y))),
+    }
+    const distance = Math.hypot(point.x - at.x, point.y - at.y)
+    if (distance <= tolerance && (!closest || distance < closest.distance))
+      closest = { segment: i - 1, at, distance }
+  }
+  return closest
+}
+
+export type Junction = Point & { net: string }
+type Event = { start: number; end: number; directions: number; point: Point }
+
+/** Sweep each net independently. A dot requires three distinct directions at a vertex. */
+export function compileBranches(nets: Map<string, Point[][]>) {
+  const shared = new Map<string, Point[][]>()
+  const junctions: Junction[] = []
+  for (const [net, paths] of nets) {
+    if (paths.length < 2) continue
+    const traces: Point[][] = []
+    shared.set(net, traces)
+    const rows = new Map<number, Map<number, Event>>()
+    const columns = new Map<number, Map<number, Event>>()
+    const vertices = new Map<string, Event>()
+    const getEvent = (p: Point) => {
+      const key = p.x + ',' + p.y
+      let item = vertices.get(key)
+      if (item) return
+      item = { start: 0, end: 0, directions: 0, point: p }
+      vertices.set(key, item)
+      if (!rows.has(p.y)) rows.set(p.y, new Map())
+      if (!columns.has(p.x)) columns.set(p.x, new Map())
+      rows.get(p.y)!.set(p.x, { ...item })
+      columns.get(p.x)!.set(p.y, { ...item })
+    }
+    for (const path of paths) {
+      for (const p of path) getEvent(p)
+      for (let i = 1; i < path.length; i++) {
+        const a = path[i - 1],
+          b = path[i],
+          horizontal = a.y === b.y
+        const line = horizontal ? rows.get(a.y)! : columns.get(a.x)!
+        const first = horizontal ? a.x : a.y,
+          second = horizontal ? b.x : b.y
+        line.get(Math.min(first, second))!.start++
+        line.get(Math.max(first, second))!.end++
+      }
+    }
+    const sweep = (lines: Map<number, Map<number, Event>>, before: number, after: number) => {
+      for (const line of lines.values()) {
+        let active = 0
+        let start: Point | undefined
+        for (const [, event] of [...line].sort((a, b) => a[0] - b[0])) {
+          const v = vertices.get(event.point.x + ',' + event.point.y)!
+          if (active) v.directions |= before
+          const next = active + event.start - event.end
+          if (next) v.directions |= after
+          if (!active && next) start = event.point
+          if (active && !next && start) traces.push([start, event.point])
+          active = next
+        }
+      }
+    }
+    sweep(rows, 1, 2)
+    sweep(columns, 4, 8)
+    for (const { directions, point } of vertices.values()) {
+      if ([7, 11, 13, 14, 15].includes(directions)) junctions.push({ x: point.x, y: point.y, net })
+    }
+  }
+  return { junctions, shared }
+}

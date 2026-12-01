@@ -1,0 +1,166 @@
+import assert from 'node:assert/strict';
+import { withBrowser } from './browser-session.mjs';
+
+await withBrowser(async (page, _version, origin) => {
+  await page.goto(origin);
+  await page.evaluate(() => document.fonts.ready);
+  const el = selector => page.locator(selector);
+  async function open(circuit) {
+    await el('#file').setInputFiles({
+      name: 'layout.logic.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(circuit)),
+    });
+    await el('#project-title').filter({ hasText: circuit.name }).waitFor();
+  }
+  async function inViewport(selector) {
+    const rect = await el(selector).boundingBox();
+    const { width, height } = page.viewportSize();
+    assert(
+      rect && rect.x >= 0 && rect.y >= 0 && rect.x + rect.width <= width + 1 && rect.y + rect.height <= height + 1,
+      `${selector} must fit in the ${width}×${height} viewport: ${JSON.stringify(rect)}`,
+    );
+  }
+
+  await page.setViewportSize({ width: 568, height: 320 });
+  for (const side of ['library', 'inspector']) {
+    const trigger = el('#show-' + side);
+    await trigger.focus();
+    await page.keyboard.press('Enter');
+    const drawer = el('.' + side);
+    assert(await drawer.evaluate(panel => panel.contains(document.activeElement)),
+      'Opening the ' + side + ' with a keyboard must move focus inside');
+    if (side === 'library') {
+      await el('#search').focus();
+      await el('#search').fill('xor');
+      assert(await el('[data-kind="XOR"]').isVisible());
+    }
+    await page.keyboard.press('Escape');
+    assert(await drawer.isHidden(), 'Escape closes the ' + side + ' drawer');
+    assert(await trigger.evaluate(button => button === document.activeElement),
+      'Closing the drawer returns focus to its toolbar button');
+  }
+  await inViewport('#place-input');
+  await el('#place-input').click();
+  const hint = await el('#toast').boundingBox();
+  await page.mouse.click(hint.x + hint.width / 2, hint.y + hint.height / 2);
+  await el('#counts').filter({ hasText: '1 component · 0 wires' }).waitFor({ timeout: 2000 });
+
+  await el('[data-tool="pan"]').click();
+  await el('#examples').focus();
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Tab');
+  assert(await el('#example-menu').evaluate(menu => menu.contains(document.activeElement)));
+  await page.keyboard.press('Delete');
+  await page.keyboard.press('Escape');
+  assert(await el('#example-menu').isHidden());
+  assert(await el('#examples').evaluate(button => button === document.activeElement),
+    'Dismissing Examples with Escape returns focus to its button');
+  assert.equal(await el('[data-tool="pan"]').getAttribute('aria-pressed'), 'true',
+    'Escape in Examples preserves the tool being used');
+  const saved = page.waitForEvent('download');
+  await el('#save').click();
+  await saved;
+  assert.equal(await el('#counts').textContent(), '1 component · 0 wires',
+    'Delete in Examples must leave the selected component in the circuit');
+  await el('#examples').click();
+  await el('[data-example="d-flip-flop"]').focus();
+  await page.keyboard.press('Tab');
+  assert(await el('#example-menu').isHidden(), 'Tabbing out dismisses Examples');
+  await el('#examples').click();
+  await inViewport('#example-menu');
+  await el('[data-example="d-flip-flop"]').click();
+  await el('#project-title').filter({ hasText: 'D flip-flop' }).waitFor();
+
+  const name = 'W'.repeat(120);
+  const label = '계측👩‍🔬'.repeat(17);
+  const value = '10'.repeat(16);
+  const wideValue = value.repeat(4);
+  await open({
+    version: 1, name, wires: [],
+    nodes: [
+      { id: 'bus', kind: 'Input', width: 32, label, value, x: 120, y: 120 },
+      { id: 'wide', kind: 'Input', width: 128, label, value: wideValue, x: 120, y: 240 },
+    ],
+  });
+
+  for (const [width, height, colorScheme] of [
+    [1024, 640, 'light'], [768, 1024, 'dark'], [280, 653, 'light'], [320, 568, 'light'],
+  ]) {
+    await page.setViewportSize({ width, height });
+    await page.emulateMedia({ colorScheme });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width,
+      'The circuit title and toolbars must fit without horizontal page scrolling');
+    for (const selector of ['#examples', '#rename', '#speed', '#step', '#run']) await inViewport(selector);
+    if (await el('#show-inspector').isVisible()) await el('#show-inspector').click();
+    const output = el('[data-signal="bus"]');
+    assert.equal(await output.textContent(), value);
+    const lines = await output.evaluate(code => {
+      const range = document.createRange();
+      range.selectNodeContents(code);
+      return range.getClientRects().length;
+    });
+    assert(lines <= 3, `Long signal label squeezed a 32-bit bus into ${lines} lines`);
+    const wide = el('[data-signal="wide"]');
+    assert.equal(await wide.textContent(), wideValue);
+    assert(await wide.evaluate(code => {
+      const range = document.createRange();
+      range.selectNodeContents(code);
+      const box = code.getBoundingClientRect();
+      return [...range.getClientRects()].every(line => line.left >= box.left - 1 && line.right <= box.right + 1);
+    }), 'all 128 digits wrap inside the signal monitor');
+    await output.click();
+    assert.equal(await el('#component-label').inputValue(), label);
+    if (await el('.inspector [data-close]').isVisible()) await el('.inspector [data-close]').click();
+  }
+
+  await open({
+    version: 1, name: 'Feedback',
+    nodes: [
+      { id: 'clk', kind: 'Clock', width: 1, label: 'Clock', x: 120, y: 120 },
+      { id: 'gate', kind: 'NAND', width: 1, label: 'W'.repeat(500), x: 300, y: 120 },
+    ],
+    wires: [
+      { from: { node: 'clk', pin: 0 }, to: { node: 'gate', pin: 0 }, points: [] },
+      { from: { node: 'gate', pin: 0 }, to: { node: 'gate', pin: 1 }, points: [] },
+    ],
+  });
+  await el('#step').click();
+  await el('#toast').filter({ hasText: 'Oscillation detected' }).waitFor();
+  await inViewport('#run');
+  const readable = await el('#toast').evaluate(e =>
+    e.scrollWidth <= e.clientWidth && e.getBoundingClientRect().top >= e.parentElement.getBoundingClientRect().top);
+  assert(readable, 'Long component labels must leave the whole diagnostic readable within the canvas');
+
+  await page.goto(origin);
+  await el('#engine-status').filter({ hasText: 'Engine ready' }).waitFor();
+  const touch = await page.context().newCDPSession(page);
+  await touch.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+  const sendTouch = (type, points) => touch.send('Input.dispatchTouchEvent', {
+    type, touchPoints: points.map(([id, x, y]) => ({ id, x, y })),
+  });
+  await el('#place-input').click();
+  await sendTouch('touchStart', [[1, 120, 340]]);
+  await sendTouch('touchStart', [[1, 120, 340], [2, 200, 340]]);
+  await sendTouch('touchMove', [[1, 80, 340], [2, 240, 340]]);
+  await sendTouch('touchEnd', []);
+  assert.equal(await el('#counts').textContent(), '0 components · 0 wires',
+    'A two-finger pinch with a placement tool must not add a component');
+  assert.equal(await el('#zoom-label').textContent(), '200%', 'Doubling finger separation doubles canvas zoom');
+  await sendTouch('touchStart', [[1, 160, 340]]);
+  await sendTouch('touchEnd', []);
+  await el('#counts').filter({ hasText: '1 component · 0 wires' }).waitFor();
+  // Both fingers move the same distance. The component follows the viewport,
+  // and a tap at its new screen position still toggles it.
+  await sendTouch('touchStart', [[1, 160, 340], [2, 240, 340]]);
+  await sendTouch('touchMove', [[1, 160, 436], [2, 240, 436]]);
+  await sendTouch('touchEnd', []);
+  assert.equal(await el('#zoom-label').textContent(), '200%');
+  await sendTouch('touchStart', [[1, 160, 436]]);
+  await sendTouch('touchEnd', []);
+  await el('#show-inspector').click();
+  await el('[data-signal]').filter({ hasText: /^1$/ }).waitFor();
+  await el('.inspector [data-close]').click();
+  await el('#undo').click(); // toggle
+  await el('#undo').click(); // placement
+  await el('#counts').filter({ hasText: '0 components · 0 wires' }).waitFor();
+});
+console.log('Browser layout checks passed');

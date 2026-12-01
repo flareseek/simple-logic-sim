@@ -1,0 +1,101 @@
+import assert from 'node:assert/strict';
+import { withBrowser } from './browser-session.mjs';
+import gatedSr from '../gated-sr-latch.logic.json' with { type: 'json' };
+import dLatch from '../examples/d-latch.logic.json' with { type: 'json' };
+import dFlipFlop from '../examples/d-flip-flop.logic.json' with { type: 'json' };
+
+await withBrowser(async (page, _version, origin) => {
+  await page.setViewportSize({ width: 2200, height: 1080 });
+  page.setDefaultTimeout(5000);
+  const canvas = page.locator('#schematic');
+  const monitor = label => page.getByTitle('Inspect ' + label, { exact: true }).locator('code');
+  const waitText = (locator, text) => locator.getByText(text, { exact: true }).waitFor();
+  const setField = async (selector, value) => {
+    const field = page.locator(selector);
+    await field.fill(value);
+    await field.press('Tab');
+  };
+
+  // Start at the editor's default zoom and place each gate from the palette.
+  // All opens, edits, edges and readouts use the same controls as the user.
+  async function build(design) {
+    await page.goto(origin);
+    await waitText(page.locator('#counts'), '0 components · 0 wires');
+    for (const [i, node] of design.nodes.entries()) {
+      await page.locator('[data-kind="' + node.kind + '"]').click();
+      await canvas.click({ position: { x: node.x, y: node.y } });
+      const count = i === 0 ? '1 component' : (i + 1) + ' components';
+      await waitText(page.locator('#counts'), count + ' · 0 wires');
+      await setField('#component-label', node.label);
+      if (node.kind === 'Input') await setField('#component-value', node.value);
+    }
+    const connections = await page.evaluate(async doc => {
+      const { pins } = await import('/web/canvas-geometry.ts');
+      const byId = new Map(doc.nodes.map(node => [node.id, pins(node)]));
+      function position(end, side) {
+        const { x, y } = byId.get(end.node).find(pin => pin.side === side && pin.pin === end.pin);
+        return { x, y };
+      }
+      return doc.wires.map(wire => [position(wire.from, 'out'), position(wire.to, 'in')]);
+    }, design);
+    await page.locator('[data-tool="wire"]').click();
+    for (const [i, [from, to]] of connections.entries()) {
+      await canvas.click({ position: from });
+      await canvas.click({ position: to });
+      const count = i === 0 ? '1 wire' : (i + 1) + ' wires';
+      await waitText(page.locator('#counts'), design.nodes.length + ' components · ' + count);
+    }
+  }
+
+  async function setInput(label, value) {
+    await monitor(label).click();
+    await setField('#component-value', value);
+    await waitText(monitor(label), value);
+  }
+  async function step(level) {
+    await page.locator('#step').click();
+    await waitText(monitor('Clock'), level);
+  }
+  async function outputs(q, nq, action) {
+    const actual = await Promise.all([monitor('Q').innerText(), monitor('Q̅').innerText(),
+      page.locator('#engine-status').innerText()]);
+    assert.deepEqual(actual, [q, nq, 'Engine ready'], action);
+  }
+
+  async function checkSr() {
+    const top = 'S (Set)', bottom = 'R (Reset)';
+    await outputs('X', 'X', 'SR power-up');
+    await step('1'); await outputs('1', '0', 'upper S sets upper Q');
+    await setInput(top, '0'); await outputs('1', '0', 'release S and retain Q');
+    await step('0'); await setInput(bottom, '1'); await outputs('1', '0', 'clock low blocks R');
+    await step('1'); await outputs('0', '1', 'lower R resets upper Q');
+    await setInput(bottom, '0'); await outputs('0', '1', 'release R and retain Q');
+    await setInput(top, '1'); await outputs('1', '0', 'set again without another edge');
+  }
+  async function checkData(levelSensitive) {
+    const highPhase = levelSensitive ? ['0', '1'] : ['1', '0'];
+    await outputs('X', 'X', 'power-up before first sample');
+    await step('1'); await outputs('1', '0', 'first rising edge samples D=1');
+    await setInput('D', '0'); await outputs(...highPhase, 'change D while clock is high');
+    await step('0'); await outputs(...highPhase, 'falling edge retains Q');
+    await setInput('D', '1'); await outputs(...highPhase, 'raise D while clock is low');
+    await setInput('D', '0'); await outputs(...highPhase, 'lower D while clock is low');
+    await step('1'); await outputs('0', '1', 'next rising edge samples D=0');
+    await setInput('D', '1'); await outputs(...(levelSensitive ? ['1', '0'] : ['0', '1']), 'raise D while high');
+    await step('0'); await step('1'); await outputs('1', '0', 'next rising edge samples D=1 again');
+  }
+
+  for (const [design, id, check] of [
+    [gatedSr, 'gated-sr', checkSr],
+    [dLatch, 'd-latch', () => checkData(true)],
+    [dFlipFlop, 'd-flip-flop', () => checkData(false)],
+  ]) {
+    await build(design);
+    await check();
+    await page.goto(origin + '/?example=' + id);
+    await waitText(page.locator('#project-title'), design.name);
+    await check();
+    console.log(design.name + ': placed ' + design.nodes.length + ' components and wired ' +
+      design.wires.length + ' connections. All monitor readings matched on the canvas build and the linked example.');
+  }
+});

@@ -1,0 +1,318 @@
+import { compact, GRID, hitSegment, pinPath, same, snap, type Bounds, type Pin } from './canvas-geometry.ts'
+import type { Point, Rotation } from './model.ts'
+
+// One grid track beyond each side, including when the body sits on a grid line.
+const finite = (n: number) => Math.max(-Number.MAX_VALUE, Math.min(Number.MAX_VALUE, n))
+const before = (v: number) => finite((Math.ceil(v / GRID) - 1) * GRID)
+const after = (v: number) => finite((Math.floor(v / GRID) + 1) * GRID)
+
+type Track = readonly Point[]
+type Obstacle = Bounds & { run?: [Point, Point] }
+type Axis = 'h' | 'v'
+type Direction = 'right' | 'down' | 'left' | 'up'
+type Lead = Direction | Axis | 'any'
+type RoutedPoint = Point & { rotation?: Rotation }
+const clockwise: readonly Direction[] = ['right', 'down', 'left', 'up']
+
+function heading(point: RoutedPoint, reverse = false): Direction {
+  return clockwise[(((point.rotation ?? 0) / 90) + (reverse ? 2 : 0)) % 4]
+}
+
+function permits(lead: Lead, across: boolean, sign: number) {
+  return lead === 'any' || lead === (across ? 'h' : 'v') ||
+    lead === (across ? (sign > 0 ? 'right' : 'left') : (sign > 0 ? 'down' : 'up'))
+}
+
+function shareTrack(a: Point, b: Point, c: Point, d: Point) {
+  if (a.y === b.y && a.y === c.y && c.y === d.y)
+    return Math.min(a.x, b.x) < Math.max(c.x, d.x) && Math.min(c.x, d.x) < Math.max(a.x, b.x)
+  if (a.x === b.x && a.x === c.x && c.x === d.x)
+    return Math.min(a.y, b.y) < Math.max(c.y, d.y) && Math.min(c.y, d.y) < Math.max(a.y, b.y)
+  return false
+}
+
+function crosses(a: Point, b: Point, box: Obstacle) {
+  if (box.run) return shareTrack(a, b, box.run[0], box.run[1])
+  return Math.max(a.x, b.x) >= box.left && Math.min(a.x, b.x) <= box.right &&
+    Math.max(a.y, b.y) >= box.top && Math.min(a.y, b.y) <= box.bottom
+}
+
+export function crossesBody(path: Point[], box: Bounds) {
+  return path.some((p, i) => i > 0 && crosses(path[i - 1], p, box))
+}
+
+function obstructions(path: Point[], bodies: readonly Bounds[], foreign: readonly Track[]) {
+  const hits: Obstacle[] = bodies.filter(box => crossesBody(path, box))
+  for (const wire of foreign) {
+    for (let i = 1; i < wire.length; i++) {
+      const a = wire[i - 1], b = wire[i]
+      if (path.some((p, j) => j > 0 && shareTrack(path[j - 1], p, a, b))) {
+        hits.push({ left: Math.min(a.x, b.x), right: Math.max(a.x, b.x),
+          top: Math.min(a.y, b.y), bottom: Math.max(a.y, b.y), run: [a, b] })
+      }
+    }
+  }
+  return hits
+}
+
+function between(a: number, b: number) {
+  const mid = a / 2 + b / 2
+  const rounded = snap(mid)
+  return rounded > Math.min(a, b) && rounded < Math.max(a, b) ? rounded : mid
+}
+
+function detour(start: Point, end: Point, y: number, departure: Lead) {
+  let exit = start.x
+  if (departure === 'right' || (departure === 'h' && end.x > start.x)) exit += GRID
+  else if (departure === 'h') exit -= GRID
+  const left = end.x - GRID === exit ? between(exit, end.x) : end.x - GRID
+  return compact([start, { x: exit, y: start.y }, { x: exit, y }, { x: left, y }, { x: left, y: end.y }, end])
+}
+
+// In a dense array a pin can sit less than one grid step from its neighbor.
+// Use the gaps immediately beside each endpoint and two tracks outside the array.
+function addClearanceTracks(tracks: Set<number>, boxes: readonly Bounds[], low: 'left' | 'top',
+  high: 'right' | 'bottom', start: number, end: number) {
+  let minimum = Math.min(start, end), maximum = Math.max(start, end)
+  for (const pin of [start, end]) {
+    let lower = pin - GRID, upper = pin + GRID
+    for (const box of boxes) {
+      minimum = Math.min(minimum, box[low])
+      maximum = Math.max(maximum, box[high])
+      if (box[high] < pin) lower = Math.max(lower, box[high])
+      if (box[low] > pin) upper = Math.min(upper, box[low])
+    }
+    tracks.add(between(lower, pin)).add(between(pin, upper))
+  }
+  tracks.add(before(minimum)).add(after(maximum))
+}
+
+// Resized or off-grid components can leave a passage with no grid line in it.
+function addGapTracks(tracks: Set<number>, boxes: readonly Bounds[], low: 'left' | 'top', high: 'right' | 'bottom') {
+  for (const box of boxes) {
+    const edge = box[high]
+    let next = Infinity
+    for (const other of boxes) if (other[low] > edge) next = Math.min(next, other[low])
+    if (Number.isFinite(next) && before(next) <= edge) tracks.add(between(edge, next))
+  }
+}
+
+// Search only the tracks beside the blocking bodies. Each breadth-first layer
+// adds a perpendicular segment, so the first finish has the fewest bends. At
+// equal depth, keep the shorter wire to each (intersection, next axis) state.
+function around(start: Point, end: Point, boxes: readonly Obstacle[], departure: Lead, arrival: Lead,
+  endpointTracksOnly = false): Point[] | undefined {
+  const columns = new Set([start.x, end.x, start.x + GRID, end.x - GRID])
+  if (departure === 'h') columns.add(start.x - GRID)
+  const rows = new Set([start.y, end.y, between(start.y, end.y),
+    before(Math.min(start.y, end.y)), after(Math.max(start.y, end.y))])
+  if (arrival !== 'right' || !['right', 'h', 'v'].includes(departure)) {
+    // Tracks on either side of both pins allow each of the four lead directions.
+    columns.add(start.x - GRID).add(end.x + GRID).add(between(start.x, end.x))
+    rows.add(start.y - GRID).add(start.y + GRID).add(end.y - GRID).add(end.y + GRID)
+  }
+  if (endpointTracksOnly) {
+    addClearanceTracks(columns, boxes, 'left', 'right', start.x, end.x)
+    addClearanceTracks(rows, boxes, 'top', 'bottom', start.y, end.y)
+  } else {
+    for (const box of boxes) {
+      columns.add(before(box.left)).add(after(box.right))
+      rows.add(before(box.top)).add(after(box.bottom))
+    }
+    addGapTracks(columns, boxes, 'left', 'right')
+    addGapTracks(rows, boxes, 'top', 'bottom')
+  }
+  const sorted = (values: Set<number>) => [...values].sort((a, b) => a - b)
+  const xs = sorted(columns), ys = sorted(rows), width = xs.length
+  const count = width * ys.length
+  const location = (p: Point) => ys.indexOf(p.y) * width + xs.indexOf(p.x)
+  const source = location(start), target = location(end)
+  const points = ys.flatMap(y => xs.map(x => ({ x, y })))
+  // Edge masks catch a narrow body even if both ends of a segment clear it.
+  const horizontal = new Uint8Array(count), vertical = new Uint8Array(count)
+  for (let i = 0; i < count; i++) {
+    for (const box of boxes) {
+      if (i % width < width - 1 && crosses(points[i], points[i + 1], box)) horizontal[i] = 1
+      if (i + width < count && crosses(points[i], points[i + width], box)) vertical[i] = 1
+    }
+  }
+  // Even states extend horizontally next. Odd states extend vertically.
+  const parent = new Int32Array(count * 2).fill(-1)
+  const depth = new Int16Array(count * 2).fill(-1)
+  const distance = new Float64Array(count * 2)
+  let frontier = [2 * source, 2 * source + 1].filter(key => {
+    const across = key % 2 === 0
+    return permits(departure, across, 1) || permits(departure, across, -1)
+  })
+  for (const key of frontier) depth[key] = 0
+  for (let layer = 1; frontier.length; layer++) {
+    const next: number[] = []
+    for (const state of frontier) {
+      const point = state >> 1, across = state % 2 === 0
+      const increment = across ? 1 : width
+      const edge = across ? horizontal : vertical
+      const offset = across ? point % width : Math.floor(point / width)
+      const extent = across ? width : ys.length
+      for (const sign of [1, -1]) {
+        if (layer === 1 && !permits(departure, across, sign)) continue
+        let previous = point
+        for (let j = offset + sign; j >= 0 && j < extent; j += sign) {
+          const index = previous + sign * increment
+          if (edge[Math.min(previous, index)]) break
+          previous = index
+          if (index === target && !permits(arrival, across, sign)) continue
+          const key = 2 * index + (across ? 1 : 0)
+          if (depth[key] >= 0 && depth[key] < layer) continue
+          const length = distance[state] + (across
+            ? Math.abs(points[point].x - points[index].x)
+            : Math.abs(points[point].y - points[index].y))
+          if (depth[key] === layer && length >= distance[key]) continue
+          if (depth[key] < 0) next.push(key)
+          depth[key] = layer
+          parent[key] = state
+          distance[key] = length
+        }
+      }
+    }
+    const finishes = [2 * target, 2 * target + 1].filter(key => depth[key] === layer)
+    if (finishes.length) {
+      const finish = finishes.reduce((a, b) => distance[a] <= distance[b] ? a : b)
+      const result: Point[] = []
+      for (let key = finish; key !== -1; key = parent[key]) result.push(points[key >> 1])
+      return result.reverse()
+    }
+    frontier = next
+  }
+}
+
+function findRoute(initial: Point[], departure: Lead, arrival: Lead, bodies: readonly Bounds[], foreign: readonly Track[]): Point[] | undefined {
+  const start = initial[0], end = initial[initial.length - 1]
+  let path = initial
+  let hits: Obstacle[] = []
+  const blockers = new Map<string, Obstacle>()
+  // Only bodies and wire runs actually hit by a candidate enter the search.
+  // Bound its grid for crowded imports, then try exterior tracks in linear time.
+  for (let pass = 0; pass < 8; pass++) {
+    hits = obstructions(path, bodies, foreign)
+    if (!hits.length) return path
+    for (const b of hits) {
+      const key = [b.left, b.top, b.right, b.bottom, !!b.run].join(',')
+      blockers.set(key, b)
+      if (blockers.size > 32) break
+    }
+    if (blockers.size > 32) break
+    const next = around(start, end, [...blockers.values()], departure, arrival)
+    if (!next) break
+    path = next
+  }
+  if (arrival !== 'right' || !['right', 'h', 'v'].includes(departure)) {
+    // A large row of obstructions can be bypassed as a single rectangle.
+    const envelope = [...blockers.values(), ...hits].reduce((a, b) => ({
+      left: Math.min(a.left, b.left), right: Math.max(a.right, b.right),
+      top: Math.min(a.top, b.top), bottom: Math.max(a.bottom, b.bottom),
+    }))
+    const outer = around(start, end, [envelope], departure, arrival)
+    return outer && !obstructions(outer, bodies, foreign).length ? outer : undefined
+  }
+  let top = Math.min(start.y, end.y), bottom = Math.max(start.y, end.y)
+  const minX = Math.min(departure === 'h' ? start.x - GRID : start.x, end.x - GRID)
+  const maxX = Math.max(start.x + GRID, end.x)
+  for (const box of bodies) {
+    if (box.right < minX || box.left > maxX) continue
+    top = Math.min(top, box.top)
+    bottom = Math.max(bottom, box.bottom)
+  }
+  const tracks = [before(top), after(bottom)].sort((a, b) =>
+    Math.abs(a - start.y) + Math.abs(a - end.y) - Math.abs(b - start.y) - Math.abs(b - end.y))
+  for (const y of tracks) {
+    const outer = detour(start, end, y, departure)
+    if (!obstructions(outer, bodies, foreign).length) return outer
+  }
+}
+
+function clearPath(direct: Point[], departure: Lead, obstacles: readonly Bounds[], foreign: readonly Track[], arrival: Lead = 'right') {
+  // Keep gates clear even when a pin opens directly onto another signal's wire.
+  const bodyPath = findRoute(direct, departure, arrival, obstacles, []) ??
+    around(direct[0], direct[direct.length - 1], obstacles, departure, arrival, true) ?? direct
+  return foreign.length ? findRoute(bodyPath, departure, arrival, obstacles, foreign) ?? bodyPath : bodyPath
+}
+
+function betweenLeads(start: Point, end: Point, departure: Lead, arrival: Lead,
+  obstacles: readonly Bounds[], foreign: readonly Track[] = []): Point[] {
+  if (same(start, end)) return [{ x: start.x, y: start.y }]
+  const across = start.y === end.y
+  const sign = Math.sign(across ? end.x - start.x : end.y - start.y)
+  const straight = (across || start.x === end.x) && permits(departure, across, sign) && permits(arrival, across, sign)
+  const direct = straight ? compact([start, end]) : around(start, end, [], departure, arrival)!
+  return clearPath(direct, departure, obstacles, foreign, arrival)
+}
+
+/** First manual leg from a rotated pin to a snapped waypoint, in either drawing direction. */
+export function fromPin(pin: Pin, waypoint: Point, obstacles: readonly Bounds[]): Point[] {
+  return betweenLeads(pin, waypoint, heading(pin, pin.side === 'in'), 'any', obstacles)
+}
+
+/** Last manual leg from a fixed waypoint to a pin, preserving all preceding bends. */
+export function toPin(prefix: Point[], pin: Pin, obstacles: readonly Bounds[]): Point[] {
+  const last = prefix[prefix.length - 1]
+  const leg = betweenLeads(last, pin, 'any', heading(pin, pin.side === 'out'), obstacles, [prefix])
+  return compact([...prefix, ...leg.slice(1)])
+}
+
+/** Reattach saved world-space bends after a rotated pin moves. Skip bends inside either endpoint's body. */
+export function reattachWire(start: Pin, end: Pin, vertices: Point[], endpointBodies: readonly Bounds[]): Point[] {
+  const bends = vertices.filter(p => !same(p, start) && !same(p, end) && !endpointBodies.some(b =>
+    p.x >= b.left && p.x <= b.right && p.y >= b.top && p.y <= b.bottom))
+  if (!bends.length) return autoRoute(start, end, endpointBodies)
+  const path: Point[] = [start]
+  for (const [index, next] of [...bends, end].entries()) {
+    const last = path[path.length - 1]
+    const departure = index === 0 ? heading(start) : 'any'
+    const arrival = index === bends.length ? heading(end) : 'any'
+    const leg = betweenLeads(last, next, departure, arrival, endpointBodies)
+    path.push(...leg.slice(1))
+  }
+  return compact(path)
+}
+
+/** A new pin-to-pin wire, ordered from output to input. */
+export function autoRoute(start: RoutedPoint, end: RoutedPoint, obstacles: readonly Bounds[], foreign: readonly Track[] = []): Point[] {
+  if (same(start, end)) return [{ x: start.x, y: start.y }]
+  if (start.rotation || end.rotation)
+    return betweenLeads(start, end, heading(start), heading(end), obstacles, foreign)
+  let direct: Point[]
+  if (end.x > start.x) {
+    const x = between(start.x, end.x)
+    direct = compact([start, { x, y: start.y }, { x, y: end.y }, end])
+  } else {
+    const y = start.y === end.y ? after(start.y) : between(start.y, end.y)
+    direct = detour(start, end, y, 'right')
+  }
+  return clearPath(direct, 'right', obstacles, foreign)
+}
+
+/** The free leg of a branch. Its first axis is perpendicular to the tapped wire. */
+export function autoBranch(tap: Point, axis: Axis, end: RoutedPoint, obstacles: readonly Bounds[], foreign: readonly Track[] = []): Point[] {
+  if (same(tap, end)) return [{ x: tap.x, y: tap.y }]
+  if (end.rotation) return betweenLeads(tap, end, axis, heading(end), obstacles, foreign)
+  let direct = pinPath([tap], axis, end, 1)
+  const first = direct[1]
+  if (axis === 'v' ? first.x !== tap.x : first.y !== tap.y)
+    direct = detour(tap, end, after(Math.max(tap.y, end.y)), axis)
+  return clearPath(direct, axis, obstacles, foreign)
+}
+
+/** Join the tapped wire to a manual waypoint and any bends already drawn from the input. */
+export function joinBranch(prefix: Point[], axis: 'h' | 'v', trunk: Point[], tail: Point[]): Point[] {
+  const tap = prefix[prefix.length - 1], end = tail[0]
+  const horizontal = { x: end.x, y: tap.y }, vertical = { x: tap.x, y: end.y }
+  const tracks = [trunk, tail]
+  let leg = compact([tap, axis === 'h' ? horizontal : vertical, end])
+  // A waypoint placed on the trunk can follow it deliberately. Otherwise
+  // leave the junction on a free track, keeping the clicked waypoint fixed.
+  if (!hitSegment(trunk, end, 0) && obstructions(leg, [], tracks).length) {
+    leg = compact([tap, axis === 'h' ? vertical : horizontal, end])
+    if (obstructions(leg, [], tracks).length) leg = autoBranch(tap, axis, end, [], tracks)
+  }
+  return compact([...prefix, ...leg.slice(1), ...tail.slice(1)])
+}

@@ -1,0 +1,164 @@
+import assert from 'node:assert/strict';
+import { withBrowser } from './browser-session.mjs';
+
+// Version 1 files written before configurable gates omit inputCount.
+const gate = { id: 'gate', kind: 'AND', label: 'AND', width: 1, x: 384, y: 240 };
+const probe = { id: 'q', kind: 'Output', label: 'Q', width: 4, x: 636, y: 240 };
+const sources = ['1101', '1011', 'X111', '0111'].map((value, i) => ({
+  id: 'in' + i, kind: 'Input', label: 'Input ' + (i + 1),
+  width: 4, value, x: 120, y: 96 + 96 * i,
+}));
+const legacy = { version: 1, name: 'Gate properties', nodes: [...sources, gate, probe], wires: [] };
+
+await withBrowser(async (page, _version, origin) => {
+  page.setDefaultTimeout(5000);
+  await page.setViewportSize({ width: 1600, height: 960 });
+  await page.goto(origin);
+  const bits = page.getByLabel('Data Bits', { exact: true });
+  const inputs = page.getByLabel('Number of Inputs', { exact: true });
+  const canvas = page.locator('#schematic');
+  const output = value => page.locator('[data-signal="q"]').getByText(value, { exact: true }).waitFor();
+  const tool = name => page.locator('[data-tool="' + name + '"]').click();
+
+  async function open(doc) {
+    await page.locator('#file').setInputFiles({
+      name: 'gate.logic.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(doc)),
+    });
+    await page.locator('#project-title').getByText(doc.name, { exact: true }).waitFor();
+    await page.locator('#counts').getByText(doc.nodes.length + ' components · ' + doc.wires.length + ' wires', { exact: true }).waitFor();
+  }
+  async function save() {
+    const [download] = await Promise.all([page.waitForEvent('download'), page.locator('#save').click()]);
+    const chunks = [];
+    for await (const chunk of await download.createReadStream()) chunks.push(chunk);
+    return JSON.parse(Buffer.concat(chunks));
+  }
+  async function edit(field, value) {
+    await field.fill(String(value));
+    await field.press('Enter');
+  }
+  async function clickNode(node, side, pin) {
+    const position = await canvas.evaluate(async (canvas, { node, side, pin }) => {
+      const { pins } = await import('/web/canvas-geometry.ts');
+      const point = side ? pins(node).find(p => p.side === side && p.pin === pin) : node;
+      if (!point) throw Error(node.label + ' has no ' + side + ' pin ' + pin);
+      const pixel = canvas.getContext('2d').getTransform().transformPoint(point);
+      const bounds = canvas.getBoundingClientRect();
+      return { x: pixel.x * bounds.width / canvas.width, y: pixel.y * bounds.height / canvas.height };
+    }, { node, side, pin });
+    await canvas.click({ position });
+  }
+  async function selectGate() {
+    await tool('select');
+    await clickNode(gate);
+  }
+  async function wire(from, to, pin, total) {
+    await tool('wire');
+    await clickNode(from, 'out', 0);
+    await clickNode(to, 'in', pin);
+    await page.locator('#counts').getByText('6 components · ' + total + (total === 1 ? ' wire' : ' wires'),
+      { exact: true }).waitFor();
+  }
+
+  await open(legacy);
+  await selectGate();
+  assert.equal(await bits.count(), 1, 'a gate exposes its Data Bits setting');
+  assert.equal(await inputs.count(), 1, 'a gate exposes its Number of Inputs setting');
+  assert.equal(await bits.getAttribute('id'), 'component-width');
+  assert.equal(await inputs.getAttribute('id'), 'component-input-count');
+  assert.equal(await bits.inputValue(), '1');
+  assert.equal(await inputs.inputValue(), '2', 'legacy gates default to two input pins');
+  assert.equal(await bits.getAttribute('max'), '128');
+  assert.equal(await inputs.getAttribute('max'), '32');
+  for (const width of [65, 128]) {
+    await edit(bits, width);
+    await page.locator('#properties small').getByText(width + '-bit component', { exact: true }).waitFor();
+    assert.equal(await inputs.inputValue(), '2');
+  }
+  await edit(bits, 129);
+  await page.locator('#toast.error').getByText(/128/).waitFor();
+  assert.equal(await bits.inputValue(), '128', 'rejecting 129 preserves the current data width');
+  await edit(inputs, 33);
+  await page.locator('#toast.error').getByText(/32/).waitFor();
+  assert.equal(await inputs.inputValue(), '2', 'the input count still rejects 33 on a 128-bit gate');
+
+  await edit(bits, 4);
+  const binary = { ...gate, width: 4, inputCount: 2 };
+  await wire(binary, probe, 0, 1);
+  await wire(sources[0], binary, 0, 2);
+  await wire(sources[1], binary, 1, 3);
+  await output('1001');
+  await selectGate();
+  assert.equal(await inputs.inputValue(), '2', 'changing Data Bits preserves the number of inputs');
+
+  await edit(inputs, 3);
+  await output('X00X'); // Two known zero bits mask the undriven third input.
+  assert.equal(await bits.inputValue(), '4', 'adding an input preserves Data Bits');
+  const ternary = { ...binary, inputCount: 3 };
+  await wire(sources[2], ternary, 2, 4);
+  await output('X001');
+  await selectGate();
+  await edit(inputs, 4);
+  await output('X00X');
+  await edit(inputs, 3); // Removing an unwired pin is allowed.
+  await output('X001');
+  await edit(inputs, 4);
+  await output('X00X');
+  await wire(sources[3], { ...binary, inputCount: 4 }, 3, 5);
+  await output('0001');
+  const saved = await save();
+  const savedGate = saved.nodes.find(n => n.id === gate.id);
+  assert.equal(savedGate.inputCount, 4);
+  assert.equal(savedGate.width, 4);
+  assert.deepEqual(saved.wires.filter(w => w.to.node === gate.id).map(w => [w.from.node, w.to.pin]),
+    [['in0', 0], ['in1', 1], ['in2', 2], ['in3', 3]]);
+
+  await selectGate();
+  await edit(inputs, 3);
+  await page.locator('#toast.error').waitFor();
+  assert.equal(await inputs.inputValue(), '4', 'the inspector restores the last valid count');
+  assert.deepEqual(await save(), saved, 'shrinking across a wired pin preserves every component and wire');
+  await output('0001');
+
+  await open(legacy);
+  await output('XXXX');
+  await open(saved);
+  await output('0001');
+  await selectGate();
+  assert.equal(await bits.inputValue(), '4');
+  assert.equal(await inputs.inputValue(), '4');
+  await page.getByTitle('Inspect Input 4', { exact: true }).click();
+  await edit(page.locator('#component-value'), '1110');
+  await output('X000'); // The reopened fourth pin still drives all four bits.
+
+  const endpoint = node => ({ node, pin: 0 });
+  const line = (from, to) => ({ from: endpoint(from), to: endpoint(to), points: [] });
+  const wide = { version: 1, name: '128-bit bus', nodes: [
+    { ...sources[0], id: 'a', label: 'Wide input', width: 128, value: '0'.repeat(128) },
+    { ...gate, id: 'inv', kind: 'NOT', label: 'Invert', width: 128 },
+    { ...gate, id: 'tx', kind: 'Tunnel', label: 'DATA', width: 128, x: 552 },
+    { ...gate, id: 'rx', kind: 'Tunnel', label: 'DATA', width: 128, x: 120, y: 420 },
+    { ...probe, width: 128, y: 420 },
+    { ...probe, id: 'p', kind: 'Probe', label: 'Monitor', width: 1, y: 540 },
+  ], wires: [line('a', 'inv'), line('inv', 'tx'), line('rx', 'q'), line('rx', 'p')] };
+  page.once('dialog', dialog => dialog.accept());
+  await open(wide);
+  await output('1'.repeat(128));
+  await page.getByTitle('Inspect Wide input', { exact: true }).click();
+  const hex = '8' + '0'.repeat(14) + 'X' + '0'.repeat(15) + '1';
+  await edit(page.locator('#component-value'), '0x' + hex);
+  const expected = '0111' + '1'.repeat(56) + 'XXXX' + '1'.repeat(60) + '1110';
+  await output(expected);
+  await page.locator('[data-signal="p"]').getByText(expected, { exact: true }).waitFor();
+  await clickNode(wide.nodes.find(n => n.id === 'inv'));
+  await page.locator('#component-signal').getByText(expected, { exact: true }).waitFor();
+  const wideSaved = await save();
+  assert.equal(wideSaved.nodes.find(n => n.id === 'a').value, '1000' + '0'.repeat(56) + 'XXXX' + '0'.repeat(60) + '0001');
+  assert.equal(wideSaved.nodes.find(n => n.id === 'p').width, 128);
+  await open(legacy);
+  await output('XXXX');
+  await open(wideSaved);
+  await output(expected);
+  assert.deepEqual(await save(), wideSaved);
+  console.log('Gate inspector and the 128-bit bus passed width edits, live logic, tunnel/probe readings, and save/reopen.');
+});

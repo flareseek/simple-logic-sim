@@ -1,0 +1,357 @@
+import { componentScale, type Component, type Point, type Rotation } from './model'
+import {
+  baseBodyHeight, LED_SIDE, pinOffsetX, rotateOffset, selectionHalfHeight, selectionHalfWidth, tunnelLabel, tunnelShape, verticalPins, type Pin,
+} from './canvas-geometry'
+
+const INK = '#2c4241',
+  PAPER = '#fffefa',
+  ACCENT = '#147663',
+  AMBER = '#98612a'
+const MONO = '"IBM Plex Mono", ui-monospace, SFMono-Regular, Consolas, monospace'
+const SANS = 'Geist, Inter, system-ui, sans-serif'
+
+export function signalColor(value: string | undefined) {
+  if (!value || value.includes('X')) return AMBER
+  return value.includes('1') ? ACCENT : '#73827c'
+}
+
+export function ledColor(value: string | undefined) {
+  if (value === '1') return '#70e56b'
+  if (value === '0') return '#24352d'
+  return '#c58b43'
+}
+
+function drawLed(ctx: CanvasRenderingContext2D, node: Component, value: string | undefined, hovered: boolean) {
+  const half = LED_SIDE / 2
+  ctx.fillStyle = INK
+  ctx.fillRect(-half, -half, LED_SIDE, LED_SIDE)
+  ctx.fillStyle = ledColor(value)
+  ctx.fillRect(-half + 1, -half + 1, LED_SIDE - 2, LED_SIDE - 2)
+  if (value !== '0' && value !== '1') {
+    ctx.strokeStyle = '#674624'
+    ctx.lineWidth = 1.25
+    trace(ctx, [{ x: -3, y: -3 }, { x: 3, y: 3 }])
+    trace(ctx, [{ x: -3, y: 3 }, { x: 3, y: -3 }])
+  }
+  const pinX = pinOffsetX(node, 'in')
+  if (hovered) {
+    ctx.fillStyle = '#b8dcca'
+    ctx.fillRect(pinX - 3, -3, 6, 6)
+  }
+  ctx.fillStyle = INK
+  ctx.fillRect(pinX - 2, -2, 4, 4)
+}
+
+function trace(ctx: CanvasRenderingContext2D, path: Point[]) {
+  if (!path.length) return
+  ctx.beginPath()
+  ctx.moveTo(path[0].x, path[0].y)
+  for (let i = 1; i < path.length; i++) ctx.lineTo(path[i].x, path[i].y)
+  ctx.stroke()
+}
+
+export function drawWire(
+  ctx: CanvasRenderingContext2D,
+  path: Point[],
+  value: string | undefined,
+  selected: boolean,
+) {
+  if (selected) {
+    ctx.strokeStyle = '#b1dfd0'
+    ctx.lineWidth = 7
+    trace(ctx, path)
+  }
+  ctx.lineWidth = value && value.length > 1 ? 2.8 : 1.8
+  ctx.strokeStyle = signalColor(value)
+  trace(ctx, path)
+}
+
+function gate(ctx: CanvasRenderingContext2D, kind: Component['kind'], height: number) {
+  const isOr = ['OR', 'XOR', 'NOR', 'XNOR'].includes(kind)
+  const edge = height / 2 - 3
+  ctx.beginPath()
+  if (kind === 'NOT') {
+    ctx.moveTo(-30, -22)
+    ctx.lineTo(24, 0)
+    ctx.lineTo(-30, 22)
+    ctx.closePath()
+  } else if (isOr) {
+    ctx.moveTo(-31, -edge)
+    ctx.bezierCurveTo(-6, -edge - 1, 15, -edge + 1, 30, 0)
+    ctx.bezierCurveTo(15, edge - 1, -6, edge + 1, -31, edge)
+    ctx.quadraticCurveTo(-12, 0, -31, -edge)
+    ctx.closePath()
+  } else {
+    ctx.moveTo(-27, -edge)
+    ctx.lineTo(4, -edge)
+    ctx.bezierCurveTo(34, -edge, 34, edge, 4, edge)
+    ctx.lineTo(-27, edge)
+    ctx.closePath()
+  }
+  ctx.fillStyle = PAPER
+  ctx.fill()
+  ctx.stroke()
+  if (kind === 'XOR' || kind === 'XNOR') {
+    ctx.beginPath()
+    ctx.moveTo(-39, -edge)
+    ctx.quadraticCurveTo(-20, 0, -39, edge)
+    ctx.stroke()
+  }
+  if (['NAND', 'NOR', 'NOT', 'XNOR'].includes(kind)) {
+    const x = kind === 'NOT' ? 29 : 35
+    ctx.beginPath()
+    ctx.arc(x, 0, 4.5, 0, 2 * Math.PI)
+    ctx.fillStyle = PAPER
+    ctx.fill()
+    ctx.stroke()
+  }
+}
+
+function bus(ctx: CanvasRenderingContext2D, node: Component) {
+  const h = baseBodyHeight(node), split = node.kind === 'Splitter'
+  ctx.fillStyle = '#f4f8f2'
+  ctx.beginPath()
+  ctx.roundRect(-31, -h / 2, 62, h, 4)
+  ctx.fill()
+  ctx.stroke()
+  const sign = split ? 1 : -1
+  ctx.strokeStyle = '#587566'
+  ctx.lineWidth = 2.2
+  ctx.beginPath()
+  ctx.moveTo(-15 * sign, 0)
+  ctx.lineTo(0, 0)
+  const span = (node.width - 1) * 12
+  ctx.moveTo(0, -span)
+  ctx.lineTo(0, span)
+  ctx.stroke()
+  ctx.font = '10px ' + MONO
+  ctx.fillStyle = INK
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  for (let pin = 0; pin < node.width; pin++) {
+    const y = pin * 24 - span
+    ctx.beginPath()
+    ctx.moveTo(0, y)
+    ctx.lineTo(8 * sign, y)
+    ctx.stroke()
+    ctx.save()
+    ctx.translate(20 * sign, y)
+    if (node.rotation) ctx.rotate(-node.rotation * Math.PI / 180)
+    ctx.fillText(String(pin), 0, 0)
+    ctx.restore()
+  }
+}
+
+function wideBusText(bits: string): string {
+  const digits: string[] = []
+  for (let end = bits.length; end > 0; end -= 4) {
+    const nibble = bits.slice(Math.max(0, end - 4), end)
+    if (nibble.includes('X')) {
+      // A hex X represents four unknown bits, including at the most significant end.
+      if (nibble !== 'XXXX') return bits.length <= 36 ? bits : bits.slice(0, 4) + '…' + bits.slice(-4)
+      digits.push('X')
+    } else digits.push(parseInt(nibble, 2).toString(16).toUpperCase())
+  }
+  return '0x' + digits.reverse().join('')
+}
+
+function readout(
+  ctx: CanvasRenderingContext2D, value: string, x: number, y: number,
+  align: 'left' | 'center' | 'right', rotation: Rotation = 0,
+) {
+  const center = align === 'center'
+  const narrow = center && (rotation === 90 || rotation === 270)
+  const wide = value.length > 32
+  const word = wide ? wideBusText(value) : value
+  const columns = (narrow ? 5 : 8) + (wide ? 1 : 0)
+  const rows = Math.ceil(word.length / columns)
+  const size = center && rows === 1 && !wide ? (word.length === 1 ? 19 : narrow ? 11 : 13) : 10
+  ctx.font = '600 ' + size + 'px ' + MONO
+  ctx.textAlign = align
+  ctx.textBaseline = 'middle'
+  const step = wide ? size : size + 1
+  const top = center ? y - (rows - 1) * step / 2 : rotation === 90 ? y : y - (rows - 1) * step
+  for (let i = 0; i < rows; i++) {
+    const line = word.slice(i * columns, (i + 1) * columns)
+    const ly = top + i * step
+    if (!center) {
+      ctx.fillStyle = '#fafbf6'
+      const width = ctx.measureText(line).width
+      ctx.fillRect(x - (align === 'right' ? width : 0) - 1, ly - step / 2, width + 2, step)
+    }
+    ctx.fillStyle = signalColor(value)
+    ctx.fillText(line, x, ly)
+  }
+}
+
+function terminal(ctx: CanvasRenderingContext2D, node: Component) {
+  ctx.fillStyle = node.kind === 'Input' ? '#edf5ec' : PAPER
+  ctx.beginPath()
+  if (node.kind === 'Input') {
+    ctx.moveTo(-42, -21)
+    ctx.lineTo(31, -21)
+    ctx.lineTo(43, 0)
+    ctx.lineTo(31, 21)
+    ctx.lineTo(-42, 21)
+    ctx.closePath()
+  } else if (node.kind === 'Output') {
+    ctx.moveTo(-43, 0)
+    ctx.lineTo(-31, -21)
+    ctx.lineTo(42, -21)
+    ctx.lineTo(42, 21)
+    ctx.lineTo(-31, 21)
+    ctx.closePath()
+  } else if (node.kind === 'Probe') {
+    ctx.roundRect(-42, -23, 84, 46, 8)
+  } else {
+    ctx.roundRect(-34, -21, 68, 42, 4)
+  }
+  ctx.fill()
+  ctx.stroke()
+  if (node.kind === 'Clock') {
+    ctx.strokeStyle = INK
+    ctx.lineWidth = 1.8
+    trace(ctx, [
+      { x: -24, y: 6 },
+      { x: -18, y: 6 },
+      { x: -18, y: -6 },
+      { x: -9, y: -6 },
+      { x: -9, y: 6 },
+      { x: -3, y: 6 },
+    ])
+  }
+}
+
+function drawTunnel(ctx: CanvasRenderingContext2D, node: Component, value: string | undefined, hovered: boolean) {
+  const { halfLength, halfHeight } = tunnelShape(node)
+  const pinX = pinOffsetX(node, 'in')
+  trace(ctx, [{ x: pinX, y: 0 }, { x: -halfLength, y: 0 }])
+  ctx.beginPath()
+  ctx.moveTo(-halfLength, 0)
+  ctx.lineTo(-halfLength + 9, -halfHeight)
+  ctx.lineTo(halfLength, -halfHeight)
+  ctx.lineTo(halfLength, halfHeight)
+  ctx.lineTo(-halfLength + 9, halfHeight)
+  ctx.closePath()
+  ctx.fillStyle = '#eff5ef'
+  ctx.fill()
+  ctx.stroke()
+  if (hovered) {
+    ctx.fillStyle = '#b8dcca'
+    ctx.fillRect(pinX - 7, -7, 14, 14)
+  }
+  ctx.fillStyle = signalColor(value)
+  ctx.fillRect(pinX - 3.5, -3.5, 7, 7)
+  ctx.translate(4, 0)
+  if (node.rotation) ctx.rotate(-node.rotation * Math.PI / 180)
+  ctx.fillStyle = node.label.trim() ? INK : '#657871'
+  ctx.font = '500 11px ' + MONO
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  ctx.fillText(tunnelLabel(node), 0, 0, 2 * (verticalPins(node) ? halfHeight : halfLength - 5) - 8)
+}
+
+export function drawNode(
+  ctx: CanvasRenderingContext2D,
+  node: Component,
+  nodePins: Pin[],
+  values: string[] | undefined,
+  selected: boolean,
+  oscillating: boolean,
+  hover: Pin | null,
+) {
+  const h = baseBodyHeight(node)
+  const scale = componentScale(node)
+  ctx.save()
+  ctx.translate(node.x, node.y)
+  ctx.scale(scale, scale)
+  ctx.lineJoin = 'round'
+  ctx.lineCap = 'round'
+  ctx.save()
+  if (node.rotation) ctx.rotate(node.rotation * Math.PI / 180)
+  if (selected || oscillating) {
+    ctx.strokeStyle = oscillating ? '#bf662e' : '#21816b'
+    ctx.fillStyle = oscillating ? '#fbecde' : '#e8f4ec'
+    ctx.lineWidth = 1
+    ctx.beginPath()
+    const halfHeight = selectionHalfHeight(node)
+    const halfWidth = selectionHalfWidth(node)
+    ctx.roundRect(-halfWidth, -halfHeight, 2 * halfWidth, 2 * halfHeight, 5)
+    ctx.fill()
+    ctx.setLineDash([4, 3])
+    ctx.stroke()
+    ctx.setLineDash([])
+  }
+  ctx.strokeStyle = INK
+  ctx.lineWidth = 1.7
+  if (node.kind === 'Tunnel' || node.kind === 'LED') {
+    const draw = node.kind === 'LED' ? drawLed : drawTunnel
+    draw(ctx, node, values?.[0], hover?.node === node.id)
+    ctx.restore()
+    ctx.restore()
+    return
+  }
+  const rowAxis = rotateOffset({ x: 0, y: 1 }, node.rotation)
+  for (const pin of nodePins) {
+    const y = ((pin.x - node.x) * rowAxis.x + (pin.y - node.y) * rowAxis.y) / scale
+    const isInput = pin.side === 'in'
+    const inside =
+      node.kind === 'Joiner' || node.kind === 'Splitter'
+        ? 31
+        : node.kind === 'Output' || node.kind === 'Input' || node.kind === 'Probe'
+          ? 42
+          : node.kind === 'Clock'
+            ? 34
+            : 21
+    trace(ctx, [
+      { x: pinOffsetX(node, pin.side), y },
+      { x: (isInput ? -1 : 1) * inside, y },
+    ])
+  }
+  const isTerminal = node.kind === 'Input' || node.kind === 'Output' || node.kind === 'Clock' || node.kind === 'Probe'
+  const isBus = node.kind === 'Splitter' || node.kind === 'Joiner'
+  if (isTerminal) terminal(ctx, node)
+  else if (isBus) bus(ctx, node)
+  else gate(ctx, node.kind, h)
+  ctx.restore()
+
+  const vertical = verticalPins(node)
+  if (isTerminal) {
+    const reading = values?.[0] ?? (node.kind === 'Input' ? node.value : undefined) ?? 'X'.repeat(node.width)
+    const offset = rotateOffset({ x: node.kind === 'Clock' ? 15 : 0, y: 0 }, node.rotation)
+    readout(ctx, reading, offset.x, offset.y, 'center', node.rotation)
+  }
+
+  ctx.font = '550 11px ' + SANS
+  ctx.fillStyle = INK
+  ctx.textAlign = vertical ? 'right' : 'center'
+  ctx.textBaseline = vertical ? 'middle' : 'bottom'
+  const label = node.label || node.kind
+  const labelDistance = h / 2 + (isBus ? 3 : node.kind === 'Probe' ? 2 : 0)
+  const labelX = vertical ? -labelDistance : 0
+  const labelY = vertical ? 0 : -labelDistance
+  if (selected || oscillating) {
+    // Keep the label legible where the dashed border runs behind it.
+    ctx.strokeStyle = PAPER
+    ctx.lineWidth = 3
+    ctx.strokeText(label, labelX, labelY, 155)
+  }
+  ctx.fillText(label, labelX, labelY, 155)
+  for (const pin of nodePins) {
+    const px = (pin.x - node.x) / scale,
+      py = (pin.y - node.y) / scale
+    if (hover?.side === pin.side && hover.pin === pin.pin && hover.node === pin.node) {
+      ctx.fillStyle = '#b8dcca'
+      ctx.fillRect(px - 7, py - 7, 14, 14)
+    }
+    const val = values?.[pin.pin] ?? 'X'.repeat(pin.width)
+    ctx.fillStyle = pin.side === 'in' ? INK : signalColor(val)
+    ctx.fillRect(px - 3.5, py - 3.5, 7, 7)
+    if (pin.side === 'out' && node.kind !== 'Input' && node.kind !== 'Clock') {
+      const left = node.rotation === 180
+      const y = node.rotation === 90 ? py + 8 : py - 8
+      readout(ctx, val, px + (left ? -5 : 5), y, left ? 'right' : 'left', node.rotation)
+    }
+  }
+  ctx.restore()
+}

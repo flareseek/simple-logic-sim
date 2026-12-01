@@ -1,0 +1,178 @@
+import { withBrowser } from './browser-session.mjs';
+
+await withBrowser(async page => {
+  const result = await page.evaluate(async () => {
+    const { openSimulator } = await import('/bench/worker-client.js');
+    const { adder, latch } = await import('/web/examples.ts');
+    const { checkAdder } = await import('/tests/browser-adder.mjs');
+    const sim = openSimulator();
+    let values = Object.create(null), checks = 0;
+    function equal(actual, expected, description) {
+      if (actual !== expected) {
+        throw new Error(description + ' expected ' + expected + ', got ' + actual);
+      }
+      checks++;
+    }
+    async function send(message, status = 'stable') {
+      const reply = await sim.request(message);
+      equal(reply.status, status, message.op + ' (' + (reply.error || '') + ')');
+      if (message.op === 'load' || message.op === 'edit') values = Object.create(null);
+      Object.assign(values, reply.changes);
+      return reply;
+    }
+    const load = circuit => send({ op: 'load', circuit });
+    const input = (node, value, status) => send({ op: 'input', node, value }, status);
+    const pin = (id, expected) => equal(values[id]?.[0], expected, id);
+    const node = (id, kind, width = 1, value) => ({ id, kind, width, value });
+    const wire = (a, b, to = 0) => ({ from: { node: a, pin: 0 }, to: { node: b, pin: to } });
+    const alphabet = '01X';
+    // Literal ternary tables in A-major, B-minor order. Each character is one output bit.
+    const tables = {
+      AND: '00001X0XX', OR: '01X111X1X', NAND: '11110X1XX', NOR: '10X000X0X',
+      XOR: '01X10XXXX', XNOR: '10X01XXXX', NOT: '111000XXX',
+    };
+    function gates(width, a, b) {
+      const nodes = [node('a', 'Input', width, a), node('b', 'Input', width, b)];
+      const wires = [];
+      for (const kind of Object.keys(tables)) {
+        nodes.push(node(kind, kind, width));
+        wires.push(wire('a', kind));
+        if (kind !== 'NOT') wires.push(wire('b', kind, 1));
+      }
+      return { nodes, wires };
+    }
+    function checkGates(a, b) {
+      for (const [kind, table] of Object.entries(tables)) {
+        const expected = [...a].map((bit, i) => table[alphabet.indexOf(bit) * 3 + alphabet.indexOf(b[i])]).join('');
+        pin(kind, expected);
+      }
+    }
+    try {
+      await load(gates(1, '0', '0'));
+      for (const a of alphabet) {
+        await input('a', a);
+        for (const b of alphabet) {
+          await input('b', b);
+          checkGates(a, b);
+        }
+      }
+      for (const width of [32, 65, 128]) {
+        const a = '1X010011'.repeat(16).slice(0, width), b = 'X0110010'.repeat(16).slice(0, width);
+        await load(gates(width, a, b));
+        checkGates(a, b);
+        const msb = '1' + '0'.repeat(width - 1);
+        await input('a', msb);
+        pin('NOT', '0' + '1'.repeat(width - 1));
+      }
+
+      const circuit = adder();
+      await load(circuit);
+      await checkAdder(input, pin);
+      for (const reverse of [false, true]) {
+        const document = latch();
+        if (reverse) document.nodes.reverse();
+        await load(document);
+        await input('r', '1'); await input('s', '0'); pin('q', '1'); pin('nq', '0');
+        await input('s', '1'); pin('q', '1'); pin('nq', '0');
+        const invalid = await sim.request({ op: 'load', circuit: {
+          nodes: [node('bad', 'Clock', 2)], wires: [],
+        } });
+        equal(invalid.status, 'error', 'invalid load rejected');
+        await input('r', '0'); pin('q', '0'); pin('nq', '1');
+        await input('r', '1'); pin('q', '0'); pin('nq', '1');
+        document.nodes.push(node('probe', 'Output'));
+        document.wires.push(wire('q-gate', 'probe'));
+        document.nodes.find(n => n.id === 's').value = '1';
+        await send({ op: 'edit', circuit: document });
+        pin('probe', '0'); pin('q', '0'); pin('nq', '1');
+      }
+      await load({
+        nodes: [node('both', 'Input', 1, '0'), node('q', 'NAND'), node('nq', 'NAND')],
+        wires: [wire('both', 'q'), wire('both', 'nq'), wire('q', 'nq', 1), wire('nq', 'q', 1)],
+      });
+      pin('q', '1'); pin('nq', '1');
+      await input('both', '1'); pin('q', 'X'); pin('nq', 'X');
+      // The same cross-coupled NAND pair has a disabled return on bit 0
+      // and active toggle feedback on bit 1. Resolve each lane separately.
+      await load({
+        nodes: [node('both', 'Input', 2, '00'), node('disable', 'Input', 2, '01'),
+          ...['q', 'nq'].map(id => ({ ...node(id, 'NAND', 2), inputCount: 3 })),
+          node('r', 'OR', 2), node('s', 'OR', 2)],
+        wires: [wire('both', 'q'), wire('both', 'nq'), wire('q', 'nq', 1), wire('nq', 'q', 1),
+          wire('q', 'r'), wire('nq', 's'), wire('disable', 'r', 1), wire('disable', 's', 1),
+          wire('r', 'q', 2), wire('s', 'nq', 2)],
+      });
+      await input('both', '01'); pin('q', '1X'); pin('nq', '1X');
+      const mixedFeedback = await input('both', '11', 'oscillating');
+      equal([...mixedFeedback.loopNodes].sort().join(','), 'nq,q,r,s', 'active high-bit feedback');
+      equal(values.q[0][1], 'X', 'low bit during high-bit oscillation');
+      await input('both', '00'); pin('q', '11'); pin('nq', '11');
+      await load({
+        nodes: [node('enable', 'Input', 1, '0'), node('q', 'NAND'), node('out', 'Output'), node('probe', 'Probe')],
+        wires: [wire('enable', 'q'), wire('q', 'q', 1), wire('q', 'out'), wire('q', 'probe')],
+      });
+      pin('out', '1');
+      const diagnostics = await input('enable', '1', 'oscillating');
+      equal(diagnostics.loopNodes.includes('q'), true, 'oscillating gate');
+      equal(diagnostics.loopNodes.includes('out'), false, 'downstream output outside loop');
+      equal(diagnostics.loopNodes.includes('probe'), false, 'passive probe outside loop');
+      pin('probe', values.q[0]);
+      pin('out', values.q[0]);
+      await input('enable', '0'); pin('out', '1'); pin('probe', '1');
+
+      const clocks = { nodes: [node('c1', 'Clock'), node('c2', 'Clock'), node('both', 'XOR')],
+        wires: [wire('c1', 'both'), wire('c2', 'both', 1)] };
+      await load(clocks); pin('c1', '0');
+      for (let edge = 1; edge <= 5; edge++) {
+        await send({ op: 'step' });
+        pin('c1', String(edge % 2)); pin('c2', String(edge % 2)); pin('both', '0');
+      }
+      await load(clocks); pin('c1', '0');
+
+      // Chain two copies of the gate-level example. Both clocks rise together,
+      // so the second stage must capture the first stage's previous Q.
+      const { default: flipFlop } = await import('/examples/d-flip-flop.logic.json');
+      const qDriver = flipFlop.wires.find(w => w.to.node === 'q').from.node;
+      function secondSource(id) {
+        if (id === 'clk') return 'clk';
+        if (id === 'd') return qDriver;
+        return 'second-' + id;
+      }
+      await load({
+        nodes: [...flipFlop.nodes, ...flipFlop.nodes
+          .filter(n => n.kind !== 'Input' && n.kind !== 'Clock')
+          .map(n => ({ ...n, id: 'second-' + n.id }))],
+        wires: [...flipFlop.wires, ...flipFlop.wires.map(({ from, to }) =>
+          wire(secondSource(from.node), 'second-' + to.node, to.pin))],
+      });
+      let first = 'X', second = 'X';
+      const complement = { '0': '1', '1': '0', X: 'X' };
+      function checkRegister() {
+        pin('q', first); pin('nq', complement[first]);
+        pin('second-q', second); pin('second-nq', complement[second]);
+      }
+      checkRegister();
+      for (const bit of '101100') {
+        await input('d', bit); checkRegister();
+        await send({ op: 'step' });
+        [first, second] = [bit, first];
+        checkRegister();
+        await input('d', complement[bit]); checkRegister();
+        await send({ op: 'step' }); checkRegister();
+      }
+
+      const chain = { nodes: [node('x', 'Input', 1, '0')], wires: [] };
+      let previous = 'x';
+      for (let i = 0; i < 8193; i++) {
+        const id = 'n' + i;
+        chain.nodes.push(node(id, 'NOT'));
+        chain.wires.push(wire(previous, id));
+        previous = id;
+      }
+      await load(chain); pin(previous, '1');
+      await input('x', '1'); pin(previous, '0');
+      return checks;
+    } finally { sim.close(); }
+  });
+  console.log('Browser WASM/Worker passed ' + result + ' assertions, including all 512 adder inputs and a two-stage shift register.');
+});

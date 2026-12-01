@@ -1,0 +1,42 @@
+{
+  "version": 1,
+  "name": "D flip-flop",
+  "nodes": [
+    {"id": "d", "kind": "Input", "width": 1, "label": "D", "x": 96, "y": 120, "value": "1"},
+    {"id": "clk", "kind": "Clock", "width": 1, "label": "Clock", "x": 96, "y": 492},
+    {"id": "not-d", "kind": "NOT", "width": 1, "label": "D̅", "x": 240, "y": 408},
+    {"id": "not-clk", "kind": "NOT", "width": 1, "label": "Clock̅", "x": 240, "y": 492},
+    {"id": "ms", "kind": "NAND", "width": 1, "label": "Master S̅", "x": 432, "y": 132},
+    {"id": "mr", "kind": "NAND", "width": 1, "label": "Master R̅", "x": 432, "y": 396},
+    {"id": "mq", "kind": "NAND", "width": 1, "label": "Master Q", "x": 648, "y": 144},
+    {"id": "mnq", "kind": "NAND", "width": 1, "label": "Master Q̅", "x": 648, "y": 384},
+    {"id": "ss", "kind": "NAND", "width": 1, "label": "Slave S̅", "x": 912, "y": 156},
+    {"id": "sr", "kind": "NAND", "width": 1, "label": "Slave R̅", "x": 912, "y": 372},
+    {"id": "sq", "kind": "NAND", "width": 1, "label": "Slave Q", "x": 1128, "y": 168},
+    {"id": "snq", "kind": "NAND", "width": 1, "label": "Slave Q̅", "x": 1128, "y": 360},
+    {"id": "q", "kind": "Output", "width": 1, "label": "Q", "x": 1344, "y": 168},
+    {"id": "nq", "kind": "Output", "width": 1, "label": "Q̅", "x": 1344, "y": 360}
+  ],
+  "wires": [
+    {"from": {"node": "d", "pin": 0}, "to": {"node": "ms", "pin": 0}, "points": []},
+    {"from": {"node": "d", "pin": 0}, "to": {"node": "not-d", "pin": 0}, "points": [{"x": 168, "y": 408}]},
+    {"from": {"node": "not-d", "pin": 0}, "to": {"node": "mr", "pin": 1}, "points": []},
+    {"from": {"node": "clk", "pin": 0}, "to": {"node": "not-clk", "pin": 0}, "points": []},
+    {"from": {"node": "not-clk", "pin": 0}, "to": {"node": "ms", "pin": 1}, "points": [{"x": 348, "y": 144}]},
+    {"from": {"node": "not-clk", "pin": 0}, "to": {"node": "mr", "pin": 0}, "points": [{"x": 348, "y": 384}]},
+    {"from": {"node": "ms", "pin": 0}, "to": {"node": "mq", "pin": 0}, "points": []},
+    {"from": {"node": "mr", "pin": 0}, "to": {"node": "mnq", "pin": 1}, "points": []},
+    {"from": {"node": "mq", "pin": 0}, "to": {"node": "mnq", "pin": 0}, "points": [{"x": 756, "y": 228}, {"x": 564, "y": 372}]},
+    {"from": {"node": "mnq", "pin": 0}, "to": {"node": "mq", "pin": 1}, "points": [{"x": 732, "y": 300}, {"x": 552, "y": 156}]},
+    {"from": {"node": "mq", "pin": 0}, "to": {"node": "ss", "pin": 0}, "points": []},
+    {"from": {"node": "mnq", "pin": 0}, "to": {"node": "sr", "pin": 1}, "points": []},
+    {"from": {"node": "clk", "pin": 0}, "to": {"node": "ss", "pin": 1}, "points": [{"x": 168, "y": 540}, {"x": 828, "y": 168}]},
+    {"from": {"node": "clk", "pin": 0}, "to": {"node": "sr", "pin": 0}, "points": [{"x": 168, "y": 540}, {"x": 828, "y": 360}]},
+    {"from": {"node": "ss", "pin": 0}, "to": {"node": "sq", "pin": 0}, "points": []},
+    {"from": {"node": "sr", "pin": 0}, "to": {"node": "snq", "pin": 1}, "points": []},
+    {"from": {"node": "sq", "pin": 0}, "to": {"node": "snq", "pin": 0}, "points": [{"x": 1236, "y": 240}, {"x": 1032, "y": 348}]},
+    {"from": {"node": "snq", "pin": 0}, "to": {"node": "sq", "pin": 1}, "points": [{"x": 1212, "y": 288}, {"x": 1020, "y": 180}]},
+    {"from": {"node": "sq", "pin": 0}, "to": {"node": "q", "pin": 0}, "points": []},
+    {"from": {"node": "snq", "pin": 0}, "to": {"node": "nq", "pin": 0}, "points": []}
+  ]
+}

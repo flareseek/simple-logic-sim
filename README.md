@@ -1,0 +1,55 @@
+# Logicbench
+
+Build and run digital circuits on a Canvas 2D workbench. The editor opens on an empty grid. **Examples** includes a 4-bit ripple-carry adder, three latches and a rising-edge D flip-flop, all assembled from editable gates.
+
+## Run locally
+
+Install Node.js 22.18 or later and a recent stable Rust toolchain with rustup. From the project directory, run
+
+```sh
+npm ci
+npm run dev
+```
+
+Open the local URL printed by Vite. The build script installs the Rust WASM target when needed and uses a matching wasm-bindgen CLI from the project or PATH. If the matching CLI is missing, it installs it under `.tools/`. To build and serve the production bundle, run `npm run build` followed by `npm run preview`.
+
+## Use the workbench
+
+- Choose a component, then click the grid to place it. Drag its body to move it. In the inspector, **Data Bits** sets the signal width from 1 to 128 bits. Clocks and LEDs have a fixed width of 1 bit.
+- To resize a component, choose **Select** (V), select the component, and drag a corner. The opposite corner stays in place. For an exact size, enter **Size (%)** in the inspector (50–300%, default 100%). This scales around the center. Connected wires follow the pins, and the size is saved with the circuit. To select a 1-bit input while keeping its value, click its signal monitor row.
+- Select an AND, OR, NAND, NOR, XOR, or XNOR gate to set **Number of Inputs** from 2 to 32. Each input and the output use the selected data width. Existing gates default to two inputs. Disconnect any higher-numbered input pins before removing them. XOR uses odd parity for each bit.
+- With **Select** (V), drag a box from empty grid space around the components you want to move. Drag any selected component to move the group and its internal wire bends together. Shift-click adds or removes a component. Ctrl+A (⌘A on Mac) selects the whole circuit. Delete removes the selection.
+- Use the canvas toolbar or **Ctrl/⌘+Z** to undo an edit. **Ctrl/⌘+Shift+Z** and **Ctrl+Y** redo it. Each drag, group edit, and probe placement counts as one edit. The current file keeps up to 100 edits. Clock edges keep advancing independently of edit history.
+- Select components and press **R** to rotate each one 90° clockwise around its center, or **Shift+R** to turn counterclockwise. Pin connections follow the rotation, and labels stay upright.
+- **Ctrl/⌘+C** copies the selected components and their internal wires. **Ctrl/⌘+V** pastes them as a group. To choose a location, right-click the grid and select **Paste**. You can paste the same selection more than once, including after opening another circuit in the same tab.
+- Right-click the canvas or use a two-finger secondary click on a trackpad. The component menu can rotate, copy, or delete the selection. The wire menu can attach a probe or delete the wire. **Shift+F10** opens the menu from the keyboard.
+- Click two filled square pins to route a wire around the gates, or click the grid between pins to set your own bends. A hollow circle on a gate marks an inverted output. In **Wire** mode, start on an existing line and finish at an input, or start at the input and click the line. A solid dot shows where the branch joins. Shift-click places a bend at a crossing. Select a wire and press Delete to remove it.
+- Click a 1-bit input to toggle it. Edit a bus in the inspector using binary digits such as `10X1`, explicit binary such as `0b0011`, or hexadecimal such as `0xAF`. Bit 0 is the least significant bit and appears at the top of a splitter or joiner. Above 32 bits, the canvas uses hexadecimal when each group of four bits is fully known or fully unknown. An ellipsis marks a shortened binary value. Read the full binary value in the signal monitor or select a wide gate, joiner, or tunnel to see it in the inspector.
+- Choose **Probe** under **Inputs & outputs** and click a wire or output pin to see the signal on the canvas and in the signal monitor. The probe follows the signal’s width (1–128 bits) and displays unknown bits as `X`. You can also place it on empty grid space and wire it later. Adding or removing a probe preserves the clock phase and any value held by a latch.
+- Choose **LED** under **Inputs & outputs** to place one square pixel. Connect its input to a 1-bit signal. It lights green for `1`, goes dark for `0`, and shows an amber cross for `X`. Place LEDs two grid steps apart in each direction to build a pixel display at the default size. To drive a row from a bus, wire individual **Splitter** outputs to its LEDs.
+- Choose **Tunnel** under **Wiring & bus tools** to carry a signal between distant points. Click an existing wire to attach a tunnel with that wire’s bit width, or click the grid and wire the square pin yourself. Set the same **Label** and **Data Bits** on two or more tunnels. For example, connect an input to one `DATA` tunnel and a probe to another. Labels are case-sensitive. New tunnels start unnamed, and copying a named tunnel keeps it on the same signal.
+- **Step** settles the current inputs, toggles all clocks together, and settles the circuit again. **Run** repeats that operation. The speed selector gives the tick rate in half-cycle edges per second. A repeating feedback state pauses execution and highlights the affected gates.
+- Scroll with two fingers to pan in any direction. Pinch to zoom around the pointer. With a mouse, use Ctrl+wheel to zoom or Shift+wheel to scroll horizontally. Space-drag also pans, and F fits the whole circuit. V selects, W wires, and H pans.
+- **Save** downloads a versioned `.logic.json` file containing the layout, input settings and routed connections. **Open** validates the file, starts clocks low and recomputes from unknown internal signals. Moving a component preserves its live signals. Renaming a tunnel updates its connections immediately.
+
+To try the latch, open **Examples → NAND latch**. Its active-low set input initially holds Q high. Toggle set to 1, then reset to 0 and back to 1. Q holds low after reset is released.
+
+Open **Examples → Gated SR latch**, or append `?example=gated-sr` to the workbench URL. The example starts with the upper input **S (Set)** at 1 and the lower input **R (Reset)** at 0. Press **Step** to raise the clock. The upper output **Q** becomes 1 and the lower output **Q̅** becomes 0. With the clock high, setting S to 0 and R to 1 reverses the outputs. With the clock low, the latch holds its last value. Asserting both inputs while the clock is high drives both outputs low. If the clock then drops and releases both controls together, the stored bit becomes `X`. Assert just one control while the clock is high to recover a known value.
+
+To compare **D latch** and **D flip-flop**, open either from **Examples** and press **Step** once. Each starts with D at 1, so Q becomes 1 on the first rising edge. Toggle D to 0 while the clock is still high. The latch's Q drops immediately. The flip-flop's Q stays at 1 through the falling edge and captures 0 on the next rising edge.
+
+## Implementation
+
+The browser-independent Rust crate represents each bus with two 128-bit masks for known bits and ones. It compiles per-pin fan-out when topology changes. Propagation runs in simultaneous rounds and retains its position between work slices. The Worker runs the same Rust core through wasm-bindgen and returns changed signals and feedback diagnostics. The TypeScript editor owns coordinates and routes.
+
+## Verify and measure
+
+```sh
+cargo test
+npm test
+npm run bench -- results.json
+```
+
+The browser tests and benchmarks use headless Chromium. Set `CHROME_PATH` to a Chrome or Chromium executable if it is outside the detected locations. The browser suite draws all 48 connections of a four-stage adder, saves and reopens it, and checks all 512 input combinations. It also covers latch retention, clock steps, oscillation recovery, long propagation chains, mixed unknown bits, and invalid imports.
+
+The benchmark runs sparse and dense workloads at 1,000, 10,000 and 100,000 logic gates. It records circuit preparation, evaluations per edge, Worker compute time, and delivery to a browser frame. [Measurement method and recorded baseline](bench/README.md)

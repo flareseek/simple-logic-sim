@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "name": "D latch",
+  "nodes": [
+    { "id": "d", "kind": "Input", "width": 1, "label": "D", "x": 96, "y": 132, "value": "1" },
+    { "id": "clk", "kind": "Clock", "width": 1, "label": "Clock", "x": 96, "y": 228 },
+    { "id": "invert-d", "kind": "NOT", "width": 1, "label": "D̅", "x": 312, "y": 360 },
+    { "id": "set-bar", "kind": "NAND", "width": 1, "label": "S̅", "x": 516, "y": 144 },
+    { "id": "reset-bar", "kind": "NAND", "width": 1, "label": "R̅", "x": 516, "y": 348 },
+    { "id": "q-gate", "kind": "NAND", "width": 1, "label": "Q gate", "x": 732, "y": 156 },
+    { "id": "nq-gate", "kind": "NAND", "width": 1, "label": "Q̅ gate", "x": 732, "y": 336 },
+    { "id": "q", "kind": "Output", "width": 1, "label": "Q", "x": 936, "y": 156 },
+    { "id": "nq", "kind": "Output", "width": 1, "label": "Q̅", "x": 936, "y": 336 }
+  ],
+  "wires": [
+    { "from": { "node": "d", "pin": 0 }, "to": { "node": "set-bar", "pin": 0 }, "points": [] },
+    { "from": { "node": "d", "pin": 0 }, "to": { "node": "invert-d", "pin": 0 }, "points": [
+      { "x": 204, "y": 360 }
+    ] },
+    { "from": { "node": "clk", "pin": 0 }, "to": { "node": "set-bar", "pin": 1 }, "points": [
+      { "x": 420, "y": 156 }
+    ] },
+    { "from": { "node": "clk", "pin": 0 }, "to": { "node": "reset-bar", "pin": 0 }, "points": [
+      { "x": 420, "y": 336 }
+    ] },
+    { "from": { "node": "invert-d", "pin": 0 }, "to": { "node": "reset-bar", "pin": 1 }, "points": [] },
+    { "from": { "node": "set-bar", "pin": 0 }, "to": { "node": "q-gate", "pin": 0 }, "points": [] },
+    { "from": { "node": "reset-bar", "pin": 0 }, "to": { "node": "nq-gate", "pin": 1 }, "points": [] },
+    { "from": { "node": "q-gate", "pin": 0 }, "to": { "node": "nq-gate", "pin": 0 }, "points": [
+      { "x": 828, "y": 228 }, { "x": 636, "y": 324 }
+    ] },
+    { "from": { "node": "nq-gate", "pin": 0 }, "to": { "node": "q-gate", "pin": 1 }, "points": [
+      { "x": 816, "y": 276 }, { "x": 612, "y": 168 }
+    ] },
+    { "from": { "node": "q-gate", "pin": 0 }, "to": { "node": "q", "pin": 0 }, "points": [] },
+    { "from": { "node": "nq-gate", "pin": 0 }, "to": { "node": "nq", "pin": 0 }, "points": [] }
+  ]
+}
