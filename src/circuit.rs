@@ -170,6 +170,11 @@ impl Node {
         self.input_width == old.input_width && self.extension_type == old.extension_type
     }
 
+    fn cancels_known_driver(&self, slot: usize) -> bool {
+        matches!(self.kind, Kind::Xor | Kind::Xnor)
+            && self.inputs.iter().filter(|&&s| s == Some(slot)).count() % 2 == 0
+    }
+
     pub(crate) fn evaluate(
         &self,
         read: impl Fn(usize) -> Signal,
@@ -799,7 +804,7 @@ impl Circuit {
                     let mut bits = ambiguous;
                     while bits != 0 {
                         let bit = bits.trailing_zeros() as usize;
-                        if self.control_depends_on_pair(gate, peer, bit, fixed) {
+                        if self.control_depends_on_pair(gate, peer, bit, fixed, levels) {
                             ambiguous &= !(1 << bit);
                         }
                         bits &= bits - 1;
@@ -817,6 +822,7 @@ impl Circuit {
         b: &Node,
         bit: usize,
         fixed: &HashMap<usize, Signal>,
+        levels: &[Signal],
     ) -> bool {
         let group = self.feedback[self.owners[a.first]];
         let mut pending = Vec::new();
@@ -844,7 +850,13 @@ impl Circuit {
             {
                 continue;
             }
-            pending.extend(self.lane_inputs(slot, lane).map(|(_, s, b)| (s, b)));
+            pending.extend(self.lane_inputs(slot, lane).filter_map(|(_, s, b)| {
+                // Known transitions on a repeated parity input cannot select a
+                // winner when the latch releases. An X can still propagate.
+                let canceled =
+                    self.nodes[owner].cancels_known_driver(s) && levels[s].known & (1 << b) != 0;
+                (!canceled).then_some((s, b))
+            }));
         }
         false
     }
@@ -858,12 +870,10 @@ impl Circuit {
         // A known XOR/XNOR input repeated an even number of times cancels out.
         // A transition to or from X still affects the gate's output certainty.
         let active_input = |sink: usize, driver: usize, bit: usize| {
-            let node = &self.nodes[sink];
-            !matches!(node.kind, Kind::Xor | Kind::Xnor)
+            !self.nodes[sink].cancels_known_driver(driver)
                 || changed_known
                     .get(&driver)
                     .is_some_and(|mask| mask & (1 << bit) != 0)
-                || node.inputs.iter().filter(|&&s| s == Some(driver)).count() % 2 != 0
         };
         self.visit_feedback_lanes(changed_bits, &active_input, |component| {
             for &(slot, _) in component {

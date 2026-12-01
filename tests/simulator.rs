@@ -1726,6 +1726,43 @@ fn cascaded_disabled_feedback_controls_cannot_erase_or_oscillate_a_latch() {
 }
 
 #[test]
+fn a_canceled_xor_return_allows_an_sr_latch_to_resolve_a_simultaneous_release() {
+    for (kind, parity, asserted, neutral) in [("NOR", "XOR", "1", "0"), ("NAND", "XNOR", "0", "1")]
+    {
+        let mut run = Run::new(
+            vec![
+                input("set", asserted),
+                input("reset", asserted),
+                gate("q", kind, 1, 3),
+                node("nq", kind, 1),
+                node("control", parity, 1),
+            ],
+            vec![
+                wire("reset", 0, "q", 0),
+                wire("set", 0, "nq", 0),
+                wire("nq", 0, "q", 1),
+                wire("q", 0, "nq", 1),
+                wire("q", 0, "control", 0),
+                wire("q", 0, "control", 1),
+                wire("control", 0, "q", 2),
+            ],
+        );
+        run.settle(1);
+        assert_eq!(
+            (run.value("q"), run.value("nq"), run.value("control")),
+            (neutral, neutral, neutral)
+        );
+        run.set("set", neutral);
+        run.set("reset", neutral);
+        assert_eq!(run.settle(1).0["status"], "stable", "{kind} release");
+        assert_eq!((run.value("q"), run.value("nq")), ("X", "X"));
+        run.set("reset", asserted);
+        assert_eq!(run.settle(1).0["status"], "stable");
+        assert_eq!((run.value("q"), run.value("nq")), (neutral, asserted));
+    }
+}
+
+#[test]
 fn gated_jk_feedback_with_both_controls_high_keeps_racing() {
     let mut run = Run::new(
         vec![
