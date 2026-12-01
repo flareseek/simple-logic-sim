@@ -159,7 +159,7 @@ export class CircuitCanvas {
   private callbacks: CanvasCallbacks
   private doc: CircuitDocument = { version: 1, name: '', nodes: [], wires: [] }
   private items = new Map<string, Placed>()
-  private routingObstacles: Bounds[] | null = null
+  private routingObstacles: RoutingBounds[] | null = null
   private tapPreview: { pos: Point; placement: Placement } | null = null
   private autoWire: { from: Pin; to: Pin; start: Point; axis?: Draft['axis']; path: Point[] } | null = null
   private lines: Line[] = []

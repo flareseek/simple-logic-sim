@@ -6,6 +6,7 @@ const finite = (n: number) => Math.max(-Number.MAX_VALUE, Math.min(Number.MAX_VA
 const before = (v: number) => finite((Math.ceil(v / GRID) - 1) * GRID)
 const after = (v: number) => finite((Math.floor(v / GRID) + 1) * GRID)
 
+export type RoutingBounds = Bounds & { component?: Component }
 type Track = readonly Point[]
 type Obstacle = Bounds & { run?: [Point, Point] }
 type Axis = 'h' | 'v'
@@ -230,8 +231,6 @@ function findRoute(initial: Point[], departure: Lead, arrival: Lead, bodies: rea
   }
 }
 
-export type RoutingBounds = Bounds & { component?: Component }
-
 function obstacleAtPins(box: RoutingBounds, start: Point, end: Point): Bounds {
   const contains = (bounds: Bounds, p: Point) => p.x >= bounds.left && p.x <= bounds.right &&
     p.y >= bounds.top && p.y <= bounds.bottom
@@ -263,7 +262,7 @@ function clearPath(direct: Point[], departure: Lead, obstacles: readonly Routing
 }
 
 function betweenLeads(start: Point, end: Point, departure: Lead, arrival: Lead,
-  obstacles: readonly Bounds[], foreign: readonly Track[] = []): Point[] {
+  obstacles: readonly RoutingBounds[], foreign: readonly Track[] = []): Point[] {
   if (same(start, end)) return [{ x: start.x, y: start.y }]
   const across = start.y === end.y
   const sign = Math.sign(across ? end.x - start.x : end.y - start.y)
@@ -273,19 +272,19 @@ function betweenLeads(start: Point, end: Point, departure: Lead, arrival: Lead,
 }
 
 /** First manual leg from a rotated pin to a snapped waypoint, in either drawing direction. */
-export function fromPin(pin: Pin, waypoint: Point, obstacles: readonly Bounds[]): Point[] {
+export function fromPin(pin: Pin, waypoint: Point, obstacles: readonly RoutingBounds[]): Point[] {
   return betweenLeads(pin, waypoint, heading(pin, pin.side === 'in'), 'any', obstacles)
 }
 
 /** Last manual leg from a fixed waypoint to a pin, preserving all preceding bends. */
-export function toPin(prefix: Point[], pin: Pin, obstacles: readonly Bounds[]): Point[] {
+export function toPin(prefix: Point[], pin: Pin, obstacles: readonly RoutingBounds[]): Point[] {
   const last = prefix[prefix.length - 1]
   const leg = betweenLeads(last, pin, 'any', heading(pin, pin.side === 'out'), obstacles, [prefix])
   return compact([...prefix, ...leg.slice(1)])
 }
 
 /** Reattach saved world-space bends after a rotated pin moves. Skip bends inside either endpoint's body. */
-export function reattachWire(start: Pin, end: Pin, vertices: Point[], endpointBodies: readonly Bounds[]): Point[] {
+export function reattachWire(start: Pin, end: Pin, vertices: Point[], endpointBodies: readonly RoutingBounds[]): Point[] {
   const bends = vertices.filter(p => !same(p, start) && !same(p, end) && !endpointBodies.some(b =>
     p.x >= b.left && p.x <= b.right && p.y >= b.top && p.y <= b.bottom))
   if (!bends.length) return autoRoute(start, end, endpointBodies)
@@ -301,7 +300,7 @@ export function reattachWire(start: Pin, end: Pin, vertices: Point[], endpointBo
 }
 
 /** A new pin-to-pin wire, ordered from output to input. */
-export function autoRoute(start: RoutedPoint, end: RoutedPoint, obstacles: readonly Bounds[], foreign: readonly Track[] = []): Point[] {
+export function autoRoute(start: RoutedPoint, end: RoutedPoint, obstacles: readonly RoutingBounds[], foreign: readonly Track[] = []): Point[] {
   if (same(start, end)) return [{ x: start.x, y: start.y }]
   if (start.rotation || end.rotation)
     return betweenLeads(start, end, heading(start), heading(end), obstacles, foreign)
@@ -317,7 +316,7 @@ export function autoRoute(start: RoutedPoint, end: RoutedPoint, obstacles: reado
 }
 
 /** The free leg of a branch. Its first axis is perpendicular to the tapped wire. */
-export function autoBranch(tap: Point, axis: Axis, end: RoutedPoint, obstacles: readonly Bounds[], foreign: readonly Track[] = []): Point[] {
+export function autoBranch(tap: Point, axis: Axis, end: RoutedPoint, obstacles: readonly RoutingBounds[], foreign: readonly Track[] = []): Point[] {
   if (same(tap, end)) return [{ x: tap.x, y: tap.y }]
   if (end.rotation) return betweenLeads(tap, end, axis, heading(end), obstacles, foreign)
   let direct = pinPath([tap], axis, end, 1)

@@ -84,6 +84,14 @@ test('an unavoidable overlap at the output still leaves other component bodies c
   checkPath(autoRoute(a, b, obstacles, [[p(100, 120), p(180, 120)]]), a, b, obstacles)
 })
 
+test('a pin inside an overlapping body escapes beside it and clears the next gate', () => {
+  const start = p(120, 120), end = p(480, 120)
+  const overlap = { left: 108, top: 72, right: 168, bottom: 160 }
+  const gate = { left: 238, top: 79, right: 326, bottom: 145 }
+  const path = autoRoute(start, end, [overlap, gate])
+  checkPath(path, start, end, [{ ...overlap, left: 132 }, gate])
+})
+
 test('crossed nets use distinct tracks and leave perpendicular crossings intact', () => {
   const other = autoRoute(p(180, 132), p(372, 360), [])
   const a = p(180, 360), b = p(372, 132)
