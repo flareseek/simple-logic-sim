@@ -112,10 +112,10 @@ function canRedo() { return editIndex < edits.length }
 function undoEdit() { return travelHistory(-1) }
 function redoEdit() { return travelHistory(1) }
 
-function travelHistory(direction: -1 | 1) {
-  commitInspectorDraft()
+function travelHistory(direction: -1 | 1, drafts = captureInspectorEdits()) {
   const version = selectionVersion
   return inCurrentDocument(async () => {
+    if (drafts.length && (await Promise.all(drafts)).includes(false)) return
     const edit = edits[direction < 0 ? editIndex - 1 : editIndex]
     if (!edit) return
     const target = direction < 0 ? edit.before : edit.after
@@ -751,14 +751,20 @@ function renderStatus() {
   badge.classList.toggle('running', running)
   badge.querySelector('span')!.textContent = failed ? 'Stopped' : oscillating ? 'Oscillating' : running ? 'Running' : 'Paused'
   const run = el<HTMLButtonElement>('run')
-  const action = failed ? (lastResult ? 'Restart' : 'Retry') : running ? 'Pause' : 'Run'
+  const recover = el<HTMLButtonElement>('recover')
+  run.hidden = failed
+  recover.hidden = !failed
+  if (failed) {
+    recover.querySelector('span')!.textContent = lastResult ? 'Restart' : 'Retry'
+    if (lastResult) recover.title = 'Restart from the current inputs and reset the clock and stored signals.'
+    else recover.removeAttribute('title')
+  }
+  const action = running ? 'Pause' : 'Run'
   // Keep the pointer target attached if an edge completes while Pause is pressed.
   if (run.querySelector('span')!.textContent !== action)
     run.innerHTML = icon(running ? 'pause' : 'play', 17) + '<span>' + action + '</span>'
-  if (failed && lastResult) run.title = 'Restart from the current inputs and reset the clock and stored signals.'
-  else run.removeAttribute('title')
   el<HTMLButtonElement>('step').disabled = failed || running || !lastResult || oscillating
-  run.disabled = !failed && (!lastResult || oscillating)
+  run.disabled = failed || !lastResult || oscillating
   const status = el('engine-status'),
     indicator = el('engine-indicator')
   status.textContent = failed ? 'Engine unavailable' : oscillating
@@ -911,15 +917,14 @@ function scheduleEdge(generation: number, previousStart?: number) {
     })
   }, delay)
 }
+el('recover').onclick = () => {
+  void inCurrentDocument(async () => {
+    if (engineError === undefined) return
+    if (pendingOpen) await openCircuit(pendingOpen)
+    else await installCircuit(doc, 'restart')
+  })
+}
 el('run').onclick = () => {
-  if (engineError !== undefined) {
-    void inCurrentDocument(async () => {
-      if (engineError === undefined) return
-      if (pendingOpen) await openCircuit(pendingOpen)
-      else await installCircuit(doc, 'restart')
-    })
-    return
-  }
   if (running) stopRunning()
   else {
     running = true
@@ -972,18 +977,23 @@ function commitInspectorDraft() {
   if (!(field instanceof HTMLInputElement) || !fieldsWithDrafts.has(field)) return
   field.blur()
 }
-const saveButton = el('save')
-let saveDrafts: Promise<boolean>[] = []
-// Validation can finish between pressing and releasing Save.
-saveButton.onmousedown = event => {
-  if (event.button !== 0) return
+function captureInspectorEdits() {
   commitInspectorDraft()
-  saveDrafts = [...pendingInspectorEdits.values()]
+  return [...pendingInspectorEdits.values()]
 }
-saveButton.onclick = event => {
-  commitInspectorDraft()
-  const drafts = [...(event.detail ? saveDrafts : []), ...pendingInspectorEdits.values()]
-  saveDrafts = []
+function onInspectorAction(button: HTMLElement, action: (drafts: Promise<boolean>[]) => void) {
+  let pressedDrafts: Promise<boolean>[] = []
+  // A toolbar press blurs the inspector, and its validation may finish before click.
+  button.onmousedown = event => {
+    if (event.button === 0) pressedDrafts = captureInspectorEdits()
+  }
+  button.onclick = event => {
+    const drafts = [...(event.detail ? pressedDrafts : []), ...captureInspectorEdits()]
+    pressedDrafts = []
+    action(drafts)
+  }
+}
+onInspectorAction(el('save'), drafts => {
   const generation = documentGeneration
   void enqueue(async () => {
     if ((await Promise.all(drafts)).includes(false)) return
@@ -999,7 +1009,7 @@ saveButton.onclick = event => {
     if (generation === documentGeneration) savedDocument = circuit
     notice('Circuit saved.')
   })
-}
+})
 el('new').onclick = () => requestOpen(emptyCircuit)
 const menu = el('example-menu')
 const examples = el('examples')
@@ -1282,8 +1292,8 @@ function showCanvasActions(client: Point, target: CanvasMenuTarget) {
   ]])
 }
 
-el('undo').onclick = undoEdit
-el('redo').onclick = redoEdit
+onInspectorAction(el('undo'), drafts => travelHistory(-1, drafts))
+onInspectorAction(el('redo'), drafts => travelHistory(1, drafts))
 el('undo').title = 'Undo (' + modKey + 'Z)'
 el('redo').title = 'Redo (' + modKey + 'Shift+Z)'
 el('rotate').onclick = event => rotateSelection(event.shiftKey ? -90 : 90)

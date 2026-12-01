@@ -635,6 +635,16 @@ await withBrowser(async (page, _version, origin) => {
     await page.mouse.move(x, 132)
     assert.deepEqual(await draftStroke(), ['#147663', 2.8], 'drawing from a probe adopts the hovered output or wire')
   }
+  for (const [first, second, lineWidth] of [
+    [busSink, probeNode, 2.8], [probeNode, busSink, 2.8],
+    [u, { ...probeNode, width: 4 }, 1.8], [{ ...busSink, kind: 'Probe' }, probeNode, 2.8],
+  ]) {
+    await resetWires([first, second])
+    await click(...pointOf(pins(first)[0]))
+    await page.mouse.move(...pointOf(pins(second)[0]))
+    assert.equal((await draftStroke())[1], lineWidth,
+      'a probe preview uses the fixed terminal width, or the wider probe on a probe-only net')
+  }
   const tapNode = { ...busSink, id: 'tap', kind: 'Tunnel', label: 'DATA' }
   await resetWires([busSource, tapNode], [{ ...trunk, to: { node: 'tap', pin: 0 } }])
   await page.evaluate(() => view.setValues({ a: ['0000'], tap: ['0000'] }, []))
@@ -1536,6 +1546,20 @@ await withBrowser(async (page, _version, origin) => {
   assert.deepEqual(await viewportOrigin(), [originX + 80, originY + 36],
     'Space-drag pans while the component palette still has keyboard focus')
   assert.equal(await page.locator('#counts').textContent(), '0 components · 0 wires')
+  const widths = page.getByRole('checkbox', { name: 'Show pin bit widths' })
+  await widths.uncheck()
+  await page.mouse.move(boardBox.x + 240, boardBox.y + 200)
+  await page.keyboard.down('Space')
+  await page.mouse.down()
+  await page.mouse.move(boardBox.x + 264, boardBox.y + 212)
+  await page.mouse.up()
+  await page.keyboard.up('Space')
+  assert.deepEqual(await viewportOrigin(), [originX + 104, originY + 48],
+    'Space-drag after changing pin visibility pans without placing a component')
+  assert.equal(await page.locator('#counts').textContent(), '0 components · 0 wires')
+  assert.equal(await widths.isChecked(), false)
+  await widths.press('Space')
+  assert(await widths.isChecked(), 'Space alone still toggles the focused checkbox')
   await page.mouse.click(boardBox.x + 320, boardBox.y + 236)
   await page.locator('#counts').getByText('1 component · 0 wires', { exact: true }).waitFor()
   const wireTool = page.locator('[data-tool="wire"]')

@@ -211,9 +211,15 @@ await withBrowser(async (page, _version, origin) => {
   await el('#component-label').press('Enter');
   await page.getByTitle('Inspect Edited D').waitFor();
   await el('#run').click();
+  await page.getByRole('button', {name: 'Pause', exact: true}).focus();
+  await page.keyboard.down('Space');
   await page.evaluate(() => window.editorWorker.dispatchEvent(
     new ErrorEvent('error', {message: 'Worker stopped', cancelable: true})));
   await textIs('#engine-status', 'Engine unavailable');
+  const failedWhilePausing = await page.evaluateHandle(() => window.editorWorker);
+  await page.keyboard.up('Space');
+  assert(await page.evaluate(stopped => window.editorWorker === stopped, failedWhilePausing),
+    'releasing Pause after the Worker fails must leave restart to a fresh activation');
   assert(await el('#step').isDisabled());
   await page.getByRole('button', {name: 'Restart', exact: true}).click();
   await textIs('#engine-status', 'Engine ready');

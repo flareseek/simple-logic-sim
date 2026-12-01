@@ -251,9 +251,10 @@ export class CircuitCanvas {
     window.addEventListener('keydown', e => {
       if (e.code !== 'Space' || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return
       if (e.target === canvas) e.preventDefault()
-      // A board drag can start while the palette still has focus. A button
-      // still gets its native activation when the user only presses Space.
-      else if (!(e.target instanceof HTMLButtonElement) && e.target !== document.body) return
+      // Space-drag also works after using a board control. Let Space alone
+      // keep its native button or checkbox activation.
+      else if (e.target !== document.body && !(e.target instanceof HTMLButtonElement) &&
+          !(e.target instanceof HTMLInputElement && e.target.type === 'checkbox')) return
       if (!this.space) {
         this.space = true
         this.cursor()
@@ -506,10 +507,11 @@ export class CircuitCanvas {
     return samePin(a, b) && (a.side === b.side || this.items.get(a.node)?.node.kind === 'Tunnel')
   }
 
-  private widthsMatch(a: Pin, b: Pin) {
-    if (a.width === b.width) return true
+  // Return the contact whose width the joined net will use. Prefer a when both agree.
+  private connectionPin(a: Pin, b: Pin): Pin | null {
+    if (a.width === b.width) return a
     const isProbe = (id: string) => this.items.get(id)?.node.kind === 'Probe'
-    if (!isProbe(a.node) && !isProbe(b.node)) return false
+    if (!isProbe(a.node) && !isProbe(b.node)) return null
     if (!this.fixedWidthProbes) {
       // Only probe-only nets can adopt another width. Follow probe-to-probe
       // links from every probe touching a fixed-width terminal.
@@ -527,7 +529,11 @@ export class CircuitCanvas {
       for (const id of fixed) for (const other of neighbors.get(id) ?? []) fixed.add(other)
       this.fixedWidthProbes = fixed
     }
-    return (isProbe(a.node) && !this.fixedWidthProbes.has(a.node)) || (isProbe(b.node) && !this.fixedWidthProbes.has(b.node))
+    const flexibleA = isProbe(a.node) && !this.fixedWidthProbes.has(a.node)
+    const flexibleB = isProbe(b.node) && !this.fixedWidthProbes.has(b.node)
+    if (flexibleA && flexibleB) return a.width > b.width ? a : b
+    if (flexibleA) return b
+    return flexibleB ? a : null
   }
 
   private get obstacles() {
@@ -637,8 +643,8 @@ export class CircuitCanvas {
           // Coincident contacts are independently reachable once a wire starts.
           if (!start || this.sameContact(start, pin)) continue
           if (!this.sameContact(start, nearest) &&
-              !(pin.side !== start.side && this.widthsMatch(start, pin) &&
-                (nearest.side === start.side || !this.widthsMatch(start, nearest)))) continue
+              !(pin.side !== start.side && this.connectionPin(start, pin) &&
+                (nearest.side === start.side || !this.connectionPin(start, nearest)))) continue
         }
         nearest = pin
         distance = d
@@ -1303,7 +1309,7 @@ export class CircuitCanvas {
       return
     }
     d = this.draftForTarget(d, pin)
-    if (!this.widthsMatch(d.start, pin)) {
+    if (!this.connectionPin(d.start, pin)) {
       this.callbacks.message(
         'Pin widths differ (' + d.start.width + ' and ' + pin.width + ' bits). Use a splitter or joiner.',
       )
@@ -1571,14 +1577,17 @@ export class CircuitCanvas {
       let path: Point[]
       let source = draft.start
       let tap = draft.trunk ? draft.path.at(-1) : undefined
-      if (this.hover && this.widthsMatch(draft.start, this.hover)) {
+      const hoverSignal = this.hover && (this.hover.side === 'out' || this.pinValue(source) === undefined
+        ? this.connectionPin(this.hover, source) : this.connectionPin(source, this.hover))
+      if (this.hover && hoverSignal) {
         path = this.pathToPin(draft, this.hover)
-        if (this.hover.side === 'out' || this.pinValue(source) === undefined) source = this.hover
+        source = hoverSignal
       } else {
         const hit = !this.hover && !this.shiftDown && !this.nodeAt(pointer) ? this.wireAt(pointer) : null
         const branch = hit && this.branch(hit)
-        if (branch && this.widthsMatch(branch.start, draft.start)) {
-          source = branch.start
+        const branchSignal = branch && this.connectionPin(branch.start, draft.start)
+        if (branch && branchSignal) {
+          source = branchSignal
           tap = branch.path.at(-1)
           path = this.branchPath(branch, draft)
         } else {

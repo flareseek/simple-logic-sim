@@ -657,6 +657,16 @@ test('lowercase hexadecimal RAM and ROM words beginning with 0b retain their ful
   assert.throws(() => parseMemoryImage('00: 0b1G', 16, 8), /invalid/i)
 })
 
+test('memory accepts unambiguous uppercase prefixes and preserves hex words containing B and X', () => {
+  assert.deepEqual(parseMemoryImage('0: 0XFF\n1: 0B10101010', 8, 2), { 0: '11111111', 1: '10101010' })
+  assert.deepEqual(parseMemoryImage('0: 0X7F\n1: 0B0111111', 7, 2), { 0: '1111111', 1: '0111111' })
+  const words = { 0: '0000XXXX11111111', 1: '0000101100010000' }
+  assert.deepEqual(parseMemoryImage('0: 0XFF\n1: 0B10', 16, 2), words)
+  assert.deepEqual(parseMemoryImage(formatMemoryImage(words, 16, 2), 16, 2), words)
+  assert.throws(() => parseMemoryImage('0: 0X100', 8, 2), /width/i)
+  assert.throws(() => parseMemoryImage('0: 0B100000000', 8, 2), /width/i)
+})
+
 test('resizing a memory image preserves data and rejects loss of nonzero or unknown bits and addresses', () => {
   const node = { ...component('m', 'RAM', 5), addressBits: 8, contents: { 7: '00X11' } }
   assert.deepEqual(resizeMemory(node, 3, 3), { ...node, width: 3, addressBits: 3, contents: { 7: 'X11' } })

@@ -167,5 +167,13 @@ await withBrowser(async (page, _version, origin) => {
     'Undo activated with focus in the inspector reverses the draft before touching older edits');
   await redo.click();
   assert.equal((await saved()).nodes[0].label, 'Temporary label');
+  await el('#component-value').fill('2');
+  await undo.click();
+  await el('#toast.error').waitFor();
+  assert.equal(await el('#component-value').inputValue(), '0');
+  assert.equal(await el('#component-label').inputValue(), 'Temporary label',
+    'Undo dismisses a rejected inspector draft without reverting the preceding component edit');
+  await undo.click();
+  await page.getByTitle('Inspect Edited again', {exact: true}).waitFor();
   console.log('Document history passed input, layout, wiring, saved revisions, and held latch checks.');
 });

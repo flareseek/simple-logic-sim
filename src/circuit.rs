@@ -75,6 +75,13 @@ impl Kind {
         matches!(self, Self::Output | Self::Probe | Self::Led)
     }
 
+    pub(crate) fn is_wiring(self) -> bool {
+        matches!(
+            self,
+            Self::ResolvedNet | Self::Splitter | Self::Joiner | Self::BitExtender
+        )
+    }
+
     fn has_interchangeable_inputs(self) -> bool {
         matches!(
             self,
@@ -411,7 +418,7 @@ pub(crate) struct Circuit {
     pub(crate) owners: Vec<usize>,
     /// Members of the same feedback component share a representative node index.
     pub(crate) feedback: Vec<Option<usize>>,
-    pub(crate) feedback_junctions: HashSet<usize>,
+    pub(crate) feedback_wiring: HashSet<usize>,
     // Output pin -> peers and the conditions that make their feedback paths transparent.
     latch_peers: HashMap<usize, Vec<LatchPeer>>,
     // Feedback pin -> the NAND/NOR output driving the path.
@@ -699,14 +706,14 @@ impl Circuit {
                 }
             },
         );
-        let mut feedback_junctions = HashSet::new();
+        let mut feedback_wiring = HashSet::new();
         if nodes
             .iter()
             .enumerate()
-            .any(|(i, node)| node.kind == Kind::ResolvedNet && feedback[i].is_some())
+            .any(|(i, node)| node.kind.is_wiring() && feedback[i].is_some())
         {
             // A clock pin does not return the new stored word until sampling.
-            // Only combinational cycles require a junction delay of their own.
+            // Only combinational cycles require the wiring to take a timed wave.
             visit_feedback_components(
                 nodes.len(),
                 |i| {
@@ -726,11 +733,11 @@ impl Circuit {
                         .map(|&(sink, _)| sink)
                 },
                 |component| {
-                    feedback_junctions.extend(
+                    feedback_wiring.extend(
                         component
                             .iter()
                             .copied()
-                            .filter(|&i| nodes[i].kind == Kind::ResolvedNet),
+                            .filter(|&i| nodes[i].kind.is_wiring()),
                     )
                 },
             );
@@ -742,7 +749,7 @@ impl Circuit {
             sinks,
             owners,
             feedback,
-            feedback_junctions,
+            feedback_wiring,
             latch_peers,
             latch_sources,
             latch_groups,

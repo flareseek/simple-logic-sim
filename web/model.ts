@@ -194,11 +194,14 @@ export function parseMemoryImage(text: string, width: number, addressBits: numbe
     if (seen.has(address)) throw Error(`${line} contains a duplicate address.`)
     seen.add(address)
 
-    // A complete lowercase-prefixed binary literal takes precedence over bare hex.
-    // A word such as 0bad still has B as a hex digit.
     const raw = match[2]
-    const binary = /^0b[01Xx]+$/.test(raw)
-    const digits = (binary || (raw.startsWith('0x') && raw.length > 2)) ? raw.slice(2) : raw
+    // A leading 0B or 0X can be part of a formatted hex word. If B or X
+    // would exceed the bus, the uppercase prefix is unambiguous.
+    const prefix = raw.slice(0, 2)
+    const radix = (raw.length - 1) * 4 > width ? prefix.toLowerCase() : prefix
+    const suffix = raw.slice(2)
+    const binary = radix === '0b' && /^[01X]+$/i.test(suffix)
+    const digits = binary || (radix === '0x' && suffix.length > 0) ? suffix : raw
     if (!/^[\dA-FX]+$/i.test(digits))
       throw Error(`${line} contains an invalid memory word. Use hex digits, X, or a 0b binary word.`)
     let word: string

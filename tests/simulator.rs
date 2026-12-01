@@ -2698,6 +2698,67 @@ fn shared_clock_wires_preserve_simultaneous_register_sampling() {
 }
 
 #[test]
+fn distributing_a_clock_through_a_bus_keeps_registers_in_step() {
+    let mut run = Run::new(
+        vec![
+            node("clock", "Clock", 1),
+            input("one", "1"),
+            node("pack", "Joiner", 2),
+            node("unpack", "Splitter", 2),
+            node("first", "Register", 1),
+            node("second", "Register", 1),
+        ],
+        vec![
+            wire("clock", 0, "pack", 0),
+            wire("second", 0, "pack", 1),
+            wire("pack", 0, "unpack", 0),
+            wire("clock", 0, "first", 1),
+            wire("unpack", 0, "second", 1),
+            wire("one", 0, "first", 0),
+            wire("first", 0, "second", 0),
+        ],
+    );
+    run.settle(1);
+    for expected in [("1", "0"), ("1", "0"), ("1", "1")] {
+        run.sim.toggle_clocks();
+        assert_eq!(run.settle(1).0["status"], "stable");
+        assert_eq!((run.value("first"), run.value("second")), expected);
+    }
+}
+
+#[test]
+fn extending_a_clock_bus_preserves_edges_on_copied_and_replicated_lanes() {
+    for (mode, clock_pin, lane) in [("zero", 0, 0), ("sign", 0, 127), ("input", 1, 127)] {
+        let mut run = Run::new(
+            vec![
+                input("one", "1"),
+                node("clock", "Clock", 1),
+                extender("extend", 1, 128, mode),
+                node("unpack", "Splitter", 128),
+                node("first", "Register", 1),
+                node("second", "Register", 1),
+            ],
+            vec![
+                wire("clock", 0, "extend", clock_pin),
+                wire("extend", 0, "unpack", 0),
+                wire("clock", 0, "first", 1),
+                wire("unpack", lane, "second", 1),
+                wire("one", 0, "first", 0),
+                wire("first", 0, "second", 0),
+            ],
+        );
+        run.settle(1);
+        run.sim.toggle_clocks();
+        assert_eq!(run.settle(1).0["status"], "stable");
+        assert_eq!(
+            (run.value("first"), run.value("second")),
+            ("1", "0"),
+            "{mode}"
+        );
+    }
+}
+
+#[test]
 fn register_pipeline_samples_old_outputs_in_one_wave_and_honors_enable_clear() {
     let mut run = Run::new(
         vec![

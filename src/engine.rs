@@ -297,11 +297,11 @@ impl Engine {
             for &(sink, _) in &self.circuit.sinks[slot] {
                 if self.circuit.nodes[sink].kind.is_observer() {
                     schedule(sink, &mut self.dirty, &mut self.changes);
-                } else if self.circuit.nodes[sink].kind == Kind::ResolvedNet
-                    && !self.circuit.feedback_junctions.contains(&sink)
+                } else if self.circuit.nodes[sink].kind.is_wiring()
+                    && !self.circuit.feedback_wiring.contains(&sink)
                 {
-                    // Settle physical junctions before gates sample the next wave.
-                    // Junctions on a combinational loop participate in its timed rounds.
+                    // Wire junctions and bus lanes settle before gates sample an edge.
+                    // Wiring on a combinational loop participates in its timed rounds.
                     schedule(sink, &mut self.pending, &mut self.wiring);
                 } else {
                     schedule(sink, &mut self.pending, &mut self.frontier);

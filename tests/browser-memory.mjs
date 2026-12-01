@@ -93,7 +93,7 @@ await withBrowser(async (page, _version, origin) => {
   const ram = await place('RAM', 576, 216);
   await edit('Address Bits', '2');
   ram.addressBits = 2;
-  await image(rom, '0: 2A\n1: C3');
+  await image(rom, '0: 0X2A\n1: 0B11000011');
   await image(ram, '1: 0bc');
   await image(rom, '4: 01', true);
   await connect(address, rom);
@@ -214,5 +214,25 @@ await withBrowser(async (page, _version, origin) => {
   await step();
   await signal('WiredQ', 'X');
   await signal('UnwiredQ', '1');
+
+  await open({
+    ...documentWith('Register pipeline with a bus clock', [
+      clock, node('Data', 'Input', 96, 120, 8, {value: '10100101'}),
+      node('Pack', 'Joiner', 300, 384, 2), node('Unpack', 'Splitter', 528, 384, 2),
+      node('First', 'Register', 312, 120, 8), node('Second', 'Register', 552, 120, 8),
+      node('Q1', 'Probe', 816, 120), node('Q2', 'Probe', 816, 384),
+    ]),
+    wires: [
+      wire('Clock', 'Pack'), wire('Pack', 'Unpack'), wire('Clock', 'First', 1), wire('Unpack', 'Second', 1),
+      wire('Data', 'First'), wire('First', 'Second'), wire('First', 'Q1'), wire('Second', 'Q2'),
+    ],
+  });
+  await step();
+  await signal('Q1', '10100101');
+  assert.equal(await page.locator('[data-signal="Q2"]').textContent(), '00000000',
+    'the clock bus delivers the same rising edge to both pipeline stages');
+  await step();
+  await step();
+  await signal('Q2', '10100101');
   console.log('Memory palette passed canvas-wired JK and register edges, asynchronous clear, ROM programming, RAM writes, independent addresses, image validation and file round trips.');
 });
