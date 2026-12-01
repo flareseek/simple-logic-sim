@@ -222,6 +222,99 @@ fn editing_bit_extender_fill_preserves_existing_loops_and_resets_new_ones() {
 }
 
 #[test]
+fn changing_extension_fill_preserves_a_latch_behind_a_canceled_return_only() {
+    for (kind, parity, asserted, neutral) in [("NOR", "XOR", "1", "0"), ("NAND", "XNOR", "0", "1")]
+    {
+        for (arity, oscillating, pending_reset) in [
+            (2, false, false),
+            (3, false, false),
+            (2, true, false),
+            (2, false, true),
+        ] {
+            let mut nodes = vec![
+                input("s", asserted),
+                input("r", neutral),
+                gate("q", kind, 1, 3),
+                node("nq", kind, 1),
+                extender("ext", 1, 2, "zero"),
+                node("split", "Splitter", 2),
+                gate("control", parity, 1, arity),
+                input("enable", "0"),
+                node("ring", "NAND", 1),
+            ];
+            let mut wires = vec![
+                wire("r", 0, "q", 0),
+                wire("nq", 0, "q", 1),
+                wire("control", 0, "q", 2),
+                wire("s", 0, "nq", 0),
+                wire("q", 0, "nq", 1),
+                wire("q", 0, "ext", 0),
+                wire("ext", 0, "split", 0),
+                wire("enable", 0, "ring", 0),
+                wire("ring", 0, "ring", 1),
+            ];
+            wires.extend((0..usize::from(arity)).map(|pin| wire("split", 1, "control", pin)));
+            let mut run = Run::new(nodes.clone(), wires.clone());
+            run.settle(1);
+            run.set("s", neutral);
+            run.settle(1);
+            assert_eq!((run.value("q"), run.value("nq")), (asserted, neutral));
+            nodes[0]["value"] = json!(neutral);
+            if oscillating {
+                run.set("enable", "1");
+                nodes[7]["value"] = json!("1");
+                assert_eq!(run.settle(1).0["status"], "oscillating");
+            }
+            if pending_reset {
+                run.set("r", "X");
+                nodes[1]["value"] = json!("X");
+            }
+            nodes[4]["extensionType"] = json!("sign");
+            run.sim = run
+                .sim
+                .edited(&json!({"nodes": nodes, "wires": wires}).to_string())
+                .unwrap();
+            assert_eq!(
+                run.settle(1).0["status"],
+                if oscillating { "oscillating" } else { "stable" }
+            );
+            let expected = if arity == 2 && !pending_reset {
+                (asserted, neutral)
+            } else {
+                ("X", "X")
+            };
+            assert_eq!(
+                (run.value("q"), run.value("nq")),
+                expected,
+                "{kind}, {arity} inputs"
+            );
+        }
+    }
+    // With no prior stored bit, a newly closed XOR loop still starts unknown.
+    let mut nodes = vec![
+        extender("ext", 1, 2, "zero"),
+        node("split", "Splitter", 2),
+        node("q", "XOR", 1),
+    ];
+    let wires = vec![
+        wire("ext", 0, "split", 0),
+        wire("split", 1, "q", 0),
+        wire("split", 1, "q", 1),
+        wire("q", 0, "ext", 0),
+    ];
+    let mut run = Run::new(nodes.clone(), wires.clone());
+    run.settle(1);
+    assert_eq!(run.value("q"), "0");
+    nodes[0]["extensionType"] = json!("sign");
+    run.sim = run
+        .sim
+        .edited(&json!({"nodes": nodes, "wires": wires}).to_string())
+        .unwrap();
+    assert_eq!(run.settle(1).0["status"], "stable");
+    assert_eq!(run.value("q"), "X");
+}
+
+#[test]
 fn led_pixels_observe_the_driving_bit_in_the_same_wave() {
     let nodes = vec![
         input("source", "0"),
@@ -707,6 +800,50 @@ fn wiring_a_latch_output_to_a_second_peer_input_keeps_the_stored_bit() {
             .unwrap();
         assert_eq!(run.settle(1).0["status"], "stable");
         assert_eq!((run.value("q"), run.value("nq")), (asserted, neutral));
+    }
+}
+
+#[test]
+fn repeating_a_parity_feedback_input_in_pairs_preserves_the_stored_bit() {
+    for (parity, neutral) in [("XOR", "0"), ("XNOR", "1")] {
+        let mut nodes = vec![
+            input("set", "1"),
+            input("neutral", neutral),
+            input("zero", "0"),
+            node("hold", "OR", 1),
+            gate("feedback", parity, 1, 4),
+        ];
+        let mut wires = vec![
+            wire("set", 0, "hold", 0),
+            wire("feedback", 0, "hold", 1),
+            wire("hold", 0, "feedback", 0),
+            wire("neutral", 0, "feedback", 1),
+            wire("zero", 0, "feedback", 2),
+            wire("zero", 0, "feedback", 3),
+        ];
+        let mut run = Run::new(nodes.clone(), wires.clone());
+        run.settle(1);
+        run.set("set", "0");
+        run.settle(1);
+        assert_eq!(run.value("hold"), "1");
+        nodes[0]["value"] = json!("0");
+
+        // Retarget one tunnel that drives both spare pins to the held bus.
+        // Q XOR Q XOR Q has the same value and certainty as Q.
+        for driver in ["hold", "zero"] {
+            wires[4] = wire(driver, 0, "feedback", 2);
+            wires[5] = wire(driver, 0, "feedback", 3);
+            run.sim = run
+                .sim
+                .edited(&json!({"nodes": nodes, "wires": wires}).to_string())
+                .unwrap();
+            assert_eq!(run.settle(1).0["status"], "stable");
+            assert_eq!(
+                (run.value("hold"), run.value("feedback")),
+                ("1", "1"),
+                "{parity}"
+            );
+        }
     }
 }
 

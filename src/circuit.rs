@@ -73,19 +73,24 @@ impl Kind {
         if !self.is_gate() {
             return false;
         }
-        // Gate pins are interchangeable. Repeating a driver also leaves AND
-        // and OR (including their inverted forms) unchanged, even for X.
-        let normalize = |mut drivers: Vec<T>| {
+        // Gate pins are interchangeable. A repeated driver is idempotent for
+        // AND/OR. For XOR/XNOR, adding a pair to an existing driver also
+        // preserves its parity and its contribution when it is unknown.
+        let sorted = |mut drivers: Vec<T>| {
             drivers.sort_unstable();
-            if matches!(self, Self::And | Self::Nand | Self::Or | Self::Nor) {
-                drivers.dedup();
-            }
             drivers
         };
-        let mut existing = normalize(before.map(|(_, driver)| driver).collect()).into_iter();
-        normalize(after.map(|(_, driver)| driver).collect())
-            .into_iter()
-            .all(|driver| existing.any(|old| old == driver))
+        let before = sorted(before.map(|(_, driver)| driver).collect());
+        let after = sorted(after.map(|(_, driver)| driver).collect());
+        let mut existing = before.chunk_by(|a, b| a == b);
+        after.chunk_by(|a, b| a == b).all(|drivers| {
+            existing.any(|old| {
+                old[0] == drivers[0]
+                    && (!matches!(self, Self::Xor | Self::Xnor)
+                        || drivers.len() <= old.len()
+                        || drivers.len() % 2 == old.len() % 2)
+            })
+        })
     }
 
     fn inputs(
@@ -619,6 +624,19 @@ impl Circuit {
                 }
             }
         }
+        let mut candidates = HashSet::new();
+        for (i, node) in self.nodes.iter().enumerate() {
+            if !matches!(node.kind, Kind::Xor | Kind::Xnor)
+                || !self.feedback[i].is_some_and(|group| changed[group])
+            {
+                continue;
+            }
+            for &slot in node.inputs.iter().flatten() {
+                if node.cancels_known_driver(slot) {
+                    candidates.insert((i, slot));
+                }
+            }
+        }
         // Uniform wiring can reset the whole changed component without
         // expanding wide buses if no source blocks an internal path.
         let uses_mapped_lanes = |c: &Circuit, groups: &[bool]| {
@@ -628,6 +646,7 @@ impl Circuit {
             })
         };
         if blocked.is_empty()
+            && candidates.is_empty()
             && !uses_mapped_lanes(self, &changed)
             && !uses_mapped_lanes(previous, &old_groups)
         {
@@ -654,9 +673,11 @@ impl Circuit {
             let i = self.owners[slot];
             retained[i].map(|j| (previous.nodes[j].first + (slot - self.nodes[i].first), bit))
         };
-        self.visit_feedback_lanes(&new_bits, &|_, _, _| true, |cycle| {
+        let cycle_is_retained = |cycle: &[(usize, usize)],
+                                 active_input: &dyn Fn(usize, usize, usize) -> bool,
+                                 require_active_before: bool| {
             let members: HashSet<_> = cycle.iter().copied().collect();
-            let retained_feedback = cycle.iter().all(|&(slot, bit)| {
+            cycle.iter().all(|&(slot, bit)| {
                 let Some((prior_slot, prior_bit)) = old_lane(slot, bit) else {
                     return false;
                 };
@@ -665,17 +686,77 @@ impl Circuit {
                 };
                 let before = previous
                     .lane_inputs(prior_slot, prior_bit)
-                    .filter(|(_, s, b)| old_cycles.get(&(*s, *b)) == Some(group))
+                    .filter(|&(_, s, b)| {
+                        old_cycles.get(&(s, b)) == Some(group)
+                            && (!require_active_before
+                                || !previous.nodes[previous.owners[prior_slot]]
+                                    .cancels_known_driver(s))
+                    })
                     .map(|(pin, s, b)| (pin, Some((s, b))));
                 let after = self
                     .lane_inputs(slot, bit)
+                    .filter(|&(_, s, b)| active_input(self.owners[slot], s, b))
                     .filter(|(_, s, b)| members.contains(&(*s, *b)))
                     .map(|(pin, s, b)| (pin, old_lane(s, b)));
                 self.nodes[self.owners[slot]]
                     .kind
                     .has_no_new_feedback_inputs(before, after)
+            })
+        };
+        // An adapter can start copying a held bit onto two parity inputs.
+        // Identify the storage that survives independently of such returns.
+        // Only its known lanes may justify cancellation during a live edit.
+        let mut canceled = HashSet::new();
+        if !candidates.is_empty() && !old_cycles.is_empty() {
+            let mut unsettled = old_pending.to_vec();
+            if unsettled.contains(&true) {
+                previous.mark_downstream(&mut unsettled);
+            }
+            let was_known = |slot, bit| {
+                old_lane(slot, bit).is_some_and(|(s, b)| {
+                    !unsettled[previous.owners[s]] && old_levels[s].known & (1u128 << b) != 0
+                })
+            };
+            let active = |sink, driver, bit| {
+                !candidates.contains(&(sink, driver)) || !was_known(driver, bit)
+            };
+            let mut anchors = HashSet::new();
+            let mut unstable_groups = HashSet::new();
+            self.visit_feedback_lanes(&new_bits, &active, |cycle| {
+                if cycle_is_retained(cycle, &active, true) {
+                    anchors.extend(cycle.iter().copied().filter(|&(s, b)| was_known(s, b)));
+                } else {
+                    unstable_groups.insert(self.feedback[self.owners[cycle[0].0]]);
+                }
             });
-            if !retained_feedback {
+            for (sink, driver) in candidates {
+                if unstable_groups.contains(&self.feedback[sink]) {
+                    continue;
+                }
+                let width = self.nodes[self.owners[driver]].output_width();
+                for bit in 0..usize::from(width) {
+                    let mut lane = (driver, bit);
+                    let mut seen = HashSet::new();
+                    while was_known(lane.0, lane.1) && seen.insert(lane) {
+                        if anchors.contains(&lane) {
+                            canceled.insert((sink, driver, bit));
+                            break;
+                        }
+                        let node = &self.nodes[self.owners[lane.0]];
+                        if !matches!(node.kind, Kind::Joiner | Kind::Splitter | Kind::BitExtender) {
+                            break;
+                        }
+                        let Some((_, s, b)) = self.lane_inputs(lane.0, lane.1).next() else {
+                            break;
+                        };
+                        lane = (s, b);
+                    }
+                }
+            }
+        }
+        let active = |sink, driver, bit| !canceled.contains(&(sink, driver, bit));
+        self.visit_feedback_lanes(&new_bits, &active, |cycle| {
+            if !cycle_is_retained(cycle, &active, false) {
                 for &(slot, bit) in cycle {
                     levels[slot].known &= !(1 << bit);
                     levels[slot].ones &= !(1 << bit);
