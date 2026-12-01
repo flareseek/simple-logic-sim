@@ -1,4 +1,5 @@
 use crate::circuit::{Circuit, ExtensionType, Kind};
+use crate::memory::{Sampling, StorageUpdate};
 use crate::signal::Signal;
 use serde::Serialize;
 use serde::ser::{SerializeMap, Serializer};
@@ -13,6 +14,9 @@ struct Checkpoint {
     different: usize,
     changed_bits: Vec<u128>,
     changed_known: HashMap<usize, u128>,
+    // Only hidden cells that currently differ from their checkpoint value.
+    // None identifies a clock observation and Some(address) a stored word.
+    storage: HashMap<(usize, Option<u32>), Signal>,
     period_limit: u64,
     age: u64,
 }
@@ -26,10 +30,20 @@ impl Checkpoint {
             different: 0,
             changed_bits: vec![0; levels.len()],
             changed_known: HashMap::new(),
+            storage: HashMap::new(),
             period_limit,
             age: 0,
         }
     }
+    fn storage_write(&mut self, i: usize, address: Option<u32>, old: Signal, new: Signal) {
+        if old != new {
+            let key = (i, address);
+            if *self.storage.entry(key).or_insert(old) == new {
+                self.storage.remove(&key);
+            }
+        }
+    }
+
     fn write(&mut self, slot: usize, old: Signal, new: Signal) {
         let known = old.known ^ new.known;
         self.changed_bits[slot] |= known | (old.bits ^ new.bits);
@@ -60,6 +74,8 @@ pub(crate) struct Engine {
     frontier: Vec<usize>,
     cursor: usize,
     staged: Vec<(usize, Signal)>,
+    storage_updates: Vec<(usize, StorageUpdate)>,
+    sampling: Sampling,
     dirty: Vec<bool>,
     changes: Vec<usize>,
     checkpoint: Option<Checkpoint>,
@@ -77,12 +93,23 @@ impl Engine {
                 matches!(
                     n.kind,
                     Kind::Input | Kind::Clock | Kind::Transistor | Kind::ResolvedNet
-                ) || (n.kind == Kind::BitExtender
-                    && n.width > n.input_width
-                    && matches!(n.extension_type, ExtensionType::Zero | ExtensionType::One))
+                ) || n.storage.is_some()
+                    || (n.kind == Kind::BitExtender
+                        && n.width > n.input_width
+                        && matches!(n.extension_type, ExtensionType::Zero | ExtensionType::One))
             })
             .map(|(i, _)| i)
             .collect();
+        let sampling = if frontier.iter().any(|&i| {
+            matches!(
+                circuit.nodes[i].kind,
+                Kind::FlipFlop | Kind::Register | Kind::Ram
+            )
+        }) {
+            Sampling::Hold
+        } else {
+            Sampling::Running
+        };
         let mut pending = vec![false; n];
         for &i in &frontier {
             pending[i] = true;
@@ -95,6 +122,8 @@ impl Engine {
             frontier,
             cursor: 0,
             staged: Vec::new(),
+            storage_updates: Vec::new(),
+            sampling,
             dirty: vec![true; n],
             changes: (0..n).collect(),
             checkpoint: None,
@@ -107,6 +136,20 @@ impl Engine {
         next.clock = self.clock;
         for &i in &next.circuit.clocks {
             next.circuit.nodes[i].source = self.clock;
+        }
+        for node in &mut next.circuit.nodes {
+            if let Some(storage) = &mut node.storage
+                && let Some(&j) = self.circuit.by_id.get(&node.id)
+            {
+                let old = &self.circuit.nodes[j];
+                if node.kind == old.kind
+                    && node.width == old.width
+                    && node.input_width == old.input_width
+                    && node.flip_flop_type == old.flip_flop_type
+                {
+                    storage.restore(old.storage.as_ref().expect("storage component"));
+                }
+            }
         }
         next.circuit
             .restore_levels(&self.circuit, &self.levels, &self.pending, &mut next.levels);
@@ -122,6 +165,8 @@ impl Engine {
         // between two budget slices equivalent to applying it at the boundary.
         self.cursor = 0;
         self.staged.clear();
+        self.storage_updates.clear();
+        self.sampling = Sampling::Running;
         self.checkpoint = None;
         self.loop_nodes.clear();
     }
@@ -166,14 +211,18 @@ impl Engine {
             }
             let i = self.frontier[self.cursor];
             let node = &self.circuit.nodes[i];
-            node.evaluate(
+            let update = node.evaluate(
                 |slot| self.levels[slot],
+                self.sampling,
                 |slot, new| {
                     if self.levels[slot] != new {
                         self.staged.push((slot, new));
                     }
                 },
             );
+            if let Some(update) = update {
+                self.storage_updates.push((i, update));
+            }
             evaluated += u32::from(node.kind.is_gate());
             self.cursor += 1;
             if self.cursor == self.frontier.len() {
@@ -201,6 +250,17 @@ impl Engine {
             self.pending[i] = false;
         }
         self.cursor = 0;
+        for (i, change) in self.storage_updates.drain(..) {
+            let node = &mut self.circuit.nodes[i];
+            let storage = node.storage.as_mut().expect("storage component");
+            if let Some(c) = &mut self.checkpoint {
+                c.storage_write(i, None, storage.clock, change.clock);
+                if let Some((address, value)) = change.write {
+                    c.storage_write(i, Some(address), storage.word(address, node.width), value);
+                }
+            }
+            storage.commit(change, node.width);
+        }
         for (slot, new) in self.staged.drain(..) {
             if self.levels[slot] == new {
                 continue;
@@ -220,6 +280,39 @@ impl Engine {
             }
         }
         self.check_feedback();
+        if self.sampling != Sampling::Running
+            && (self.frontier.is_empty() || !self.loop_nodes.is_empty())
+        {
+            self.finish_baseline();
+        }
+    }
+
+    fn finish_baseline(&mut self) {
+        // All combinational paths have settled (or completed a cycle). A newly
+        // connected low clear must never erase a held word via a temporary X.
+        let mut apply_clears = false;
+        if self.sampling == Sampling::Hold {
+            for (i, node) in self.circuit.nodes.iter().enumerate() {
+                let pin = match node.kind {
+                    Kind::FlipFlop => 2,
+                    Kind::Register => 3,
+                    _ => continue,
+                };
+                if node.inputs[pin].is_some_and(|s| self.levels[s] != Signal::ZERO) {
+                    schedule(i, &mut self.pending, &mut self.frontier);
+                    apply_clears = true;
+                }
+            }
+        }
+        self.sampling = if apply_clears {
+            Sampling::ApplyClears
+        } else {
+            Sampling::Running
+        };
+        // A repeat in the preceding sampling mode is not evidence of a repeat
+        // after enabling clear or capture. Resume the frontier in that case.
+        self.checkpoint = None;
+        self.loop_nodes.clear();
     }
 
     fn check_feedback(&mut self) {
@@ -237,6 +330,7 @@ impl Engine {
         if let Some(c) = &mut self.checkpoint {
             c.age += 1;
             if c.different == 0
+                && c.storage.is_empty()
                 && c.count == self.frontier.len()
                 && self.frontier.iter().all(|&i| c.pending[i])
             {

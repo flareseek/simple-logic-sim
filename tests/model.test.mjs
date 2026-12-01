@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import {
   validateDocument, normalizeValue, connectPins, moveComponents, pinWidths, resizeComponent, rotateComponents,
   topology, defaultComponentProperties, setTransistorType, setGateLocation, resolvedDrainSignals,
+  formatMemoryImage, parseMemoryImage, resizeMemory,
 } from '../web/model.ts'
 
 const component = (id, kind, width = 1) => ({
@@ -498,4 +499,96 @@ test('ordinary inputs retain their one-wire rule when their existing wire comes 
       assert.equal(compiled.wires.some(w => w.from.node === 's' && w.to.node === 'q2'), powered)
     }
   }
+})
+
+test('memory components expose their data and control pins and preserve their engine configuration', () => {
+  const cases = [
+    ['Flip-Flop', { width: 1, flipFlopType: 'd' }, [1, 1, 1], [1, 1]],
+    ['Register', { width: 8 }, [8, 1, 1, 1], [8]],
+    ['RAM', { width: 8, addressBits: 8 }, [8, 8, 1, 1], [8]],
+    ['ROM', { width: 8, addressBits: 8 }, [8], [8]],
+  ]
+  for (const [kind, properties, inputs, outputs] of cases) {
+    assert.deepEqual(defaultComponentProperties(kind), properties)
+    const node = { ...component('m', kind), ...properties }
+    const saved = validateDocument({ ...circuit(), nodes: [node] })
+    assert.deepEqual(saved.nodes, [node])
+    assert.deepEqual(pinWidths(saved.nodes[0], 'to'), inputs)
+    assert.deepEqual(pinWidths(saved.nodes[0], 'from'), outputs)
+    assert.deepEqual(topology(saved).nodes, [{ id: 'm', kind, ...properties }])
+  }
+  for (const kind of ['RAM', 'ROM']) {
+    const node = { ...component('m', kind, 128), addressBits: 24, contents: { 16777215: 'X'.repeat(128) } }
+    const doc = validateDocument({ ...circuit(), nodes: [node] })
+    assert.deepEqual(validateDocument(JSON.parse(JSON.stringify(doc))), doc)
+    assert.deepEqual(pinWidths(doc.nodes[0], 'to'), kind === 'RAM' ? [24, 128, 1, 1] : [24])
+    assert.deepEqual(topology(doc).nodes, [{ id: 'm', kind, width: 128, addressBits: 24, contents: node.contents }])
+  }
+})
+
+test('flip-flop mode preserves existing control pins and protects a connected second data input', () => {
+  for (const flipFlopType of ['jk', 'sr']) {
+    const node = { ...component('m', 'Flip-Flop'), flipFlopType }
+    const doc = { ...circuit(), nodes: [node, component('i', 'Input'), component('qbar', 'Output')],
+      wires: [line('i', 'm', 0, 3), line('m', 'qbar', 1)] }
+    const saved = validateDocument(doc)
+    assert.deepEqual(saved, doc)
+    assert.deepEqual(pinWidths(node, 'to'), [1, 1, 1, 1])
+    assert.deepEqual(topology(doc).wires[1].from, endpoint('m', 1))
+    for (const flipFlopType of ['d', 't'])
+      assert.throws(() => validateDocument({ ...doc, nodes: [{ ...node, flipFlopType }, ...doc.nodes.slice(1)] }), /pin/i)
+  }
+  const defaulted = validateDocument({ ...circuit(), nodes: [component('m', 'Flip-Flop'), component('r', 'RAM', 8)] })
+  assert.equal(defaulted.nodes[0].flipFlopType, 'd')
+  assert.equal(defaulted.nodes[1].addressBits, 8)
+})
+
+test('memory file properties reject malformed images and incompatible component kinds', () => {
+  const check = (kind, width, props) => validateDocument({ ...circuit(), nodes: [{ ...component('m', kind, width), ...props }] })
+  for (const props of [{ addressBits: 0 }, { addressBits: 25 }, { addressBits: null }, { addressBits: 2.2 }])
+    assert.throws(() => check('RAM', 3, props), /address/i)
+  for (const contents of [null, [], '100', { 0: 1 }, { 0: '01' }, { 0: '01Z' }, { 0: '0x1' },
+    { '01': '001' }, { '-1': '001' }, { 'A': '001' }, { 4: '001' }])
+    assert.throws(() => check('ROM', 3, { addressBits: 2, contents }), /contents|address|word/i)
+  for (const kind of ['Register', 'Flip-Flop', 'AND']) {
+    assert.throws(() => check(kind, 1, { contents: {} }), /contents/i)
+    assert.throws(() => check(kind, 1, { addressBits: 4 }), /address/i)
+  }
+  assert.throws(() => check('Flip-Flop', 2, {}), /width|bit/i)
+  assert.throws(() => check('Flip-Flop', 1, { flipFlopType: 'invalid' }), /flip-flop/i)
+  assert.throws(() => check('Flip-Flop', 1, { flipFlopType: null }), /flip-flop/i)
+  assert.throws(() => check('Register', 1, { flipFlopType: 'd' }), /flip-flop/i)
+  assert.deepEqual(check('RAM', 3, { contents: { 0: '000', 1: '0X1' } }).nodes[0].contents, { 1: '0X1' })
+})
+
+test('sparse memory editor round trips hex words, partial unknown bits and wide addresses', () => {
+  const words = { 2: '1010XXXX', 10: '010X0011', 15: '00101010', 16: '00001011', 17: '0000XXXX' }
+  const text = '02: AX\n0A: 0b010X0011\n0F: 2A\n10: 0B\n11: 0X'
+  assert.deepEqual(parseMemoryImage(text + '\n00: 00\n', 8, 8), words)
+  assert.equal(formatMemoryImage(words, 8, 8), text)
+  const wide = { 16777215: '1'.padEnd(127, '0') + 'X' }
+  assert.deepEqual(parseMemoryImage(formatMemoryImage(wide, 128, 24), 128, 24), wide)
+  const odd = { 0: 'X0001', 1: '01111' }
+  assert.deepEqual(parseMemoryImage(formatMemoryImage(odd, 5, 3), 5, 3), odd)
+  assert.equal(formatMemoryImage(undefined, 8, 8), '')
+})
+
+test('memory editor reports duplicate addresses, invalid rows, and oversized words without truncation', () => {
+  for (const [text, reason] of [
+    ['0: 0\n00: 1', /duplicate|twice/i], ['4: 01', /address/i], ['0: 04', /width|bits/i],
+    ['0: 0bX00', /width|bits/i], ['0: Z', /word|hex|digits/i], ['bad row', /row|line/i],
+    ['-1: 0', /row|line|address/i],
+  ]) assert.throws(() => parseMemoryImage(text, 2, 2), reason)
+  assert.deepEqual(parseMemoryImage('1: 03', 2, 2), { 1: '11' })
+})
+
+test('resizing a memory image preserves data and rejects loss of nonzero or unknown bits and addresses', () => {
+  const node = { ...component('m', 'RAM', 5), addressBits: 8, contents: { 7: '00X11' } }
+  assert.deepEqual(resizeMemory(node, 3, 3), { ...node, width: 3, addressBits: 3, contents: { 7: 'X11' } })
+  assert.deepEqual(resizeMemory(node, 7, 10), { ...node, width: 7, addressBits: 10, contents: { 7: '0000X11' } })
+  assert.throws(() => resizeMemory(node, 2, 3), /width|bits/i)
+  assert.throws(() => resizeMemory(node, 5, 2), /address/i)
+  assert.throws(() => resizeMemory(node, 0, 3), /width|bits/i)
+  assert.throws(() => resizeMemory(node, 5, 25), /address/i)
+  assert.deepEqual(node.contents, { 7: '00X11' })
 })

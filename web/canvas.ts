@@ -7,6 +7,8 @@ import {
   same,
   compact,
   componentBounds,
+  isMemory,
+  symbolFootprint,
   selectionBounds,
   selectionHalfHeight,
   selectionHalfWidth,
@@ -96,6 +98,7 @@ function elbow(a: Point, b: Point, axis: 'h' | 'v'): Point {
 }
 
 function bodyBounds(node: Component, halfWidth: number): Bounds {
+  if (isMemory(node.kind)) return symbolFootprint(node)
   if (node.kind === 'LED') return componentBounds(node, LED_SIDE / 2)
   if (node.kind === 'Tunnel') {
     const { halfLength, halfHeight } = tunnelShape(node)
@@ -1333,7 +1336,7 @@ export class CircuitCanvas {
       const { x, y } = this.viewportPoint(node)
       return [Math.round(x - side / 2), Math.round(y - side / 2), side, side]
     }
-    const box = componentBounds(node, 40)
+    const box = isMemory(node.kind) ? symbolFootprint(node) : componentBounds(node, 40)
     return [this.origin.x + box.left * this.scale, this.origin.y + box.top * this.scale,
       Math.max(1, (box.right - box.left) * this.scale), Math.max(1, (box.bottom - box.top) * this.scale)]
   }

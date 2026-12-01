@@ -43,6 +43,51 @@ await withBrowser(async (page, _version, origin) => {
   })
   assert.deepEqual(wideReadouts.slice(0, 1), [], 'wide bus readouts fit the component or its output pin')
 
+  const memoryPaint = await page.evaluate(async () => {
+    const { drawNode } = await import('/web/canvas-symbols.ts')
+    const { pins } = await import('/web/canvas-geometry.ts')
+    const { icon } = await import('/web/icons.ts')
+    const cases = [
+      ['Flip-Flop', 'd', ['D', 'CLK', 'CLR', 'Q', '/Q']],
+      ['Flip-Flop', 't', ['T', 'CLK', 'CLR', 'Q', '/Q']],
+      ['Flip-Flop', 'jk', ['J', 'CLK', 'CLR', 'K', 'Q', '/Q']],
+      ['Flip-Flop', 'sr', ['S', 'CLK', 'CLR', 'R', 'Q', '/Q']],
+      ['Register', undefined, ['D', 'CLK', 'EN', 'CLR', 'Q']],
+      ['RAM', undefined, ['A', 'D', 'CLK', 'WE', 'Q']],
+      ['ROM', undefined, ['A', 'D']],
+    ]
+    const icons = ['Flip-Flop', 'Register', 'RAM', 'ROM'].map(kind => icon(kind))
+    if (icons.includes(icon('missing')) || new Set(icons).size !== 4) return 'Memory palette symbols missing'
+    for (const [kind, flipFlopType, labels] of cases) {
+      for (const rotation of [0, 90, 180, 270]) {
+        const node = { id: 'm', label: 'Memory with a long caption', x: 180, y: 180, kind, flipFlopType,
+          width: kind === 'Flip-Flop' ? 1 : 128, addressBits: 12, rotation }
+        const ends = pins(node), ctx = new OffscreenCanvas(360, 360).getContext('2d')
+        const boxes = []
+        ctx.fillText = (text, x, y, maxWidth = Infinity) => {
+          const t = ctx.getTransform(), ink = ctx.measureText(text), scale = Math.min(1, maxWidth / ink.width)
+          const center = t.transformPoint({ x, y })
+          boxes.push({ text, upright: Math.abs(t.b) < 0.001 && t.a > 0,
+            left: center.x - ink.actualBoundingBoxLeft * scale, right: center.x + ink.actualBoundingBoxRight * scale,
+            top: center.y - ink.actualBoundingBoxAscent, bottom: center.y + ink.actualBoundingBoxDescent })
+        }
+        drawNode(ctx, node, ends, kind === 'Flip-Flop' ? ['0', '1'] : ['1'.repeat(128)], true, false, null)
+        for (const [i, label] of labels.entries()) {
+          const box = boxes.find(b => b.text === label), pin = ends[i]
+          if (!box?.upright || Math.hypot((box.left + box.right) / 2 - pin.x, (box.top + box.bottom) / 2 - pin.y) > 42)
+            return { kind, rotation, label, box, pin }
+        }
+        for (const [i, a] of boxes.entries()) {
+          const collision = boxes.slice(i + 1).find(b =>
+            a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top)
+          if (collision) return { kind, rotation, a, collision }
+        }
+      }
+    }
+    return null
+  })
+  assert.equal(memoryPaint, null, 'memory pin labels stay upright at their pins and clear of the caption and 128-bit readout')
+
   const signalColors = await page.evaluate(async () => {
     const { signalColor, ledColor } = await import('/web/canvas-symbols.ts')
     return { wires: ['0', '1', 'X', 'Z'].map(signalColor), mixed: signalColor('Z10'),

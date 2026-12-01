@@ -3,6 +3,7 @@
 //! each budgeted advance commits complete, synchronous propagation rounds.
 mod circuit;
 mod engine;
+mod memory;
 mod signal;
 
 use circuit::Circuit;

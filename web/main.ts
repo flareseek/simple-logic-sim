@@ -2,11 +2,13 @@ import './style.css'
 import { CircuitCanvas, type CanvasMenuTarget } from './canvas'
 import { closeCanvasMenu, openCanvasMenu, type MenuAction } from './context-menu'
 import { icon } from './icons'
+import { memoryDialog, openMemoryEditor } from './memory-editor'
 import { exampleDocument } from './examples'
 import {
-  BIT_EXTENDER_DEFAULTS, TRANSISTOR_DEFAULTS, connectPins, defaultComponentProperties, emptyCircuit, extensionTypes, kinds,
-  MAX_DATA_BITS, MAX_GATE_INPUTS, MAX_SIZE_PERCENT, MIN_SIZE_PERCENT, moveComponents,
-  normalizeValue, pinWidths, rebasePoint, resizeComponent, resolvedDrainSignals, rotateComponents,
+  BIT_EXTENDER_DEFAULTS, MEMORY_DEFAULTS, TRANSISTOR_DEFAULTS,
+  MAX_ADDRESS_BITS, MAX_DATA_BITS, MAX_GATE_INPUTS, MAX_SIZE_PERCENT, MIN_SIZE_PERCENT,
+  connectPins, defaultComponentProperties, emptyCircuit, extensionTypes, flipFlopTypes, kinds, moveComponents,
+  normalizeValue, pinWidths, rebasePoint, resizeComponent, resizeMemory, resolvedDrainSignals, rotateComponents,
   setGateLocation, setTransistorType, supportsInputCount, topology, validateDocument,
 } from './model'
 import type { Component, CircuitDocument, Kind, Point } from './model'
@@ -312,6 +314,7 @@ const groups: [string, Kind[]][] = [
   ['Inputs & outputs', ['Input', 'Output', 'Clock', 'Probe', 'LED']],
   ['Logic gates', ['AND', 'OR', 'NOT', 'NAND', 'NOR', 'XOR', 'XNOR']],
   ['Wiring & bus tools', ['Tunnel', 'Splitter', 'Joiner', 'Bit Extender', 'Transistor']],
+  ['Memory', ['Flip-Flop', 'Register', 'RAM', 'ROM']],
 ]
 function renderPalette() {
   const query = el<HTMLInputElement>('search').value.toLowerCase().trim()
@@ -361,22 +364,24 @@ function setComponentSize(id: string, percent: number, center?: Point) {
   })
 }
 
-function editPinConfiguration(id: string, property: 'width' | 'inputWidth' | 'inputCount', value: number) {
+function editPinConfiguration(id: string, property: 'width' | 'inputWidth' | 'inputCount' | 'addressBits', value: number) {
   void editCurrentDocument(async () => {
     const node = doc.nodes.find(item => item.id === id)
     if (!node) return
     const isWidth = property !== 'inputCount'
     const minimum = isWidth ? 1 : 2
-    const maximum = isWidth ? MAX_DATA_BITS : MAX_GATE_INPUTS
+    const maximum = property === 'addressBits' ? MAX_ADDRESS_BITS : isWidth ? MAX_DATA_BITS : MAX_GATE_INPUTS
     if (!Number.isInteger(value) || value < minimum || value > maximum) {
       const label = {
+        addressBits: 'Address Bits',
         inputWidth: 'Input Bits',
         width: node.kind === 'Bit Extender' ? 'Output Bits' : 'Data Bits',
         inputCount: 'Number of Inputs',
       }[property]
       throw Error(`${label} must be an integer from ${minimum} to ${maximum}.`)
     }
-    const current = node[property] ?? (property === 'inputWidth' ? BIT_EXTENDER_DEFAULTS.inputWidth : 2)
+    const current = node[property] ?? (property === 'addressBits' ? MEMORY_DEFAULTS.addressBits :
+      property === 'inputWidth' ? BIT_EXTENDER_DEFAULTS.inputWidth : 2)
     if (current === value) {
       renderProperties()
       return
@@ -385,7 +390,10 @@ function editPinConfiguration(id: string, property: 'width' | 'inputWidth' | 'in
       const removed = doc.wires.find(wire => wire.to.node === id && wire.to.pin >= value)
       if (removed) throw Error(`Disconnect input ${removed.to.pin + 1} before reducing Number of Inputs.`)
     }
-    const updated = { ...node, [property]: value }
+    const updated = node.kind === 'RAM' || node.kind === 'ROM'
+      ? resizeMemory(node, property === 'width' ? value : node.width,
+        property === 'addressBits' ? value : node.addressBits ?? MEMORY_DEFAULTS.addressBits)
+      : { ...node, [property]: value }
     if (property === 'width' && node.kind === 'Input') updated.value = node.value!.slice(-value).padStart(value, '0')
     const nodes = doc.nodes.map(item => item.id === id ? updated : item)
     await loadTopology({ ...doc, nodes })
@@ -397,8 +405,9 @@ function renderProperties() {
   const n = selected.size === 1 ? doc.nodes.find((node) => selected.has(node.id)) : undefined
   const extender = n?.kind === 'Bit Extender'
   const transistor = n?.kind === 'Transistor'
+  const addressed = n?.kind === 'RAM' || n?.kind === 'ROM'
   const partIcon = transistor && n.transistorType === 'n' ? 'NMOS' : n?.kind
-  const showSignal = n && (extender || transistor || n.kind === 'LED' || (n.width > 32 &&
+  const showSignal = n && (addressed || n.kind === 'Flip-Flop' || n.kind === 'Register' || extender || transistor || n.kind === 'LED' || (n.width > 32 &&
     (supportsInputCount(n.kind) || n.kind === 'NOT' || n.kind === 'Joiner' || n.kind === 'Tunnel')))
   const signal = el<HTMLOutputElement>('component-signal')
   el('selected-signal').hidden = !showSignal
@@ -410,6 +419,8 @@ function renderProperties() {
       panel.querySelector('small')!.textContent = n.width + '-bit component'
       displayField('component-label', n.label)
       displayField('component-width', String(n.width))
+      if (addressed) displayField('address-bits', String(n.addressBits ?? MEMORY_DEFAULTS.addressBits))
+      if (n.kind === 'Flip-Flop') el<HTMLSelectElement>('flip-flop-type').value = n.flipFlopType ?? 'd'
       if (extender) {
         displayField('component-input-width', String(n.inputWidth ?? BIT_EXTENDER_DEFAULTS.inputWidth))
         el<HTMLSelectElement>('component-extension-type').value = n.extensionType ?? BIT_EXTENDER_DEFAULTS.extensionType
@@ -457,6 +468,9 @@ function renderProperties() {
     (extender ? `<label for="component-input-width">Input Bits</label><input id="component-input-width" type="number" min="1" max="${MAX_DATA_BITS}" step="1">` : '') +
     `<label for="component-width">${extender ? 'Output Bits' : 'Data Bits'}</label><input id="component-width" type="number" min="1" max="${MAX_DATA_BITS}" step="1">` +
     (extender ? '<label for="component-extension-type">Extension Type</label><select id="component-extension-type"></select>' : '') +
+    (n.kind === 'Flip-Flop' ? '<label for="flip-flop-type">Flip-Flop Type</label><select id="flip-flop-type"></select>' : '') +
+    (addressed ? `<label for="address-bits">Address Bits</label><input id="address-bits" type="number" min="1" max="${MAX_ADDRESS_BITS}" step="1">` +
+      '<button id="edit-memory" class="outline">' + icon('edit') + (n.kind === 'RAM' ? 'Edit initial contents' : 'Edit contents') + '</button>' : '') +
     (transistor ?
       '<label for="component-transistor-type">Type</label><select id="component-transistor-type">' +
       '<option value="p">P-type (on at 0)</option><option value="n">N-type (on at 1)</option></select>' +
@@ -513,8 +527,39 @@ function renderProperties() {
     }, n.kind === 'Tunnel' ? 'topology' : 'layout')
   }
   displayField('component-width', String(n.width))
-  width.disabled = n.kind === 'Clock' || n.kind === 'Probe' || n.kind === 'LED'
+  width.disabled = n.kind === 'Clock' || n.kind === 'Probe' || n.kind === 'LED' || n.kind === 'Flip-Flop'
   width.onchange = () => editPinConfiguration(n.id, 'width', width.valueAsNumber)
+  if (addressed) {
+    const addressBits = el<HTMLInputElement>('address-bits')
+    addressBits.value = String(n.addressBits ?? MEMORY_DEFAULTS.addressBits)
+    addressBits.onchange = () => editPinConfiguration(n.id, 'addressBits', addressBits.valueAsNumber)
+    el('edit-memory').onclick = () => void inCurrentDocument(() => {
+      const target = doc.nodes.find(node => node.id === n.id)
+      if (!target || !selected.has(n.id)) return
+      openMemoryEditor(target, contents => editCurrentDocument(async () => {
+        const current = doc.nodes.find(node => node.id === n.id)
+        if (!current || JSON.stringify(current.contents ?? {}) === JSON.stringify(contents)) return
+        const updated: Component = { ...current, contents }
+        if (!Object.keys(contents).length) delete updated.contents
+        await loadTopology({ ...doc, nodes: doc.nodes.map(node => node === current ? updated : node) })
+      }, 'topology'))
+    })
+  }
+  if (n.kind === 'Flip-Flop') {
+    const type = el<HTMLSelectElement>('flip-flop-type')
+    for (const mode of flipFlopTypes) type.add(new Option(mode.toUpperCase(), mode))
+    type.value = n.flipFlopType ?? 'd'
+    type.onchange = () => {
+      const mode = flipFlopTypes[type.selectedIndex]
+      void editCurrentDocument(async () => {
+        const target = doc.nodes.find(node => node.id === n.id)
+        if (!target || mode === (target.flipFlopType ?? 'd')) return
+        if ((mode === 'd' || mode === 't') && doc.wires.some(w => w.to.node === n.id && w.to.pin === 3))
+          throw Error('Disconnect the second data input before changing Flip-Flop Type.')
+        await loadTopology({ ...doc, nodes: doc.nodes.map(node => node === target ? { ...target, flipFlopType: mode } : node) })
+      }, 'topology')
+    }
+  }
   if (transistor) {
     const type = el<HTMLSelectElement>('component-transistor-type')
     type.value = n.transistorType ?? TRANSISTOR_DEFAULTS.transistorType
@@ -747,6 +792,7 @@ async function installCircuit(checked: CircuitDocument, mode: 'initial' | 'open'
     commandSelection = selected
     closeCanvasMenu()
     if (rename.open) rename.close('cancel')
+    if (memoryDialog.open) memoryDialog.close()
   }
   doc = checked
   drainSignals = resolvedDrainSignals(circuit)
@@ -998,7 +1044,7 @@ for (const side of drawerSides) {
   })
 }
 window.addEventListener('keydown', (event) => {
-  if (event.defaultPrevented || rename.open || event.altKey) return
+  if (event.defaultPrevented || rename.open || memoryDialog.open || event.altKey) return
   const target = event.target as HTMLElement
   if (target.closest('input,textarea,[contenteditable="true"]')) return
   // Prefer the printed shortcut on Latin layouts (e.g. QWERTZ). An IME

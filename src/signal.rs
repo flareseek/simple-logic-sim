@@ -78,6 +78,13 @@ impl Signal {
         }
     }
 
+    pub(crate) fn stored(self) -> Self {
+        Self {
+            known: self.known,
+            bits: self.known & self.bits,
+        }
+    }
+
     pub(crate) fn zeros(self) -> u128 {
         self.known & !self.bits
     }

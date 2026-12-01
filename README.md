@@ -1,6 +1,6 @@
 # Logicbench
 
-Build and run digital circuits on a Canvas 2D workbench. The editor opens on an empty grid. **Examples** includes a 4-bit ripple-carry adder, three latches, a rising-edge D flip-flop, and a transistor-level CMOS inverter.
+Build and run digital circuits on a Canvas 2D workbench. The editor opens on an empty grid. **Examples** includes a 4-bit ripple-carry adder, three latches, a rising-edge D flip-flop, a transistor-level CMOS inverter, and a ROM-to-RAM transfer.
 
 ## Run locally
 
@@ -35,6 +35,18 @@ Open the local URL printed by Vite. The build script installs the Rust WASM targ
 - If the engine fails to start, **Retry** loads it again. If it stops during use, **Restart** keeps your circuit, current inputs and undo history, and resets the clock and stored signals.
 - Scroll with two fingers to pan in any direction. Pinch to zoom around the pointer. With a mouse, use Ctrl+wheel to zoom or Shift+wheel to scroll horizontally. Space-drag also pans, and F fits the whole circuit. V selects, W wires, and H pans.
 - **Save** downloads a versioned `.logic.json` file containing the layout, input settings and routed connections. **Open** validates the file, starts clocks low and recomputes from unknown internal signals. Moving a component preserves its live signals. Renaming a tunnel updates its connections immediately.
+
+## Memory
+
+- **Flip-Flop** stores one bit and provides Q and its complement. Choose D to capture data, T to toggle when T is high, JK to set, reset, or toggle, or SR to set or reset. Asserting S and R together on a rising edge produces `X`.
+- **Register** captures 1–128 data bits on a rising clock edge. EN low holds the previous word. Leaving EN disconnected enables capture. An active-high CLR clears a register or flip-flop immediately.
+- **RAM** and **ROM** use 1–24 address bits and 1–128 bits per word. The output follows the address immediately. RAM writes its data input on a rising edge when WE is high. An address containing `X` or `Z` reads as unknown and cannot select a word for writing.
+- Select **Edit contents** on ROM or **Edit initial contents** on RAM. Enter one hexadecimal address and word per line, such as `0A: 2F`. Use `0b10X1` for a binary word with individual unknown bits. Unlisted words start at zero. Editing a RAM word in this image updates that address and preserves live writes elsewhere.
+- The file stores these initial images. Reopening it starts flip-flops and registers at zero and restores RAM to its initial image. Changing RAM dimensions also reloads its initial image.
+
+Open **Examples → ROM to RAM** and click **Step**. The first rising edge copies `0x2A` from ROM into RAM at address zero. Change **Address** to `01` to read a different word and advance to the next rising edge to write it.
+
+## Gate-built storage examples
 
 To try the latch, open **Examples → NAND latch**. Its active-low set input initially holds Q high. Toggle set to 1, then reset to 0 and back to 1. Q holds low after reset is released.
 

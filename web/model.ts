@@ -16,6 +16,10 @@ export const kinds = [
   'Splitter',
   'Joiner',
   'Bit Extender',
+  'Flip-Flop',
+  'Register',
+  'RAM',
+  'ROM',
 ] as const
 export type Kind = (typeof kinds)[number]
 export const extensionTypes = ['zero', 'one', 'sign', 'input'] as const
@@ -24,10 +28,17 @@ export const BIT_EXTENDER_DEFAULTS = { width: 16, inputWidth: 8, extensionType: 
 export type TransistorType = 'p' | 'n'
 export type GateLocation = 'top' | 'bottom'
 export const TRANSISTOR_DEFAULTS = { width: 1, transistorType: 'p', gateLocation: 'top' } as const
+export const flipFlopTypes = ['d', 't', 'jk', 'sr'] as const
+export type FlipFlopType = (typeof flipFlopTypes)[number]
+export const MEMORY_DEFAULTS = { width: 8, addressBits: 8 } as const
+export type MemoryContents = Record<string, string>
 
 export function defaultComponentProperties(kind: Kind) {
   if (kind === 'Bit Extender') return BIT_EXTENDER_DEFAULTS
   if (kind === 'Transistor') return TRANSISTOR_DEFAULTS
+  if (kind === 'Flip-Flop') return { width: 1, flipFlopType: 'd' } as const
+  if (kind === 'Register') return { width: MEMORY_DEFAULTS.width }
+  if (kind === 'RAM' || kind === 'ROM') return MEMORY_DEFAULTS
   return { width: kind === 'Splitter' || kind === 'Joiner' ? 4 : 1 }
 }
 export type Rotation = 0 | 90 | 180 | 270
@@ -56,6 +67,9 @@ export interface Component extends Point {
   extensionType?: ExtensionType
   transistorType?: TransistorType
   gateLocation?: GateLocation
+  flipFlopType?: FlipFlopType
+  addressBits?: number
+  contents?: MemoryContents
   inputCount?: number
   sizePercent?: number
   rotation?: Rotation
@@ -81,6 +95,7 @@ export function emptyCircuit(): CircuitDocument {
 export const MIN_SIZE_PERCENT = 50
 export const MAX_SIZE_PERCENT = 300
 export const MAX_DATA_BITS = 128
+export const MAX_ADDRESS_BITS = 24
 export const MAX_GATE_INPUTS = 32
 
 export function componentScale(node: Component): number {
@@ -114,10 +129,17 @@ export function pinWidths(node: Component, side: 'from' | 'to'): number[] {
   const { kind, width } = node
   if (kind === 'Tunnel') return [width]
   if (side === 'from') {
+    if (kind === 'Flip-Flop') return [1, 1]
     if (kind === 'Output' || kind === 'LED' || kind === 'Probe') return []
     return kind === 'Splitter' ? Array(width).fill(1) : [width]
   }
   if (kind === 'Input' || kind === 'Clock') return []
+  if (kind === 'Flip-Flop') return node.flipFlopType === 'jk' || node.flipFlopType === 'sr' ? [1, 1, 1, 1] : [1, 1, 1]
+  if (kind === 'Register') return [width, 1, 1, 1]
+  if (kind === 'RAM' || kind === 'ROM') {
+    const address = node.addressBits ?? MEMORY_DEFAULTS.addressBits
+    return kind === 'RAM' ? [address, width, 1, 1] : [address]
+  }
   if (kind === 'Transistor') return [width, 1]
   if (kind === 'Joiner') return Array(width).fill(1)
   if (kind === 'Bit Extender') {
@@ -131,6 +153,89 @@ export function pinWidths(node: Component, side: 'from' | 'to'): number[] {
 function record(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value)
 }
+
+function checkDataWidth(value: unknown): asserts value is number {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > MAX_DATA_BITS)
+    throw Error(`Use a width of 1–${MAX_DATA_BITS} bits.`)
+}
+
+function checkAddressBits(value: unknown): asserts value is number {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > MAX_ADDRESS_BITS)
+    throw Error(`Address Bits must be an integer from 1 to ${MAX_ADDRESS_BITS}.`)
+}
+
+function checkedContents(raw: unknown, width: number, addressBits: number): MemoryContents {
+  if (!record(raw)) throw Error('Memory contents must be an object mapping decimal addresses to binary words.')
+  const contents: MemoryContents = {}
+  for (const [address, word] of Object.entries(raw)) {
+    if (!/^(0|[1-9][0-9]*)$/.test(address) || Number(address) >= 2 ** addressBits)
+      throw Error(`Invalid memory address “${address}” for ${addressBits} address bits.`)
+    if (typeof word !== 'string' || word.length !== width || !/^[01X]+$/.test(word))
+      throw Error(`The word at address ${address} must contain exactly ${width} binary digits (0, 1, X).`)
+    if (/[1X]/.test(word)) contents[address] = word
+  }
+  return contents
+}
+
+export function parseMemoryImage(text: string, width: number, addressBits: number): MemoryContents {
+  checkDataWidth(width)
+  checkAddressBits(addressBits)
+  const contents: MemoryContents = {}
+  const seen = new Set<number>()
+  for (const [index, row] of text.split(/\r?\n/).entries()) {
+    if (!row.trim()) continue
+    const line = `Line ${index + 1}`
+    const match = row.trim().match(/^(?:0x)?([\da-f]+)\s*:\s*(\S+)$/i)
+    if (!match) throw Error(`${line} needs a hex address and a word, such as 00: 2A.`)
+    const address = parseInt(match[1], 16)
+    if (address >= 2 ** addressBits) throw Error(`${line} exceeds the ${addressBits}-bit address range.`)
+    if (seen.has(address)) throw Error(`${line} contains a duplicate address.`)
+    seen.add(address)
+
+    // Lowercase prefixes distinguish binary literals from hex words such as 0B11 or 0X01.
+    const raw = match[2]
+    const binary = raw.startsWith('0b') && raw.length > 2
+    const digits = (binary || (raw.startsWith('0x') && raw.length > 2)) ? raw.slice(2) : raw
+    if (!(binary ? /^[01X]+$/i : /^[\dA-FX]+$/i).test(digits))
+      throw Error(`${line} contains an invalid memory word. Use hex digits, X, or a 0b binary word.`)
+    let word: string
+    try {
+      word = normalizeValue((binary ? '0b' : '0x') + digits, width)
+    } catch {
+      throw Error(`${line} contains a word that exceeds the ${width}-bit data width.`)
+    }
+    if (/[1X]/.test(word)) contents[address] = word
+  }
+  return contents
+}
+
+export function formatMemoryImage(contents: MemoryContents | undefined, width: number, addressBits: number): string {
+  const addressDigits = Math.ceil(addressBits / 4)
+  const wordDigits = Math.ceil(width / 4)
+  // Decimal address keys up to 24 bits enumerate in ascending numeric order.
+  return Object.entries(contents ?? {}).map(([address, word]) => {
+    const nibbles = word.padStart(4 * wordDigits, '0').match(/.{4}/g)!
+    const hex = nibbles.every(n => !n.includes('X') || n === 'XXXX')
+      ? nibbles.map(n => n === 'XXXX' ? 'X' : parseInt(n, 2).toString(16).toUpperCase()).join('')
+      : '0b' + word
+    return Number(address).toString(16).toUpperCase().padStart(addressDigits, '0') + ': ' + hex
+  }).join('\n')
+}
+
+export function resizeMemory(node: Component, width: number, addressBits: number): Component {
+  checkDataWidth(width)
+  checkAddressBits(addressBits)
+  if (node.kind !== 'RAM' && node.kind !== 'ROM') throw Error('Memory dimensions apply only to RAM and ROM.')
+  if (width === node.width && addressBits === (node.addressBits ?? MEMORY_DEFAULTS.addressBits)) return node
+  const resized = { ...node, width, addressBits }
+  if (node.contents) {
+    const words = Object.entries(node.contents).map(([address, word]) =>
+      [address, normalizeValue('0b' + word, width)])
+    resized.contents = checkedContents(Object.fromEntries(words), width, addressBits)
+  }
+  return resized
+}
+
 function point(v: unknown): Point {
   if (!record(v) || typeof v.x !== 'number' || typeof v.y !== 'number')
     throw Error('A component or wire has invalid coordinates.')
@@ -383,14 +488,9 @@ export function validateDocument(data: unknown): CircuitDocument {
       throw Error('Invalid component kind or label.')
     const kind = raw.kind as Kind,
       width = raw.width
-    if (
-      typeof width !== 'number' ||
-      !Number.isInteger(width) ||
-      width < 1 ||
-      width > MAX_DATA_BITS ||
-      ((kind === 'Clock' || kind === 'LED') && width !== 1)
-    )
-      throw Error(`Use a width of 1–${MAX_DATA_BITS} bits. Clocks and LEDs have a fixed width of 1 bit.`)
+    checkDataWidth(width)
+    if ((kind === 'Clock' || kind === 'LED' || kind === 'Flip-Flop') && width !== 1)
+      throw Error(`${kind} has a fixed width of 1 bit.`)
     const node: Component = { id: raw.id, kind, width, label: raw.label, ...point(raw) }
     if (kind === 'Bit Extender') {
       const { inputWidth = BIT_EXTENDER_DEFAULTS.inputWidth, extensionType = BIT_EXTENDER_DEFAULTS.extensionType } = raw
@@ -411,6 +511,21 @@ export function validateDocument(data: unknown): CircuitDocument {
       node.gateLocation = gateLocation
     } else if (raw.transistorType !== undefined || raw.gateLocation !== undefined) {
       throw Error('Transistor Type and Gate Location apply only to a transistor.')
+    }
+    if (kind === 'Flip-Flop') {
+      const { flipFlopType = 'd' } = raw
+      if (!flipFlopTypes.includes(flipFlopType as FlipFlopType)) throw Error('Choose a D, T, JK or SR flip-flop.')
+      node.flipFlopType = flipFlopType as FlipFlopType
+    } else if (raw.flipFlopType !== undefined) {
+      throw Error('Flip-Flop Type applies only to flip-flops.')
+    }
+    if (kind === 'RAM' || kind === 'ROM') {
+      const { addressBits = MEMORY_DEFAULTS.addressBits } = raw
+      checkAddressBits(addressBits)
+      node.addressBits = addressBits
+      if (raw.contents !== undefined) node.contents = checkedContents(raw.contents, width, addressBits)
+    } else if (raw.addressBits !== undefined || raw.contents !== undefined) {
+      throw Error('Address Bits and memory contents apply only to RAM and ROM.')
     }
     if (raw.rotation !== undefined) {
       const r = raw.rotation
@@ -463,6 +578,9 @@ interface EngineNode {
   inputWidth?: number
   extensionType?: ExtensionType
   transistorType?: TransistorType
+  flipFlopType?: FlipFlopType
+  addressBits?: number
+  contents?: MemoryContents
   value?: string
 }
 interface EngineCircuit {
@@ -471,7 +589,8 @@ interface EngineCircuit {
 }
 
 export function topology(doc: CircuitDocument): EngineCircuit {
-  const nodes: EngineNode[] = doc.nodes.map(({ id, kind, width, inputCount, inputWidth, extensionType, transistorType, value }) => ({
+  const nodes: EngineNode[] = doc.nodes.map(({ id, kind, width, inputCount, inputWidth, extensionType, transistorType,
+    flipFlopType, addressBits, contents, value }) => ({
     id,
     kind: kind === 'Tunnel' ? 'Probe' : kind,
     width,
@@ -481,6 +600,11 @@ export function topology(doc: CircuitDocument): EngineCircuit {
       extensionType: extensionType ?? BIT_EXTENDER_DEFAULTS.extensionType,
     }),
     ...(kind === 'Transistor' && { transistorType: transistorType ?? TRANSISTOR_DEFAULTS.transistorType }),
+    ...(kind === 'Flip-Flop' && { flipFlopType: flipFlopType ?? 'd' }),
+    ...((kind === 'RAM' || kind === 'ROM') && {
+      addressBits: addressBits ?? MEMORY_DEFAULTS.addressBits,
+      ...(contents !== undefined && { contents }),
+    }),
     ...(kind === 'Input' && { value }),
   }))
   if (!doc.nodes.some(usesElectricalNets)) return { nodes, wires: doc.wires.map(({ from, to }) => ({ from, to })) }

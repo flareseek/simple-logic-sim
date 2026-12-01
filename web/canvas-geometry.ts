@@ -4,6 +4,7 @@ export { translatedWirePoints } from './model.ts'
 export const GRID = 12
 export const LED_SIDE = 18
 export const TRANSISTOR_PIN_OFFSET = 2 * GRID
+export const MEMORY_HALF_WIDTH = 4 * GRID
 const EXTENDER_FILL_OFFSET = 3 * GRID
 export const snap = (n: number) => Math.round(n / GRID) * GRID
 export const same = (a: Point, b: Point) => a.x === b.x && a.y === b.y
@@ -15,6 +16,10 @@ export interface Bounds {
   top: number
   right: number
   bottom: number
+}
+
+export function isMemory(kind: Component['kind']): kind is 'Flip-Flop' | 'Register' | 'RAM' | 'ROM' {
+  return kind === 'Flip-Flop' || kind === 'Register' || kind === 'RAM' || kind === 'ROM'
 }
 
 export function fitViewport(bounds: Bounds, width: number, height: number) {
@@ -40,6 +45,7 @@ export function baseBodyHeight(node: Component): number {
   if (node.kind === 'LED') return LED_SIDE
   if (node.kind === 'Transistor') return 32
   if (node.kind === 'Tunnel') return tunnelShape(node).halfHeight * 2
+  if (isMemory(node.kind)) return Math.max(2, pinWidths(node, 'to').length) * 2 * GRID
   const rows = node.kind === 'Splitter' || node.kind === 'Joiner' ? node.width : node.inputCount ?? 2
   return Math.max(2, rows) * 24
 }
@@ -103,6 +109,7 @@ const symbolEdges = {
 } as const
 
 export function symbolFootprint(node: Component): Bounds {
+  if (isMemory(node.kind)) return componentBounds(node, MEMORY_HALF_WIDTH + 1, baseBodyHeight(node) / 2 + 1)
   if (node.kind === 'LED') return componentBounds(node, LED_SIDE / 2)
   if (node.kind === 'Transistor') return componentBounds(node, 15, 19)
   if (node.kind === 'Tunnel') {
@@ -131,6 +138,7 @@ export function selectionHalfHeight(node: Component): number {
 }
 
 export function selectionHalfWidth(node: Component): number {
+  if (isMemory(node.kind)) return MEMORY_HALF_WIDTH + GRID + SELECTION_VERTICAL_PADDING
   if (node.kind === 'LED') return GRID
   if (node.kind === 'Transistor') return TRANSISTOR_PIN_OFFSET + SELECTION_VERTICAL_PADDING
   return node.kind === 'Tunnel' ? tunnelShape(node).halfLength + 14 : SELECTION_HALF_WIDTH
@@ -138,6 +146,7 @@ export function selectionHalfWidth(node: Component): number {
 
 /** Pin center in unscaled, unrotated symbol coordinates. */
 export function pinOffsetX(node: Component, side: Side): number {
+  if (isMemory(node.kind)) return (side === 'in' ? -1 : 1) * (MEMORY_HALF_WIDTH + GRID)
   if (node.kind === 'LED') return -10
   if (node.kind === 'Transistor') return side === 'in' ? -TRANSISTOR_PIN_OFFSET : TRANSISTOR_PIN_OFFSET
   if (node.kind === 'Tunnel') return -tunnelShape(node).halfLength - 10
@@ -167,7 +176,9 @@ export function pins(node: Component): Pin[] {
     const widths = pinWidths(node, side === 'in' ? 'to' : 'from')
     const x = pinOffsetX(node, side)
     for (const [pin, width] of widths.entries()) {
-      let lead = { x, y: (pin - (widths.length - 1) / 2) * 24 }
+      // J/K and S/R sit together above CLK and CLR. Their second data pin is endpoint 3.
+      const row = node.kind === 'Flip-Flop' && side === 'in' && widths.length === 4 ? [0, 2, 3, 1][pin] : pin
+      let lead = { x, y: (row - (widths.length - 1) / 2) * 24 }
       let turn = node.kind === 'Tunnel' && side === 'out' ? 180 : 0
       if (node.kind === 'Transistor' || node.kind === 'Bit Extender') {
         lead.y = 0

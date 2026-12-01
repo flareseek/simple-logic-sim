@@ -1,0 +1,222 @@
+//! Explicit storage is sampled from committed pin levels. Its update is
+//! committed alongside output changes only after every node in the wave runs.
+use crate::circuit::{Kind, Node};
+use crate::signal::Signal;
+use serde::Deserialize;
+use std::{collections::HashMap, sync::Arc};
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(variant_identifier, rename_all = "lowercase")]
+pub(crate) enum FlipFlopType {
+    #[default]
+    D,
+    T,
+    Jk,
+    Sr,
+}
+
+#[derive(Copy, Clone, PartialEq, Eq)]
+pub(crate) enum Sampling {
+    // Live edits can reconnect clock and clear through unsettled logic.
+    Hold,
+    ApplyClears,
+    Running,
+}
+
+pub(crate) struct Storage {
+    pub(crate) clock: Signal,
+    words: Words,
+}
+
+enum Words {
+    Single(Signal),
+    Array {
+        initial: HashMap<u32, Signal>,
+        // Live writes are shared with an edited candidate until either changes them.
+        overrides: Arc<HashMap<u32, Signal>>,
+    },
+}
+
+pub(crate) struct StorageUpdate {
+    pub(crate) clock: Signal,
+    pub(crate) write: Option<(u32, Signal)>,
+}
+
+impl Storage {
+    pub(crate) fn new(
+        kind: Kind,
+        width: u8,
+        address_bits: u8,
+        contents: Option<HashMap<String, String>>,
+    ) -> Result<Option<Box<Self>>, String> {
+        let zero = Signal::zero(width);
+        let words = match kind {
+            Kind::FlipFlop | Kind::Register => Words::Single(zero),
+            Kind::Ram | Kind::Rom => {
+                let mut initial = HashMap::new();
+                for (key, bits) in contents.into_iter().flatten() {
+                    let address = key
+                        .parse::<u32>()
+                        .ok()
+                        .filter(|&n| n < (1u32 << address_bits) && n.to_string() == key)
+                        .ok_or_else(|| format!("Invalid memory address '{key}'"))?;
+                    let word = Signal::parse(&bits, width)?;
+                    if word.floating_bits() != 0 {
+                        return Err("Stored words use digits 0, 1 and X".into());
+                    }
+                    if word != zero {
+                        initial.insert(address, word);
+                    }
+                }
+                Words::Array {
+                    initial,
+                    overrides: Arc::default(),
+                }
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(Box::new(Self {
+            clock: Signal::X,
+            words,
+        })))
+    }
+
+    pub(crate) fn restore(&mut self, previous: &Self) {
+        self.clock = previous.clock;
+        match (&mut self.words, &previous.words) {
+            (Words::Single(q), Words::Single(old)) => *q = *old,
+            (
+                Words::Array { initial, overrides },
+                Words::Array {
+                    initial: old,
+                    overrides: writes,
+                },
+            ) => {
+                *overrides = Arc::clone(writes);
+                if initial != old && writes.keys().any(|a| initial.get(a) != old.get(a)) {
+                    Arc::make_mut(overrides).retain(|a, _| initial.get(a) == old.get(a));
+                }
+            }
+            _ => unreachable!("only compatible storage layouts are restored"),
+        }
+    }
+
+    pub(crate) fn word(&self, address: u32, width: u8) -> Signal {
+        match &self.words {
+            Words::Single(q) => *q,
+            Words::Array { initial, overrides } => overrides
+                .get(&address)
+                .or_else(|| initial.get(&address))
+                .copied()
+                .unwrap_or_else(|| Signal::zero(width)),
+        }
+    }
+
+    pub(crate) fn commit(&mut self, change: StorageUpdate, width: u8) {
+        self.clock = change.clock;
+        if let Some((address, value)) = change.write {
+            match &mut self.words {
+                Words::Single(q) => *q = value,
+                Words::Array { initial, overrides } => {
+                    let overrides = Arc::make_mut(overrides);
+                    if value
+                        == initial
+                            .get(&address)
+                            .copied()
+                            .unwrap_or_else(|| Signal::zero(width))
+                    {
+                        overrides.remove(&address);
+                    } else {
+                        overrides.insert(address, value);
+                    }
+                }
+            }
+        }
+    }
+
+    pub(crate) fn evaluate(
+        &self,
+        node: &Node,
+        read: impl Fn(usize) -> Signal,
+        sampling: Sampling,
+        mut emit: impl FnMut(usize, Signal),
+    ) -> Option<StorageUpdate> {
+        let input = |pin: usize, absent| node.inputs[pin].map(&read).unwrap_or(absent);
+        let one = Signal::ZERO.invert();
+        let zero = Signal::zero(node.width);
+        let clock = match node.kind {
+            Kind::Ram => input(2, Signal::X),
+            Kind::Rom => Signal::X,
+            _ => input(1, Signal::X),
+        };
+        let rising = sampling == Sampling::Running && self.clock == Signal::ZERO && clock == one;
+        let mut write = None;
+        let output = match self.words {
+            Words::Single(q) => {
+                let mut next = q;
+                if rising {
+                    let d = input(0, Signal::X).stored();
+                    next = if node.kind == Kind::Register {
+                        select(input(2, one), d, q)
+                    } else {
+                        match node.flip_flop_type {
+                            FlipFlopType::D => d,
+                            FlipFlopType::T => q.xor(d),
+                            FlipFlopType::Jk => select(q, input(3, Signal::X).invert(), d),
+                            FlipFlopType::Sr => {
+                                let r = input(3, Signal::X);
+                                select(d, select(r, Signal::X, one), select(r, Signal::ZERO, q))
+                            }
+                        }
+                    };
+                }
+                if sampling != Sampling::Hold {
+                    let clear_pin = if node.kind == Kind::Register { 3 } else { 2 };
+                    next = select(input(clear_pin, Signal::ZERO), zero, next);
+                }
+                if q != next {
+                    write = Some((0, next));
+                }
+                if node.kind == Kind::FlipFlop {
+                    emit(node.first + 1, next.invert());
+                }
+                next
+            }
+            Words::Array { .. } => {
+                let address = input(0, Signal::X);
+                if address.known == Signal::zero(node.input_width).known {
+                    let address = address.bits as u32;
+                    let old = self.word(address, node.width);
+                    if rising && input(3, Signal::X) == one {
+                        let value = input(1, Signal::X).stored();
+                        if old != value {
+                            write = Some((address, value));
+                        }
+                        value
+                    } else {
+                        old
+                    }
+                } else {
+                    Signal::X
+                }
+            }
+        };
+        emit(node.first, output);
+        (clock != self.clock || write.is_some()).then_some(StorageUpdate { clock, write })
+    }
+}
+
+// With an uncertain control, keep exactly the lanes that agree in both outcomes.
+fn select(control: Signal, high: Signal, low: Signal) -> Signal {
+    if control == Signal::ZERO {
+        return low;
+    }
+    if control == Signal::ZERO.invert() {
+        return high;
+    }
+    let known = high.known & low.known & !(high.bits ^ low.bits);
+    Signal {
+        known,
+        bits: high.bits & known,
+    }
+}

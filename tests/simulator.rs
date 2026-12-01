@@ -2285,3 +2285,314 @@ fn gated_jk_feedback_with_both_controls_high_keeps_racing() {
     run.set("jk", "1");
     assert_eq!(run.settle(1).0["status"], "oscillating");
 }
+
+#[test]
+fn register_pipeline_samples_old_outputs_in_one_wave_and_honors_enable_clear() {
+    let mut run = Run::new(
+        vec![
+            input("d", "10Z1"),
+            input("clk", "1"),
+            input("en", "1"),
+            input("clr", "0"),
+            node("b", "Register", 4),
+            node("a", "Register", 4),
+        ],
+        vec![
+            wire("clk", 0, "a", 1),
+            wire("clk", 0, "b", 1),
+            wire("d", 0, "a", 0),
+            wire("a", 0, "b", 0),
+            wire("en", 0, "a", 2),
+            wire("clr", 0, "a", 3),
+        ],
+    );
+    for (clock, enable, clear, a, b) in [
+        ("1", "1", "0", "0000", "0000"),
+        ("X", "1", "0", "0000", "0000"),
+        ("1", "1", "0", "0000", "0000"),
+        ("0", "1", "0", "0000", "0000"),
+        ("1", "1", "0", "10X1", "0000"),
+        ("0", "0", "0", "10X1", "0000"),
+        ("1", "0", "0", "10X1", "10X1"),
+        ("1", "0", "1", "0000", "10X1"),
+        ("1", "1", "0", "0000", "10X1"),
+    ] {
+        run.set("clk", clock);
+        run.set("d", if enable == "0" { "1111" } else { "10Z1" });
+        run.set("en", enable);
+        run.set("clr", clear);
+        assert_eq!(run.settle(1).0["status"], "stable");
+        assert_eq!((run.value("a"), run.value("b")), (a, b));
+    }
+}
+
+#[test]
+fn native_flip_flops_sample_their_characteristic_functions_on_each_rising_edge() {
+    for (mode, expected) in [
+        ("d", ["1", "1", "0", "0"]),
+        ("t", ["1", "0", "0", "0"]),
+        ("jk", ["1", "0", "0", "0"]),
+        ("sr", ["1", "X", "X", "0"]),
+    ] {
+        let mut ff = node("q", "Flip-Flop", 1);
+        ff["flipFlopType"] = json!(mode);
+        let mut wires = vec![wire("clk", 0, "q", 1), wire("s", 0, "q", 0)];
+        if matches!(mode, "jk" | "sr") {
+            wires.push(wire("r", 0, "q", 3));
+        }
+        let mut run = Run::new(
+            vec![
+                ff,
+                input("s", "1"),
+                input("r", "0"),
+                node("clk", "Clock", 1),
+            ],
+            wires,
+        );
+        run.settle(1);
+        assert_eq!(run.signals["q"], ["0", "1"]);
+        for ((s, r), want) in [("1", "0"), ("1", "1"), ("0", "0"), ("0", "1")]
+            .into_iter()
+            .zip(expected)
+        {
+            run.set("s", s);
+            run.set("r", r);
+            run.settle(1);
+            run.sim.toggle_clocks();
+            run.settle(1);
+            let inverted = match want {
+                "1" => "0",
+                "0" => "1",
+                _ => "X",
+            };
+            assert_eq!(run.signals["q"], [want, inverted], "{mode}, S={s}, R={r}");
+            run.sim.toggle_clocks();
+            run.settle(1);
+        }
+    }
+}
+
+#[test]
+fn sparse_ram_and_rom_use_asynchronous_reads_and_only_write_on_a_known_enabled_edge() {
+    let addr = "1".repeat(24);
+    let word = "10X0".repeat(32);
+    let data = "0Z01".repeat(32);
+    let zeros = "0".repeat(128);
+    let mut nodes = vec![
+        input("addr", &addr),
+        input("d", &data),
+        input("we", "1"),
+        input("clk", "1"),
+    ];
+    for kind in ["RAM", "ROM"] {
+        nodes.push(json!({"id":kind,"kind":kind,"width":128,"addressBits":24,
+                          "contents":{"16777215":word}}));
+    }
+    let wires = vec![
+        wire("addr", 0, "RAM", 0),
+        wire("addr", 0, "ROM", 0),
+        wire("d", 0, "RAM", 1),
+        wire("clk", 0, "RAM", 2),
+        wire("we", 0, "RAM", 3),
+    ];
+    let mut run = Run::new(nodes.clone(), wires.clone());
+    run.settle(1);
+    assert_eq!(run.value("RAM"), word);
+    for we in ["0", "X", "Z", "1"] {
+        run.set("clk", "0");
+        run.set("we", we);
+        run.settle(1);
+        run.set("clk", "1");
+        run.settle(1);
+        assert_eq!(run.value("ROM"), word);
+        assert_eq!(
+            run.value("RAM"),
+            if we == "1" {
+                "0X01".repeat(32)
+            } else {
+                word.clone()
+            }
+        );
+    }
+    run.set("addr", &"0".repeat(24));
+    run.settle(1);
+    assert_eq!(run.value("RAM"), zeros);
+    run.set("addr", &"Z".repeat(24));
+    run.set("clk", "0");
+    run.settle(1);
+    run.set("clk", "1");
+    run.settle(1);
+    assert_eq!(run.value("RAM"), "X".repeat(128));
+    assert_eq!(run.value("ROM"), "X".repeat(128));
+    run.set("addr", &"0".repeat(24));
+    run.settle(1);
+    assert_eq!(run.value("RAM"), zeros);
+
+    let edited = |run: &mut Run, nodes: &[Value]| {
+        run.sim = run
+            .sim
+            .edited(&json!({"nodes":nodes,"wires":wires}).to_string())
+            .unwrap();
+        run.settle(1);
+    };
+    // Source settings in the candidate select the originally written address.
+    nodes.push(node("probe", "Probe", 1));
+    nodes[4]["contents"]["1"] = json!(word);
+    edited(&mut run, &nodes);
+    assert_eq!(run.value("RAM"), "0X01".repeat(32));
+    let mut fresh = Run::new(nodes.clone(), wires.clone());
+    fresh.settle(1);
+    assert_eq!(fresh.value("RAM"), word);
+    nodes[4]["contents"]["16777215"] = json!(zeros);
+    edited(&mut run, &nodes);
+    assert_eq!(run.value("RAM"), zeros);
+}
+
+#[test]
+fn editing_a_high_derived_clock_preserves_q_until_a_real_edge() {
+    let mut nodes = vec![
+        input("d", "1"),
+        input("low", "0"),
+        input("high", "1"),
+        node("clk", "NOT", 1),
+        node("q", "Flip-Flop", 1),
+    ];
+    let mut wires = vec![
+        wire("high", 0, "clk", 0),
+        wire("clk", 0, "q", 1),
+        wire("d", 0, "q", 0),
+    ];
+    let mut run = Run::new(nodes.clone(), wires.clone());
+    run.settle(1);
+    wires[0] = wire("low", 0, "clk", 0);
+    run.sim = run
+        .sim
+        .edited(&json!({"nodes":nodes,"wires":wires}).to_string())
+        .unwrap();
+    run.settle(1);
+    assert_eq!(run.value("q"), "0");
+    run.set("low", "1");
+    run.settle(1);
+    run.set("low", "0");
+    run.settle(1);
+    assert_eq!(run.value("q"), "1");
+    nodes.push(node("probe", "Probe", 1));
+    run.sim = run
+        .sim
+        .edited(&json!({"nodes":nodes,"wires":wires}).to_string())
+        .unwrap();
+    run.settle(1);
+    assert_eq!(run.value("q"), "1");
+    nodes[4]["flipFlopType"] = json!("t");
+    run.sim = run
+        .sim
+        .edited(&json!({"nodes":nodes,"wires":wires}).to_string())
+        .unwrap();
+    run.settle(1);
+    assert_eq!(run.signals["q"], ["0", "1"]);
+}
+
+#[test]
+fn memory_schema_validates_canonical_sparse_images_and_pin_shapes() {
+    let parse = |nodes: Vec<Value>, wires: Vec<Value>| {
+        Simulator::new(&json!({"nodes":nodes,"wires":wires}).to_string())
+    };
+    assert!(parse(vec![node("m", "RAM", 1)], vec![]).is_ok());
+    for (kind, width, property, value) in [
+        ("ROM", 1, "addressBits", json!(25)),
+        ("RAM", 1, "addressBits", json!(0)),
+        ("ROM", 1, "addressBits", Value::Null),
+        ("ROM", 2, "contents", json!({"256":"00"})),
+        ("RAM", 2, "contents", json!({"01":"10"})),
+        ("ROM", 2, "contents", json!({"0":"Z0"})),
+        ("RAM", 2, "contents", json!({"0":"0"})),
+        ("RAM", 2, "contents", Value::Null),
+        ("Input", 1, "contents", json!({})),
+        ("Register", 2, "addressBits", json!(4)),
+        ("ROM", 1, "flipFlopType", json!("d")),
+        ("Flip-Flop", 1, "flipFlopType", json!("D")),
+        ("Flip-Flop", 2, "flipFlopType", json!("d")),
+    ] {
+        let mut n = node("m", kind, width);
+        n[property] = value;
+        assert!(parse(vec![n.clone()], vec![]).is_err(), "{n}");
+    }
+    for (kind, width, pin, bits) in [
+        ("Flip-Flop", 1, 3, "1"),
+        ("Register", 8, 1, "11"),
+        ("RAM", 4, 0, "1111"),
+        ("RAM", 4, 1, "11111111"),
+        ("ROM", 2, 1, "1"),
+    ] {
+        assert!(
+            parse(
+                vec![node("m", kind, width), input("s", bits)],
+                vec![wire("s", 0, "m", pin)]
+            )
+            .is_err()
+        );
+    }
+}
+
+#[test]
+fn oscillator_diagnostics_follow_rom_address_bits_across_wide_words() {
+    let mut run = Run::new(
+        vec![
+            input("en", "0"),
+            node("addr", "AND", 1),
+            node("split", "Splitter", 128),
+            json!({"id":"rom","kind":"ROM","width":128,"addressBits":1,"contents":{"0":format!("1{}", "0".repeat(127))}}),
+        ],
+        vec![
+            wire("en", 0, "addr", 0),
+            wire("split", 127, "addr", 1),
+            wire("addr", 0, "rom", 0),
+            wire("rom", 0, "split", 0),
+        ],
+    );
+    assert_eq!(run.settle(1).0["status"], "stable");
+    run.set("en", "1");
+    let report = run.settle(1).0;
+    assert_eq!(report["status"], "oscillating");
+    assert_eq!(report["loopNodes"], json!(["addr", "split", "rom"]));
+}
+
+#[test]
+fn edited_clear_samples_the_settled_level_of_a_new_control_path() {
+    for kind in ["Flip-Flop", "Register"] {
+        for (source, derived, want) in [
+            ("0", false, "1"),
+            ("1", true, "1"),
+            ("0", true, "0"),
+            ("X", true, "X"),
+        ] {
+            let mut nodes = vec![input("d", "1"), node("clk", "Clock", 1), node("q", kind, 1)];
+            let mut wires = vec![wire("d", 0, "q", 0), wire("clk", 0, "q", 1)];
+            let mut run = Run::new(nodes.clone(), wires.clone());
+            run.settle(1);
+            run.sim.toggle_clocks();
+            run.settle(1);
+            assert_eq!(run.value("q"), "1");
+            nodes.push(input("ctl", source));
+            let driver = if derived {
+                nodes.push(node("clear", "NOT", 1));
+                wires.push(wire("ctl", 0, "clear", 0));
+                "clear"
+            } else {
+                "ctl"
+            };
+            let clear_pin = if kind == "Flip-Flop" { 2 } else { 3 };
+            wires.push(wire(driver, 0, "q", clear_pin));
+            run.sim = run
+                .sim
+                .edited(&json!({"nodes":nodes,"wires":wires}).to_string())
+                .unwrap();
+            run.settle(1);
+            assert_eq!(
+                run.value("q"),
+                want,
+                "{kind}, source {source}, derived {derived}"
+            );
+        }
+    }
+}

@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "name": "ROM to RAM",
+  "nodes": [
+    { "id": "address", "kind": "Input", "label": "Address", "width": 2, "value": "00", "x": 96, "y": 120 },
+    { "id": "rom", "kind": "ROM", "label": "Source ROM", "width": 8, "addressBits": 2, "contents": { "0": "00101010", "1": "11000011", "2": "10000001", "3": "11111111" }, "x": 336, "y": 120 },
+    { "id": "clock", "kind": "Clock", "label": "Clock", "width": 1, "x": 96, "y": 276 },
+    { "id": "write", "kind": "Input", "label": "Write enable", "width": 1, "value": "1", "x": 96, "y": 384 },
+    { "id": "ram", "kind": "RAM", "label": "Destination RAM", "width": 8, "addressBits": 2, "x": 588, "y": 216 },
+    { "id": "out", "kind": "Output", "label": "RAM word", "width": 8, "x": 804, "y": 216 }
+  ],
+  "wires": [
+    { "from": { "node": "address", "pin": 0 }, "to": { "node": "rom", "pin": 0 }, "points": [] },
+    { "from": { "node": "address", "pin": 0 }, "to": { "node": "ram", "pin": 0 }, "points": [{ "x": 204, "y": 120 }, { "x": 204, "y": 48 }, { "x": 480, "y": 48 }] },
+    { "from": { "node": "rom", "pin": 0 }, "to": { "node": "ram", "pin": 1 }, "points": [] },
+    { "from": { "node": "clock", "pin": 0 }, "to": { "node": "ram", "pin": 2 }, "points": [] },
+    { "from": { "node": "write", "pin": 0 }, "to": { "node": "ram", "pin": 3 }, "points": [{ "x": 456, "y": 384 }, { "x": 456, "y": 252 }] },
+    { "from": { "node": "ram", "pin": 0 }, "to": { "node": "out", "pin": 0 }, "points": [] }
+  ]
+}

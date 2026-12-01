@@ -2,12 +2,51 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   bendPath, bodyHeight, pinPath, pins, route, hitSegment, compileBranches, fitViewport,
-  selectionBounds, translatedWirePoints,
+  selectionBounds, symbolFootprint, translatedWirePoints,
 } from '../web/canvas-geometry.ts'
+import { autoRoute, crossesBody } from '../web/wire-routing.ts'
 
 const point = (x, y) => ({ x, y })
 const source = point(60, 48)
 const sink = point(180, 96)
+
+test('each memory pin has a distinct selectable center outside its body at every orientation', () => {
+  const cases = [
+    ['Flip-Flop', 'd', [-24, 0, 24], [-12, 12]],
+    ['Flip-Flop', 't', [-24, 0, 24], [-12, 12]],
+    ['Flip-Flop', 'jk', [-36, 12, 36, -12], [-12, 12]],
+    ['Flip-Flop', 'sr', [-36, 12, 36, -12], [-12, 12]],
+    ['Register', undefined, [-36, -12, 12, 36], [0]],
+    ['RAM', undefined, [-36, -12, 12, 36], [0]],
+    ['ROM', undefined, [0], [0]],
+  ]
+  for (const [kind, flipFlopType, inputs, outputs] of cases) {
+    for (const rotation of [0, 90, 180, 270]) {
+      for (const sizePercent of [50, 100, 300]) {
+        const node = { id: 'm', kind, label: kind, x: 240, y: 192, rotation, sizePercent,
+          width: kind === 'Flip-Flop' ? 1 : 128, addressBits: 8, flipFlopType }
+        const ends = pins(node)
+        const offsets = [...inputs.map(y => [-60, y]), ...outputs.map(y => [60, y])]
+        const positions = offsets.map(([x, y]) => {
+          if (rotation === 90) [x, y] = [-y, x]
+          if (rotation === 180) [x, y] = [-x, -y]
+          if (rotation === 270) [x, y] = [y, -x]
+          return [240 + x * sizePercent / 100, 192 + y * sizePercent / 100]
+        })
+        assert.deepEqual(ends.map(p => [p.x, p.y]), positions, `${kind} ${flipFlopType ?? ''} at ${rotation}°`)
+        const box = selectionBounds(node), body = symbolFootprint(node)
+        for (const pin of ends) {
+          assert(box.left < pin.x && pin.x < box.right && box.top < pin.y && pin.y < box.bottom)
+          assert(pin.x < body.left || pin.x > body.right || pin.y < body.top || pin.y > body.bottom)
+        }
+        const out = ends.at(-1), input = ends[0]
+        const feedback = autoRoute(out, input, [body])
+        assert(feedback.slice(1).every((p, i) => p.x === feedback[i].x || p.y === feedback[i].y))
+        assert(!crossesBody(feedback, body), 'the feedback route clears the resized and rotated body')
+      }
+    }
+  }
+})
 
 test('an LED fits a 24-unit cell and rotates its single input around the pixel center', () => {
   const pixel = { id: 'p', kind: 'LED', label: 'Pixel', x: 120, y: 96, width: 1 }

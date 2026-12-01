@@ -29,6 +29,9 @@
         <button data-example="cmos-inverter">
           <strong>CMOS inverter</strong><small>P-type and N-type transistors</small>
         </button>
+        <button data-example="rom-to-ram">
+          <strong>ROM to RAM</strong><small>Copy an addressed word on a clock edge</small>
+        </button>
         <button data-example="latch">
           <strong>NAND latch</strong><small>Feedback and stored state</small>
         </button>
@@ -215,6 +218,21 @@
         <div class="dialog-actions">
           <button value="cancel" type="button" class="outline">Cancel</button
           ><button value="confirm" class="primary">Rename</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="memory-dialog" aria-labelledby="memory-title">
+      <form>
+        <h2 id="memory-title"></h2>
+        <p id="memory-dimensions"></p>
+        <label for="memory-words">Hex address and word</label>
+        <textarea id="memory-words" rows="8" spellcheck="false" autocapitalize="off"
+          aria-describedby="memory-format" placeholder="00: 2A"></textarea>
+        <p id="memory-format" class="field-note">Enter one address and value per line. Use 0b for binary words. Unlisted addresses contain zero.</p>
+        <p role="alert" hidden></p>
+        <div class="dialog-actions">
+          <button type="button" class="outline">Cancel</button>
+          <button type="submit" class="primary">Apply</button>
         </div>
       </form>
     </dialog>

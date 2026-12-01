@@ -1,6 +1,6 @@
 import { BIT_EXTENDER_DEFAULTS, componentScale, type Component, type Point, type Rotation } from './model'
 import {
-  baseBodyHeight, flipLabelSide, LED_SIDE, pinOffsetX, rotateOffset, selectionHalfHeight, selectionHalfWidth, TRANSISTOR_PIN_OFFSET, tunnelLabel, tunnelShape, verticalPins, type Pin,
+  baseBodyHeight, flipLabelSide, isMemory, LED_SIDE, MEMORY_HALF_WIDTH, pinOffsetX, rotateOffset, selectionHalfHeight, selectionHalfWidth, TRANSISTOR_PIN_OFFSET, tunnelLabel, tunnelShape, verticalPins, type Pin,
 } from './canvas-geometry'
 
 const INK = '#2c4241',
@@ -15,7 +15,7 @@ const LABEL_WIDTH = 155
 function labelLayout(node: Component) {
   const vertical = verticalPins(node), flip = flipLabelSide(node)
   const bus = node.kind === 'Splitter' || node.kind === 'Joiner'
-  const distance = baseBodyHeight(node) / 2 + (bus ? 3 : node.kind === 'Probe' ? 2 : 0)
+  const distance = baseBodyHeight(node) / 2 + (bus || isMemory(node.kind) ? 3 : node.kind === 'Probe' ? 2 : 0)
   const offset = flip ? distance : -distance
   return {
     x: vertical ? offset : 0, y: vertical ? 0 : offset,
@@ -226,6 +226,48 @@ function transistor(ctx: CanvasRenderingContext2D, node: Component) {
   trace(ctx, [{ x: -2, y: -2 }, { x: 2, y: 1 }, { x: -2, y: 4 }])
 }
 
+const flipFlopInputs = {
+  d: ['D', 'CLK', 'CLR'], t: ['T', 'CLK', 'CLR'],
+  jk: ['J', 'CLK', 'CLR', 'K'], sr: ['S', 'CLK', 'CLR', 'R'],
+} as const
+
+function memory(ctx: CanvasRenderingContext2D, node: Component, nodePins: Pin[]) {
+  const h = baseBodyHeight(node), w = MEMORY_HALF_WIDTH
+  ctx.fillStyle = '#f3f7f0'
+  ctx.fillRect(-w, -h / 2, 2 * w, h)
+  ctx.strokeRect(-w, -h / 2, 2 * w, h)
+  const flipFlop = node.kind === 'Flip-Flop', subtype = node.flipFlopType ?? 'd'
+  const inputs = flipFlop ? flipFlopInputs[subtype]
+    : node.kind === 'Register' ? ['D', 'CLK', 'EN', 'CLR']
+    : node.kind === 'RAM' ? ['A', 'D', 'CLK', 'WE'] : ['A']
+  const title = flipFlop ? subtype.toUpperCase() + ' FF' : node.kind === 'Register' ? 'REG' : node.kind
+  const upright = -(node.rotation ?? 0) * Math.PI / 180
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  ctx.fillStyle = ACCENT
+  ctx.font = '600 12px ' + MONO
+  ctx.save()
+  ctx.rotate(upright)
+  ctx.fillText(title, 0, 0)
+  ctx.restore()
+
+  const rowAxis = rotateOffset({ x: 0, y: 1 }, node.rotation), scale = componentScale(node)
+  ctx.font = '500 10px ' + MONO
+  ctx.fillStyle = INK
+  for (const pin of nodePins) {
+    const isInput = pin.side === 'in'
+    const label = isInput ? inputs[pin.pin] : node.kind === 'ROM' ? 'D' : pin.pin === 0 ? 'Q' : '/Q'
+    const y = ((pin.x - node.x) * rowAxis.x + (pin.y - node.y) * rowAxis.y) / scale
+    const clock = isInput && label === 'CLK'
+    if (clock) trace(ctx, [{ x: -w, y: y - 5 }, { x: -w + 6, y }, { x: -w, y: y + 5 }])
+    ctx.save()
+    ctx.translate((isInput ? -1 : 1) * (w - (clock ? 19 : 13)), y)
+    ctx.rotate(upright)
+    ctx.fillText(label, 0, 0)
+    ctx.restore()
+  }
+}
+
 function wideBusText(bits: string): string {
   const digits: string[] = []
   for (let end = bits.length; end > 0; end -= 4) {
@@ -410,6 +452,7 @@ export function drawNode(
   else if (isBus) bus(ctx, node)
   else if (node.kind === 'Transistor') transistor(ctx, node)
   else if (node.kind === 'Bit Extender') bitExtender(ctx, node)
+  else if (isMemory(node.kind)) memory(ctx, node, nodePins)
   else gate(ctx, node.kind, h)
   ctx.restore()
 

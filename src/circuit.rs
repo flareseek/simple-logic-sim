@@ -1,3 +1,4 @@
+use crate::memory::{FlipFlopType, Sampling, Storage, StorageUpdate};
 use crate::signal::Signal;
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -31,6 +32,12 @@ pub(crate) enum Kind {
     Transistor,
     #[serde(rename = "Resolved Net")]
     ResolvedNet,
+    #[serde(rename = "Flip-Flop")]
+    FlipFlop,
+    #[serde(rename = "Register")]
+    Register,
+    Ram,
+    Rom,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Deserialize)]
@@ -110,6 +117,7 @@ impl Kind {
         width: u8,
         count: Option<usize>,
         extension: ExtensionType,
+        flip_flop: FlipFlopType,
     ) -> Result<usize, &'static str> {
         if self == Self::ResolvedNet {
             return count
@@ -128,6 +136,11 @@ impl Kind {
         Ok(match self {
             Self::Clock | Self::Input => 0,
             Self::Splitter | Self::Output | Self::Probe | Self::Led | Self::Not => 1,
+            Self::FlipFlop => {
+                3 + usize::from(matches!(flip_flop, FlipFlopType::Jk | FlipFlopType::Sr))
+            }
+            Self::Register | Self::Ram => 4,
+            Self::Rom => 1,
             Self::Joiner => width.into(),
             Self::BitExtender => 1 + usize::from(extension == ExtensionType::Input),
             _ => 2,
@@ -156,6 +169,12 @@ struct NodeSpec {
     extension_type: Option<ExtensionType>,
     #[serde(default, rename = "transistorType", deserialize_with = "present")]
     transistor_type: Option<TransistorType>,
+    #[serde(default, rename = "flipFlopType", deserialize_with = "present")]
+    flip_flop_type: Option<FlipFlopType>,
+    #[serde(default, rename = "addressBits", deserialize_with = "present")]
+    address_bits: Option<u8>,
+    #[serde(default, deserialize_with = "present")]
+    contents: Option<HashMap<String, String>>,
 }
 
 // Missing settings take their defaults; an explicit null is invalid.
@@ -181,10 +200,12 @@ pub(crate) struct Node {
     pub(crate) id: String,
     pub(crate) kind: Kind,
     pub(crate) width: u8,
-    /// Width of input pin zero. The Bit Extender's optional fill pin is always one bit.
+    /// Width of input pin zero, including the address bus on RAM and ROM.
     pub(crate) input_width: u8,
     pub(crate) extension_type: ExtensionType,
     transistor_type: TransistorType,
+    pub(crate) flip_flop_type: FlipFlopType,
+    pub(crate) storage: Option<Box<Storage>>,
     pub(crate) inputs: Box<[Option<usize>]>,
     pub(crate) first: usize,
     pub(crate) source: Signal,
@@ -195,6 +216,7 @@ impl Node {
         self.input_width == old.input_width
             && self.extension_type == old.extension_type
             && self.transistor_type == old.transistor_type
+            && self.flip_flop_type == old.flip_flop_type
     }
 
     fn cancels_known_driver(&self, slot: usize) -> bool {
@@ -205,14 +227,19 @@ impl Node {
     pub(crate) fn evaluate(
         &self,
         read: impl Fn(usize) -> Signal,
+        sampling: Sampling,
         mut emit: impl FnMut(usize, Signal),
-    ) {
+    ) -> Option<StorageUpdate> {
+        if let Some(storage) = &self.storage {
+            return storage.evaluate(self, read, sampling, emit);
+        }
         let input = |pin: usize| self.inputs[pin].map(&read).unwrap_or(Signal::X);
         let fold_inputs =
             |op: fn(Signal, Signal) -> Signal| (1..self.inputs.len()).map(input).fold(input(0), op);
         let out = match self.kind {
             Kind::Input | Kind::Clock => self.source,
-            Kind::Output | Kind::Probe | Kind::Led => return,
+            Kind::Output | Kind::Probe | Kind::Led => return None,
+            Kind::FlipFlop | Kind::Register | Kind::Ram | Kind::Rom => unreachable!(),
             Kind::Not => input(0).invert(),
             Kind::And => fold_inputs(Signal::and),
             Kind::Nand => fold_inputs(Signal::and).invert(),
@@ -257,7 +284,7 @@ impl Node {
                 for i in 0..self.outputs() {
                     emit(self.first + i, bus.bit(i));
                 }
-                return;
+                return None;
             }
             Kind::Joiner => {
                 let mut bus = Signal::X;
@@ -270,11 +297,14 @@ impl Node {
             }
         };
         emit(self.first, out);
+        None
     }
 
     pub(crate) fn outputs(&self) -> usize {
         if self.kind == Kind::Splitter {
             self.width.into()
+        } else if self.kind == Kind::FlipFlop {
+            2
         } else {
             1
         }
@@ -317,7 +347,8 @@ impl Circuit {
                 return Err(format!("Empty or duplicate component ID '{}'", item.id));
             }
             if !(1..=Signal::MAX_WIDTH).contains(&item.width)
-                || (matches!(item.kind, Kind::Clock | Kind::Led) && item.width != 1)
+                || (matches!(item.kind, Kind::Clock | Kind::Led | Kind::FlipFlop)
+                    && item.width != 1)
             {
                 return Err(format!("Invalid pin width {} on '{}'", item.width, item.id));
             }
@@ -335,7 +366,32 @@ impl Circuit {
                     item.id
                 ));
             }
+            if item.flip_flop_type.is_some() && item.kind != Kind::FlipFlop {
+                return Err(format!(
+                    "Only a Flip-Flop accepts flipFlopType on '{}'",
+                    item.id
+                ));
+            }
+            if (item.address_bits.is_some() || item.contents.is_some())
+                && !matches!(item.kind, Kind::Ram | Kind::Rom)
+            {
+                return Err(format!(
+                    "Only RAM and ROM accept addressBits or contents on '{}'",
+                    item.id
+                ));
+            }
+            let address_bits = item.address_bits.unwrap_or(8);
+            if !(1..=24).contains(&address_bits) {
+                return Err(format!(
+                    "Invalid address width {address_bits} on '{}'",
+                    item.id
+                ));
+            }
+            let flip_flop_type = item.flip_flop_type.unwrap_or_default();
+            let storage = Storage::new(item.kind, item.width, address_bits, item.contents)
+                .map_err(|e| format!("{}: {e}", item.id))?;
             let input_width = match item.kind {
+                Kind::Ram | Kind::Rom => address_bits,
                 Kind::BitExtender => item.input_width.unwrap_or(8),
                 Kind::Joiner => 1,
                 _ => item.width,
@@ -362,7 +418,7 @@ impl Circuit {
             };
             let inputs = item
                 .kind
-                .inputs(item.width, item.input_count, extension_type)
+                .inputs(item.width, item.input_count, extension_type, flip_flop_type)
                 .map_err(|e| format!("{}: {e}", item.id))?;
             let inputs = if item.kind == Kind::ResolvedNet {
                 net_drivers.insert(index, (inputs, BTreeMap::new()));
@@ -377,6 +433,8 @@ impl Circuit {
                 input_width,
                 extension_type,
                 transistor_type: item.transistor_type.unwrap_or_default(),
+                flip_flop_type,
+                storage,
                 inputs,
                 first: owners.len(),
                 source,
@@ -407,12 +465,13 @@ impl Circuit {
                 sink.width = width;
                 sink.input_width = width;
             }
-            let input_width =
-                if matches!(sink.kind, Kind::BitExtender | Kind::Transistor) && wire.to.pin == 1 {
-                    1
-                } else {
-                    sink.input_width
-                };
+            let input_width = match (sink.kind, wire.to.pin) {
+                (Kind::BitExtender | Kind::Transistor, 1)
+                | (Kind::Register, 1..)
+                | (Kind::Ram, 2..) => 1,
+                (Kind::Ram, 1) => sink.width,
+                _ => sink.input_width,
+            };
             if width != input_width {
                 return Err(format!(
                     "Cannot connect a {width}-bit output to a {input_width}-bit input"
@@ -649,6 +708,7 @@ impl Circuit {
             pending[i] = false;
             self.nodes[i].evaluate(
                 |s| levels[s],
+                Sampling::Hold,
                 |s, value| {
                     if levels[s] != value {
                         changes.push((s, value));
@@ -815,7 +875,8 @@ impl Circuit {
         // expanding wide buses if no source blocks an internal path.
         let uses_mapped_lanes = |c: &Circuit, groups: &[bool]| {
             c.nodes.iter().enumerate().any(|(i, n)| {
-                matches!(n.kind, Kind::Joiner | Kind::BitExtender | Kind::Transistor)
+                (matches!(n.kind, Kind::Joiner | Kind::BitExtender | Kind::Transistor)
+                    || n.storage.is_some())
                     && c.feedback[i].is_some_and(|g| groups[g])
             })
         };
@@ -976,14 +1037,16 @@ impl Circuit {
             },
             _ => (&node.inputs[..], 0, bit),
         };
-        pins.iter().enumerate().filter_map(move |(i, &input)| {
+        pins.iter().enumerate().flat_map(move |(i, &input)| {
             let pin = first_pin + i;
-            let lane = if node.kind == Kind::Transistor && pin == 1 {
-                0
-            } else {
-                input_bit
+            let lanes = match (node.kind, pin) {
+                (Kind::Ram | Kind::Rom, 0) => 0..usize::from(node.input_width),
+                (Kind::Transistor, 1) | (Kind::Register, 1..) | (Kind::Ram, 2..) => 0..1,
+                _ => input_bit..input_bit + 1,
             };
-            input.map(|driver| (pin, driver, lane))
+            input
+                .into_iter()
+                .flat_map(move |driver| lanes.clone().map(move |lane| (pin, driver, lane)))
         })
     }
 
@@ -1015,6 +1078,7 @@ impl Circuit {
                         levels[slot]
                     }
                 },
+                Sampling::Hold,
                 |slot, value| {
                     let current = levels[slot];
                     let equal = !((value.known ^ current.known) | (value.bits ^ current.bits));
@@ -1204,6 +1268,9 @@ impl Circuit {
                         Kind::Joiner => (node.first, pin..pin + 1),
                         Kind::Splitter => (node.first + bit, 0..1),
                         Kind::Transistor if pin == 1 => (node.first, 0..usize::from(node.width)),
+                        Kind::Register if pin != 0 => (node.first, 0..usize::from(node.width)),
+                        Kind::Ram if pin != 1 => (node.first, 0..usize::from(node.width)),
+                        Kind::Rom => (node.first, 0..usize::from(node.width)),
                         Kind::BitExtender => {
                             let in_width = usize::from(node.input_width);
                             let out_width = usize::from(node.width);
@@ -1220,7 +1287,12 @@ impl Circuit {
                         }
                         _ => (node.first, bit..bit + 1),
                     };
-                    bits.filter_map(move |b| lane(out, b))
+                    let outputs = if node.kind == Kind::FlipFlop {
+                        out..out + 2
+                    } else {
+                        out..out + 1
+                    };
+                    outputs.flat_map(move |s| bits.clone().filter_map(move |b| lane(s, b)))
                 })
             },
             |component| {
