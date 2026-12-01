@@ -2,7 +2,6 @@ import init, { Simulator } from './pkg/logic_engine'
 import type { Request, Result } from './simulation'
 
 type Progress = { status: 'running' | 'stable' | 'oscillating'; loopNodes: string[]; evaluated: number }
-const ready = init()
 let engine: Simulator | undefined
 const yieldWorker = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
 
@@ -21,7 +20,8 @@ async function settle(sim: Simulator, metrics: { evaluated: number; computeMs: n
 }
 
 async function handle(request: Request): Promise<Result> {
-  await ready
+  // Initialization can be retried by the next load after a failed WASM fetch.
+  if (!engine) await init()
   const metrics = { evaluated: 0, computeMs: 0 }
   let candidate: Simulator | undefined
   let edgeAdvanced = false

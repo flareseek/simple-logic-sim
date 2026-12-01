@@ -1,6 +1,7 @@
+import assert from 'node:assert/strict';
 import { withBrowser } from './browser-session.mjs';
 
-await withBrowser(async page => {
+await withBrowser(async (page, _version, origin) => {
   const result = await page.evaluate(async () => {
     const { openSimulator } = await import('/bench/worker-client.js');
     const { adder, latch } = await import('/web/examples.ts');
@@ -175,4 +176,50 @@ await withBrowser(async page => {
     } finally { sim.close(); }
   });
   console.log('Browser WASM/Worker passed ' + result + ' assertions, including all 512 adder inputs and a two-stage shift register.');
+
+  const el = selector => page.locator(selector);
+  const textIs = (selector, text) => el(selector).getByText(text, {exact: true}).waitFor();
+  page.setDefaultTimeout(5000);
+  const wasmAsset = /\.wasm(?:\?.*)?$/;
+  await page.context().route(wasmAsset, route => route.abort('connectionfailed'));
+  await page.addInitScript(() => {
+    const NativeWorker = window.Worker;
+    window.Worker = class extends NativeWorker {
+      constructor(...args) { super(...args); window.editorWorker = this; }
+    };
+  });
+  await page.goto(origin + '/?example=d-latch');
+  await el('#toast.error').waitFor();
+  await textIs('#engine-status', 'Engine unavailable');
+  assert(await el('#step').isDisabled());
+  await page.context().unroute(wasmAsset);
+  await page.getByRole('button', {name: 'Retry', exact: true}).click();
+  await textIs('#project-title', 'D latch');
+  await textIs('#engine-status', 'Engine ready');
+  await el('#step').click();
+  await textIs('[data-signal="q"]', '1');
+
+  await el('[data-signal="d"]').click();
+  await el('#component-value').fill('0');
+  await el('#component-value').press('Enter');
+  await textIs('[data-signal="d"]', '0');
+  await el('#component-label').fill('Edited D');
+  await el('#component-label').press('Enter');
+  await page.getByTitle('Inspect Edited D').waitFor();
+  await el('#run').click();
+  await page.evaluate(() => window.editorWorker.dispatchEvent(
+    new ErrorEvent('error', {message: 'Worker stopped', cancelable: true})));
+  await textIs('#engine-status', 'Engine unavailable');
+  assert(await el('#step').isDisabled());
+  await page.getByRole('button', {name: 'Restart', exact: true}).click();
+  await textIs('#engine-status', 'Engine ready');
+  await textIs('#edge-count', 'Edge 0');
+  await textIs('[data-signal="q"]', 'X');
+  await textIs('[data-signal="d"]', '0');
+  assert.equal(await el('#component-label').inputValue(), 'Edited D');
+  await el('#undo').click();
+  await page.getByTitle('Inspect D', {exact:true}).waitFor();
+  await el('#undo').click();
+  await textIs('[data-signal="d"]', '1');
+  console.log('The editor recovered from an unavailable WASM asset and a stopped Worker, preserving circuit edits and history.');
 });

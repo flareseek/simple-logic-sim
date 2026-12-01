@@ -34,6 +34,7 @@ let tool: 'select' | 'wire' | 'pan' | Kind = 'select'
 let values: Record<string, string[]> = Object.create(null)
 const monitor = new Map<string, { row: HTMLButtonElement; label: HTMLElement; output: HTMLElement }>()
 let lastResult: Result | undefined
+let engineError: string | undefined
 let edges = 0
 let running = false
 let savedDocument = doc
@@ -47,7 +48,7 @@ let runGeneration = 0
 let toastTimer: number | undefined
 let commands: Promise<void> | undefined
 let documentGeneration: { closed?: Revision } = {}
-const simulation = new Simulation()
+const simulation = new Simulation(engineUnavailable)
 
 function notice(message: string, error = false) {
   const box = el('toast')
@@ -595,30 +596,42 @@ function describeOscillation(loopNodes: string[]) {
   return `Oscillation detected in ${gates.map(n => n.label).join(', ')}. Change an input to resume.`
 }
 
+function engineUnavailable(error: unknown) {
+  engineError = error instanceof Error ? error.message : String(error)
+  stopRunning()
+  renderStatus()
+  notice(engineError, true)
+}
+
 function renderStatus() {
   const oscillating = lastResult?.status === 'oscillating'
+  const failed = engineError !== undefined
   const badge = el('run-status')
-  badge.classList.toggle('fault', oscillating)
+  badge.classList.toggle('fault', failed || oscillating)
   badge.classList.toggle('running', running)
-  badge.querySelector('span')!.textContent = oscillating ? 'Oscillating' : running ? 'Running' : 'Paused'
-  el('run').innerHTML =
-    icon(running ? 'pause' : 'play', 17) + '<span>' + (running ? 'Pause' : 'Run') + '</span>'
-  el<HTMLButtonElement>('step').disabled = running || !lastResult || oscillating
-  el<HTMLButtonElement>('run').disabled = !lastResult || oscillating
+  badge.querySelector('span')!.textContent = failed ? 'Stopped' : oscillating ? 'Oscillating' : running ? 'Running' : 'Paused'
+  const run = el<HTMLButtonElement>('run')
+  const action = failed ? (lastResult ? 'Restart' : 'Retry') : running ? 'Pause' : 'Run'
+  run.innerHTML = icon(running ? 'pause' : 'play', 17) + '<span>' + action + '</span>'
+  if (failed && lastResult) run.title = 'Restart from the current inputs and reset the clock and stored signals.'
+  else run.removeAttribute('title')
+  el<HTMLButtonElement>('step').disabled = failed || running || !lastResult || oscillating
+  run.disabled = !failed && (!lastResult || oscillating)
   const status = el('engine-status'),
     indicator = el('engine-indicator')
-  status.textContent = oscillating
+  status.textContent = failed ? 'Engine unavailable' : oscillating
     ? 'Oscillation detected'
     : lastResult
       ? 'Engine ready'
       : 'Starting engine'
-  status.title = oscillating ? describeOscillation(lastResult!.loopNodes) : 'Rust simulation in a Web Worker'
-  indicator.className = 'engine-indicator ' + (oscillating ? 'fault' : lastResult ? 'ready' : '')
+  status.title = engineError ?? (oscillating ? describeOscillation(lastResult!.loopNodes) : 'Rust simulation in a Web Worker')
+  indicator.className = 'engine-indicator ' + (failed || oscillating ? 'fault' : lastResult ? 'ready' : '')
   el('edge-count').textContent = 'Edge ' + edges
 }
 
 function applyResult(result: Result) {
-  if (lastResult?.status === 'oscillating' && result.status === 'stable') notice('')
+  if (engineError !== undefined || (lastResult?.status === 'oscillating' && result.status === 'stable')) notice('')
+  engineError = undefined
   lastResult = result
   Object.assign(values, result.changes)
   const signal = el<HTMLOutputElement>('component-signal')
@@ -655,8 +668,15 @@ function loadTopology(next: CircuitDocument) {
   return installCircuit(checked, 'edit')
 }
 
-async function installCircuit(checked: CircuitDocument, mode: 'initial' | 'open' | 'edit') {
-  const result = await simulation.send({ op: mode === 'edit' ? 'edit' : 'load', circuit: topology(checked) })
+async function installCircuit(checked: CircuitDocument, mode: 'initial' | 'open' | 'edit' | 'restart') {
+  const circuit = topology(checked)
+  let result: Result
+  try {
+    result = await simulation.send({ op: mode === 'edit' && lastResult ? 'edit' : 'load', circuit })
+  } catch (error) {
+    if (!lastResult || mode === 'restart') engineUnavailable(error)
+    throw error
+  }
   if (mode !== 'edit') {
     stopRunning()
     edges = 0
@@ -675,7 +695,7 @@ async function installCircuit(checked: CircuitDocument, mode: 'initial' | 'open'
   values = Object.create(null)
   displayDocument(mode !== 'open')
   applyResult(result)
-  if (mode !== 'edit') {
+  if (mode === 'initial' || mode === 'open') {
     edits.length = 0
     editIndex = 0
     savedDocument = doc
@@ -739,6 +759,14 @@ function scheduleEdge(generation: number) {
   }, period)
 }
 el('run').onclick = () => {
+  if (engineError !== undefined) {
+    void inCurrentDocument(async () => {
+      if (engineError === undefined) return
+      if (!lastResult && initialExample) await openCircuit(initialExample)
+      else await installCircuit(doc, 'restart')
+    })
+    return
+  }
   if (running) stopRunning()
   else {
     running = true

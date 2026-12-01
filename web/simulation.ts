@@ -18,31 +18,41 @@ export interface Result {
 }
 
 export class Simulation {
-  private worker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' })
+  private worker?: Worker
   private nextId = 0
   private pending = new Map<number, { resolve: (r: Result) => void; reject: (e: Error) => void }>()
-  private failure?: Error
+  constructor(private onFailure: (error: Error) => void) {}
 
-  constructor() {
-    this.worker.onmessage = ({ data }: MessageEvent<Result>) => {
+  private startWorker() {
+    const worker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' })
+    worker.onmessage = ({ data }: MessageEvent<Result>) => {
       const callback = this.pending.get(data.id)
       if (!callback) return
       this.pending.delete(data.id)
       if (data.status === 'error') callback.reject(new Error(data.error ?? 'Simulation failed.'))
       else callback.resolve(data)
     }
-    this.worker.onerror = (event) => {
-      this.failure = new Error(event.message || 'The simulation worker could not start.')
-      for (const callback of this.pending.values()) callback.reject(this.failure)
+    worker.onerror = (event) => {
+      event.preventDefault()
+      if (this.worker !== worker) return
+      worker.terminate()
+      this.worker = undefined
+      const error = new Error(event.message || 'The simulation worker stopped.')
+      for (const callback of this.pending.values()) callback.reject(error)
       this.pending.clear()
+      this.onFailure(error)
     }
+    return worker
   }
   send(operation: Operation): Promise<Result> {
-    if (this.failure) return Promise.reject(this.failure)
-    const id = ++this.nextId
     return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject })
+      if (!this.worker) {
+        if (operation.op !== 'load') throw Error('Restart the simulation to continue.')
+        this.worker = this.startWorker()
+      }
+      const id = ++this.nextId
       this.worker.postMessage({ id, ...operation })
+      this.pending.set(id, { resolve, reject })
     })
   }
 }
