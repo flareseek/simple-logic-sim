@@ -219,9 +219,9 @@
       ><span class="wasm-label">Rust / WASM</span>
     </footer>
     <div id="canvas-menu" role="menu" aria-label="Canvas actions" hidden></div>
-    <dialog id="rename-dialog">
+    <dialog id="rename-dialog" aria-labelledby="rename-title">
       <form method="dialog">
-        <h2>Rename circuit</h2>
+        <h2 id="rename-title">Rename circuit</h2>
         <label for="circuit-name">Circuit name</label
         ><input id="circuit-name" required pattern=".*\S.*" maxlength="120" />
         <div class="dialog-actions">

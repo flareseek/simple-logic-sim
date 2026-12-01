@@ -157,7 +157,8 @@ await withBrowser(async (page, _version, origin) => {
   await page.setViewportSize({ width: 320, height: 568 });
 
   await open({ version: 1, name: 'Named memory', wires: [], nodes: [
-    { id: 'rom', kind: 'ROM', label: 'RegisterBank'.repeat(10), width: 8, x: 192, y: 144 },
+    { id: 'rom', kind: 'ROM', label: 'RegisterBank'.repeat(10), width: 8, x: 192, y: 144,
+      contents: Object.fromEntries(Array.from({ length: 64 }, (_, address) => [address, '00000001'])) },
   ] });
   await el('#schematic').focus();
   await page.keyboard.press(process.platform === 'darwin' ? 'Meta+a' : 'Control+a');
@@ -165,6 +166,18 @@ await withBrowser(async (page, _version, origin) => {
   await el('#edit-memory').click();
   assert(await el('#memory-dialog[open]').evaluate(d => d.scrollWidth <= d.clientWidth),
     'the contents editor wraps a long component name within a mobile dialog');
+  const words = el('#memory-words');
+  for (let opening = 0; opening < 2; opening++) {
+    assert.deepEqual(await words.evaluate(e => [e.selectionStart, e.scrollTop]), [0, 0],
+      'opening a populated memory starts at the first address');
+    await words.press(process.platform === 'darwin' ? 'Meta+ArrowDown' : 'Control+End');
+    assert(await words.evaluate(e => e.selectionStart === e.value.length && e.scrollTop > 0));
+    await el('#memory-dialog').getByRole('button', { name: 'Cancel' }).click();
+    if (opening === 0) await el('#edit-memory').click();
+  }
+  await el('#rename').click();
+  assert.equal(await page.getByRole('dialog', { name: 'Rename circuit', exact: true }).count(), 1,
+    'the rename dialog announces its title to assistive technology');
 
   await page.goto(origin);
   await el('#engine-status').filter({ hasText: 'Engine ready' }).waitFor();

@@ -21,6 +21,20 @@ await withBrowser(async (page, _version, origin) => {
   await signal('d', '1');
   assert.equal(await undo.count(), 1, 'the editor exposes its Undo command');
   assert(await undo.isDisabled() && await redo.isDisabled());
+  await el('[data-signal="d"]').click();
+  await el('#component-value').fill('0');
+  assert(await undo.isEnabled(), 'the first inspector draft can be undone with one toolbar activation');
+  await undo.click();
+  await page.waitForFunction(() => !document.querySelector('#redo').disabled);
+  assert.equal(await el('#component-value').inputValue(), '1');
+  assert(await undo.isDisabled());
+  await el('#component-value').fill('0b1');
+  await el('#component-value').press('Enter');
+  assert(await undo.isDisabled() && await redo.isEnabled(), 'a different spelling of the current value keeps history intact');
+  await el('#component-value').fill('2');
+  await el('#component-value').press('Enter');
+  await el('#toast.error').waitFor();
+  assert(await undo.isDisabled() && await redo.isEnabled(), 'a rejected draft leaves Undo disabled');
   await el('#step').click();
   await signal('q', '1');
   await el('#step').click();
@@ -146,5 +160,12 @@ await withBrowser(async (page, _version, origin) => {
   })]);
   assert.equal(prompts, beforeDraft + 2, 'opening a file checks the focused draft too');
   assert.equal((await saved()).nodes[0].label, 'Edited again', 'the retained draft can still be saved');
+  await el('#component-label').fill('Temporary label');
+  await undo.evaluate(button => button.click());
+  const afterDraftUndo = await saved();
+  assert.equal(afterDraftUndo.nodes[0].label, 'Edited again',
+    'Undo activated with focus in the inspector reverses the draft before touching older edits');
+  await redo.click();
+  assert.equal((await saved()).nodes[0].label, 'Temporary label');
   console.log('Document history passed input, layout, wiring, saved revisions, and held latch checks.');
 });

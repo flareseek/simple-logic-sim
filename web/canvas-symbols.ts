@@ -1,6 +1,6 @@
 import { BIT_EXTENDER_DEFAULTS, componentScale, type Component, type Point, type Rotation } from './model'
 import {
-  baseBodyHeight, flipLabelSide, isMemory, LED_SIDE, MEMORY_HALF_WIDTH, pinOffsetX, rotateOffset, selectionHalfHeight, selectionHalfWidth, TRANSISTOR_PIN_OFFSET, tunnelLabel, tunnelShape, verticalPins, type Pin,
+  baseBodyHeight, flipLabelSide, isMemory, LED_PIN_SIDE, LED_SIDE, MEMORY_HALF_WIDTH, PIN_SIDE, pinOffsetX, rotateOffset, selectionHalfHeight, selectionHalfWidth, TRANSISTOR_PIN_OFFSET, tunnelLabel, tunnelShape, verticalPins, type Pin,
 } from './canvas-geometry'
 
 const INK = '#2c4241',
@@ -78,7 +78,7 @@ function drawLed(ctx: CanvasRenderingContext2D, node: Component, value: string |
     ctx.fillRect(pinX - 3, -3, 6, 6)
   }
   ctx.fillStyle = INK
-  ctx.fillRect(pinX - 2, -2, 4, 4)
+  ctx.fillRect(pinX - LED_PIN_SIDE / 2, -LED_PIN_SIDE / 2, LED_PIN_SIDE, LED_PIN_SIDE)
 }
 
 function trace(ctx: CanvasRenderingContext2D, path: Point[]) {
@@ -374,7 +374,7 @@ function drawTunnel(ctx: CanvasRenderingContext2D, node: Component, value: strin
     ctx.fillRect(pinX - 7, -7, 14, 14)
   }
   ctx.fillStyle = signalColor(value)
-  ctx.fillRect(pinX - 3.5, -3.5, 7, 7)
+  ctx.fillRect(pinX - PIN_SIDE / 2, -PIN_SIDE / 2, PIN_SIDE, PIN_SIDE)
   ctx.translate(4, 0)
   if (node.rotation) ctx.rotate(-node.rotation * Math.PI / 180)
   ctx.fillStyle = node.label.trim() ? INK : '#657871'
@@ -498,7 +498,7 @@ export function drawNode(
     }
     const val = pinValues?.[pin.pin] ?? 'X'.repeat(pin.width)
     ctx.fillStyle = pin.side === 'in' ? INK : signalColor(val)
-    ctx.fillRect(px - 3.5, py - 3.5, 7, 7)
+    ctx.fillRect(px - PIN_SIDE / 2, py - PIN_SIDE / 2, PIN_SIDE, PIN_SIDE)
     if (pin.side === 'out' && node.kind !== 'Input' && node.kind !== 'Clock') {
       const left = node.rotation === 180
       const y = node.rotation === 90 ? py + 8 : py - 8

@@ -3,6 +3,8 @@ export { translatedWirePoints } from './model.ts'
 
 export const GRID = 12
 export const LED_SIDE = 18
+export const PIN_SIDE = 7
+export const LED_PIN_SIDE = 4
 export const TRANSISTOR_PIN_OFFSET = 2 * GRID
 export const MEMORY_HALF_WIDTH = 4 * GRID
 const EXTENDER_FILL_OFFSET = 3 * GRID

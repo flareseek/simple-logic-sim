@@ -451,6 +451,14 @@ await withBrowser(async (page, _version, origin) => {
   await page.mouse.move(closeInput.x, closeInput.y)
   await page.mouse.up()
   assert.deepEqual((await latest('connect'))?.to, trunk.to, 'dragging between distinct pins also works across a three-pixel gap')
+  const largeBuffer = { ...closeBuffer, sizePercent: 300 }
+  await resetWires([largeBuffer, v])
+  const largeTip = pins(largeBuffer).find(pin => pin.side === 'out')
+  // At 300% the solid square extends 10.5 units from its center in each direction.
+  await click(largeTip.x + 10, largeTip.y + 10)
+  await click(sinkX, v.y)
+  assert.equal((await latest('connect'))?.from.node, largeBuffer.id,
+    'clicking the painted corner of a resized buffer pin starts a wire')
   const touching = { ...a, id: 'b', x: 222, rotation: 180 }
   await resetWires([a, touching])
   await click(sourceX, 132)

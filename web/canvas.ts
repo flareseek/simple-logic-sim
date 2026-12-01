@@ -2,7 +2,9 @@ import type { Kind, Endpoint, WireSource, WireTarget, Point, CircuitDocument, Co
 import { componentScale, defaultComponentProperties, terminalKey, MIN_SIZE_PERCENT, MAX_SIZE_PERCENT } from './model'
 import {
   GRID,
+  LED_PIN_SIDE,
   LED_SIDE,
+  PIN_SIDE,
   snap,
   same,
   compact,
@@ -598,13 +600,15 @@ export class CircuitCanvas {
       const item = this.visibleNodes[i]
       if (!inBox(point, item.bounds)) continue
       const scale = componentScale(item.node)
+      const halfPin = (item.node.kind === 'LED' ? LED_PIN_SIDE : PIN_SIDE) * scale / 2
       let radius = Math.max(tol, 4.5 * scale)
       // Keep the body center and the separate pins selectable on compact symbols.
       if (item.node.kind === 'LED') radius = 4.5 * scale
       if (item.node.kind === 'Transistor') radius = Math.min(radius, GRID * scale)
       for (const pin of item.pins) {
-        const d = Math.hypot(pin.x - point.x, pin.y - point.y)
-        if (d > radius || d > distance) continue
+        const dx = pin.x - point.x, dy = pin.y - point.y
+        const d = Math.hypot(dx, dy)
+        if (d > distance || (d > radius && Math.max(Math.abs(dx), Math.abs(dy)) > halfPin)) continue
         if (d === distance && nearest) {
           // Coincident contacts are independently reachable once a wire starts.
           if (!start || this.sameContact(start, pin)) continue

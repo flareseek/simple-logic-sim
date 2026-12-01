@@ -103,12 +103,17 @@ function editCurrentDocument(action: () => void | Promise<void>, effect: EditEff
   })
 }
 
-function canUndo() { return editIndex > 0 }
+function canUndo() {
+  const field = document.activeElement
+  return editIndex > 0 || !!pendingInspectorEdit ||
+    (field instanceof HTMLInputElement && fieldsWithDrafts.has(field) && field.value !== field.defaultValue)
+}
 function canRedo() { return editIndex < edits.length }
 function undoEdit() { return travelHistory(-1) }
 function redoEdit() { return travelHistory(1) }
 
 function travelHistory(direction: -1 | 1) {
+  commitInspectorDraft()
   const version = selectionVersion
   return inCurrentDocument(async () => {
     const edit = edits[direction < 0 ? editIndex - 1 : editIndex]
@@ -346,10 +351,12 @@ function renderPalette() {
 
 let inspectedProperties = ''
 const fieldsWithDrafts = new WeakSet<HTMLInputElement>()
+let pendingInspectorEdit: Promise<boolean> | undefined
 // Keep the live controls when the same component is updated. A Worker reply
 // can arrive after the user has tabbed into the next field and started typing.
 function displayField(id: string, value: string) {
   const field = el<HTMLInputElement>(id)
+  if (field.defaultValue !== value) field.defaultValue = value
   if (!fieldsWithDrafts.has(field) && field.value !== value) field.value = value
 }
 
@@ -545,7 +552,7 @@ function renderProperties() {
   width.onchange = () => editPinConfiguration(n.id, 'width', width.valueAsNumber)
   if (addressed) {
     const addressBits = el<HTMLInputElement>('address-bits')
-    addressBits.value = String(n.addressBits ?? MEMORY_DEFAULTS.addressBits)
+    displayField('address-bits', String(n.addressBits ?? MEMORY_DEFAULTS.addressBits))
     addressBits.onchange = () => editPinConfiguration(n.id, 'addressBits', addressBits.valueAsNumber)
     el('edit-memory').onclick = () => void inCurrentDocument(() => {
       const target = doc.nodes.find(node => node.id === n.id)
@@ -597,7 +604,7 @@ function renderProperties() {
   }
   if (extender) {
     const inputWidth = el<HTMLInputElement>('component-input-width')
-    inputWidth.value = String(n.inputWidth ?? BIT_EXTENDER_DEFAULTS.inputWidth)
+    displayField('component-input-width', String(n.inputWidth ?? BIT_EXTENDER_DEFAULTS.inputWidth))
     inputWidth.onchange = () => editPinConfiguration(n.id, 'inputWidth', inputWidth.valueAsNumber)
     const mode = el<HTMLSelectElement>('component-extension-type')
     for (const type of extensionTypes) mode.add(new Option(type[0].toUpperCase() + type.slice(1), type))
@@ -634,8 +641,22 @@ function renderProperties() {
   displayField('component-size', String(n.sizePercent ?? 100))
   size.onchange = () => setComponentSize(n.id, size.valueAsNumber)
   panel.querySelectorAll('input').forEach((input) => {
-    input.addEventListener('input', () => fieldsWithDrafts.add(input))
+    input.addEventListener('input', () => {
+      fieldsWithDrafts.add(input)
+      updateEditControls()
+    })
     input.addEventListener('change', () => fieldsWithDrafts.delete(input), true)
+    input.addEventListener('change', () => {
+      // A pointer press can commit the first draft before the toolbar receives its click.
+      const edit = commands
+      pendingInspectorEdit = edit
+      void edit?.then(() => {
+        if (pendingInspectorEdit === edit) {
+          pendingInspectorEdit = undefined
+          updateEditControls()
+        }
+      })
+    })
     input.addEventListener('blur', () => {
       // Native change can be skipped if the user retyped the focus-time value.
       if (fieldsWithDrafts.has(input)) input.dispatchEvent(new Event('change', { bubbles: true }))

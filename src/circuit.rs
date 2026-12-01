@@ -948,6 +948,10 @@ impl Circuit {
                 let start = previous.nodes[j].first;
                 levels[node.first..node.first + node.outputs()]
                     .copy_from_slice(&old_levels[start..start + node.outputs()]);
+            } else if matches!(node.kind, Kind::Input | Kind::Clock) {
+                // New sources already have a drive level when connected. An
+                // artificial X here could disturb live storage on the first wave.
+                levels[node.first] = node.source;
             } else if node.kind == Kind::ResolvedNet {
                 new_nets.push(i);
             }

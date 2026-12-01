@@ -43,6 +43,8 @@ export function openMemoryEditor(node: Component, commit: (contents: MemoryConte
       setApplying(false)
     }
   }
+  words.setSelectionRange(0, 0)
   memoryDialog.showModal()
   words.focus()
+  words.scrollTop = 0
 }

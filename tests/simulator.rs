@@ -920,6 +920,49 @@ fn a_released_driver_can_join_and_leave_a_held_latch_feedback_wire() {
 }
 
 #[test]
+fn probing_an_undriven_enable_preserves_the_latch_on_its_shared_bus() {
+    let mut nodes = vec![
+        input("set", "1"),
+        input("zero", "0"),
+        input("undriven-before", "Z"),
+        node("spare", "Controlled Buffer", 1),
+        gate("bus", "Resolved Net", 1, 2),
+        node("q", "NOR", 1),
+        node("nq", "NOR", 1),
+    ];
+    let mut wires = vec![
+        wire("undriven-before", 0, "spare", 1),
+        wire("zero", 0, "spare", 0),
+        wire("spare", 0, "bus", 0),
+        wire("q", 0, "bus", 1),
+        wire("bus", 0, "nq", 1),
+        wire("set", 0, "nq", 0),
+        wire("zero", 0, "q", 0),
+        wire("nq", 0, "q", 1),
+    ];
+    let mut run = Run::new(nodes.clone(), wires.clone());
+    run.settle(1);
+    run.set("set", "0");
+    run.settle(1);
+    assert_eq!((run.value("q"), run.value("nq")), ("1", "0"));
+
+    // The editor names an undriven wire's synthetic source after its first sink.
+    // A probe sorting before that sink changes the ID while the wire remains Z.
+    nodes[0]["value"] = json!("0");
+    nodes[2] = input("undriven-after", "Z");
+    nodes.push(node("probe", "Probe", 1));
+    wires[0] = wire("undriven-after", 0, "spare", 1);
+    wires.push(wire("undriven-after", 0, "probe", 0));
+    run.sim = run
+        .sim
+        .edited(&json!({"nodes":nodes, "wires":wires}).to_string())
+        .unwrap();
+    assert_eq!(run.settle(1).0["status"], "stable");
+    assert_eq!(run.value("probe"), "Z");
+    assert_eq!((run.value("q"), run.value("nq")), ("1", "0"));
+}
+
+#[test]
 fn buffer_drives_each_bus_lane_and_reads_floating_inputs_as_unknown() {
     let nodes = vec![
         input("a", &"01ZX".repeat(32)),
