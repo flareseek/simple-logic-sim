@@ -743,12 +743,14 @@ async function step() {
   const result = await simulation.send({ op: 'step' })
   applyResult(result)
 }
-function scheduleEdge(generation: number) {
+function scheduleEdge(generation: number, previousStart?: number) {
   if (!running || generation !== runGeneration) return
   const period = 1000 / Number(el<HTMLSelectElement>('speed').value)
+  const delay = previousStart === undefined ? period : Math.max(0, period - (performance.now() - previousStart))
   timer = window.setTimeout(() => {
     void inCurrentDocument(async () => {
       if (!running || generation !== runGeneration) return
+      const started = performance.now()
       try {
         await step()
       } catch (error) {
@@ -756,9 +758,9 @@ function scheduleEdge(generation: number) {
         renderStatus()
         throw error
       }
-      scheduleEdge(generation)
+      scheduleEdge(generation, started)
     })
-  }, period)
+  }, delay)
 }
 el('run').onclick = () => {
   if (engineError !== undefined) {

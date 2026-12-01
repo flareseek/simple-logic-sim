@@ -704,6 +704,25 @@ await withBrowser(async (page, _version, origin) => {
     'copy from the visible outgoing circuit replaces the previous clipboard');
   assert.equal(transferred.wires.length, parallels.wires.length);
 
+  // The 2 Hz selector gives one edge every 500 ms including the Worker's time.
+  const clockOrigin = Date.UTC(2025, 0, 1);
+  await page.clock.install({ time: clockOrigin });
+  await page.goto(origin + '/?example=d-latch');
+  await signal('clk', '0');
+  await page.clock.pauseAt(clockOrigin + 60_000);
+  await holdReply();
+  await el('#run').evaluate(button => button.click());
+  await page.clock.runFor(500);
+  await replyHeld();
+  await page.clock.runFor(300);
+  await releaseReply();
+  await signal('clk', '1');
+  await page.clock.runFor(199);
+  assert.equal(await el('#edge-count').textContent(), 'Edge 1');
+  await page.clock.runFor(1);
+  await textIs('#edge-count', 'Edge 2');
+  await signal('clk', '0');
+
   assert.deepEqual(errors, []);
   console.log('Browser editor passed placement, wiring, group moves, file round trips, latch retention, clock and feedback checks.');
 }, { httpAlias: 'workbench.test' });
