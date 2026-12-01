@@ -129,6 +129,16 @@ await withBrowser(async (page, _version, origin) => {
   const readable = await el('#toast').evaluate(e =>
     e.scrollWidth <= e.clientWidth && e.getBoundingClientRect().top >= e.parentElement.getBoundingClientRect().top);
   assert(readable, 'Long component labels must leave the whole diagnostic readable within the canvas');
+  await page.setViewportSize({ width: 280, height: 653 });
+  for (const selector of ['#step', '#run']) {
+    assert(await el(selector).evaluate(button => {
+      const range = document.createRange();
+      range.selectNodeContents(button);
+      const box = button.getBoundingClientRect();
+      return [...range.getClientRects()].every(part => part.left >= box.left && part.right <= box.right);
+    }), selector + ' content must stay inside its button when the status reads Oscillating');
+  }
+  await page.setViewportSize({ width: 320, height: 568 });
 
   await page.goto(origin);
   await el('#engine-status').filter({ hasText: 'Engine ready' }).waitFor();

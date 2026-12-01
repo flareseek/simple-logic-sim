@@ -494,6 +494,23 @@ await withBrowser(async (page) => {
   assert.deepEqual((await latest('connect'))?.to, { node: 'v', pin: 0 },
     'a driven input leaves the next pin free to start a valid wire')
 
+  // A captured pointer still sends its release to the canvas over a floating toolbar.
+  await resetWires([a, u])
+  await page.evaluate(({ x, y }) => {
+    const tool = document.createElement('button')
+    tool.id = 'cover-pin'
+    tool.style.cssText = `position:absolute;left:${x - 12}px;top:${y - 12}px;width:24px;height:24px`
+    document.body.append(tool)
+  }, { x: sinkX, y: u.y })
+  await page.mouse.move(sourceX, a.y)
+  await page.mouse.down()
+  await page.mouse.move(sinkX, u.y)
+  await page.mouse.up()
+  assert.equal(await latest('connect'), undefined, 'a release over a control cannot connect its hidden pin')
+  await page.locator('#cover-pin').evaluate(button => button.remove())
+  await click(sinkX, u.y)
+  assert.deepEqual((await latest('connect'))?.to, trunk.to, 'the same draft can finish on the exposed pin')
+
   const preview = () => page.evaluate(() => window.preview)
   const savedPath = () => page.evaluate(async () => {
     const { pins, route } = await import('/web/canvas-geometry.ts')
@@ -795,6 +812,16 @@ await withBrowser(async (page) => {
     await page.mouse.up()
     assert.equal(await latest('move'), undefined, 'navigation while dragging must not move a component in the new view')
   }
+
+  await page.evaluate(() => view.setTool('pan'))
+  await page.mouse.move(500, 250)
+  await page.mouse.down()
+  await page.mouse.move(525, 275)
+  const beforeSwitch = await screenPoint(a.x, a.y)
+  await page.evaluate(() => view.setTool('select'))
+  await page.mouse.move(550, 300)
+  await page.mouse.up()
+  assert.deepEqual(await screenPoint(a.x, a.y), beforeSwitch, 'switching tools ends a captured pan')
 
   await page.mouse.move(...await screenPoint(a.x, a.y))
   await page.mouse.down()

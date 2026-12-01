@@ -1107,6 +1107,13 @@ dialog h2 {
   }
 }
 @media (max-width: 319px) {
+  .run-controls > .primary {
+    min-width: auto;
+  }
+  .run-controls button > i,
+  .run-controls button > svg {
+    display: none;
+  }
   .mast {
     padding-inline: 6px;
   }

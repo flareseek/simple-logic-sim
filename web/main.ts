@@ -46,7 +46,7 @@ let timer: number | undefined
 let runGeneration = 0
 let toastTimer: number | undefined
 let commands: Promise<void> | undefined
-let documentGeneration = 0
+let documentGeneration: { finalRevision?: CircuitDocument } = {}
 const simulation = new Simulation()
 
 function notice(message: string, error = false) {
@@ -649,9 +649,9 @@ async function installCircuit(checked: CircuitDocument, mode: 'initial' | 'open'
     stopRunning()
     edges = 0
   }
-  doc = checked
   if (mode === 'open') {
-    documentGeneration++
+    documentGeneration.finalRevision = doc
+    documentGeneration = {}
     pendingCopy = undefined
     monitor.clear()
     el('signals').replaceChildren()
@@ -660,6 +660,7 @@ async function installCircuit(checked: CircuitDocument, mode: 'initial' | 'open'
     closeCanvasMenu()
     if (rename.open) rename.close('cancel')
   }
+  doc = checked
   values = Object.create(null)
   displayDocument(mode !== 'open')
   applyResult(result)
@@ -769,15 +770,18 @@ el<HTMLInputElement>('file').onchange = (event) => {
     })
 }
 el('save').onclick = () => {
+  const generation = documentGeneration
   void enqueue(() => {
+    // An open may finish before this download, after earlier edits to the visible file.
+    const circuit = generation.finalRevision ?? doc
     const link = document.createElement('a')
     link.href = URL.createObjectURL(
-      new Blob([JSON.stringify(doc, null, 2)], { type: 'application/json' }),
+      new Blob([JSON.stringify(circuit, null, 2)], { type: 'application/json' }),
     )
-    link.download = (doc.name.replace(/[^\p{L}\p{N}_. -]/gu, '').trim() || 'circuit') + '.logic.json'
+    link.download = (circuit.name.replace(/[^\p{L}\p{N}_. -]/gu, '').trim() || 'circuit') + '.logic.json'
     link.click()
     setTimeout(() => URL.revokeObjectURL(link.href), 1000)
-    savedDocument = doc
+    if (generation === documentGeneration) savedDocument = circuit
     notice('Circuit saved.')
   })
 }
@@ -923,7 +927,10 @@ window.addEventListener('keydown', (event) => {
       break
     case 'escape':
       showMenu(false)
-      if (tool !== 'wire') chooseTool('select')
+      if (tool === 'wire') {
+        view.setTool('wire')
+        notice('')
+      } else chooseTool('select')
       break
     case 'delete':
     case 'backspace':

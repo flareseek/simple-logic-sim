@@ -206,6 +206,18 @@ test('a near-pin manual bend finishes directly in either drawing direction', () 
   }
 })
 
+test('a waypoint on the starting pin column keeps the horizontal lead in either drawing direction', () => {
+  for (const side of ['in', 'out']) {
+    const start = point(63, 96), end = point(63, 180)
+    const bounds = side === 'out' ? { left: 0, right: 57, top: 60, bottom: 120 }
+      : { left: 69, right: 132, top: 60, bottom: 120 }
+    const path = bendPath([start], 'h', end, { side, bounds })
+    assert.equal(path[1].y, start.y)
+    assert(side === 'out' ? path[1].x > start.x : path[1].x < start.x)
+    assert.deepEqual(path.at(-1), end)
+  }
+})
+
 test('a branch leaves its horizontal trunk at the chosen tap and enters the exact pin', () => {
   const tap = point(120, 48)
   assert.deepEqual(pinPath([source, tap], 'v', sink, 1), [source, tap, point(120, 96), sink])

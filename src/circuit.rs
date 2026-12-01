@@ -495,14 +495,30 @@ impl Circuit {
                 let mut bits = 0;
                 for (pin, &slot) in node.inputs.iter().enumerate() {
                     if let Some(slot) = slot
-                        && !affected[self.owners[slot]]
                         && let Some(&Some(old_input)) = previous.nodes[j].inputs.get(pin)
                         && self.pin_id(slot) == previous.pin_id(old_input)
                     {
-                        bits |= node.kind.controlling_inputs(old_levels[old_input]);
+                        let mut control =
+                            forced_level & node.kind.controlling_inputs(old_levels[old_input]);
+                        if !affected[self.owners[slot]] {
+                            bits |= control;
+                            continue;
+                        }
+                        while control != 0 {
+                            let bit = control.trailing_zeros() as usize;
+                            if self.stable_wire_lane(slot, bit, levels, |i| !affected[i])
+                                && previous.stable_wire_lane(old_input, bit, old_levels, |j| {
+                                    self.by_id
+                                        .get(&previous.nodes[j].id)
+                                        .is_some_and(|&i| !affected[i])
+                                })
+                            {
+                                bits |= 1 << bit;
+                            }
+                            control &= control - 1;
+                        }
                     }
                 }
-                bits &= forced_level;
                 if bits != 0 {
                     blocked.push((node.first, old_slot, bits));
                 }
@@ -606,6 +622,49 @@ impl Circuit {
             .filter_map(move |(i, &input)| input.map(|driver| (first_pin + i, driver, input_bit)))
     }
 
+    // A wiring adapter can belong to a feedback component while carrying an
+    // independent control on this lane. Every hop must already hold the
+    // driver's level, otherwise a pending transition can still reach the gate.
+    fn stable_wire_lane(
+        &self,
+        mut slot: usize,
+        mut bit: usize,
+        levels: &[Signal],
+        stable: impl Fn(usize) -> bool,
+    ) -> bool {
+        let expected = levels[slot].bit(bit);
+        if expected == Signal::X {
+            return false;
+        }
+        let mut seen = HashSet::new();
+        loop {
+            if levels[slot].bit(bit) != expected {
+                return false;
+            }
+            let i = self.owners[slot];
+            if stable(i) {
+                return true;
+            }
+            let node = &self.nodes[i];
+            if !matches!(node.kind, Kind::Splitter | Kind::Joiner | Kind::BitExtender)
+                || !seen.insert((slot, bit))
+            {
+                return false;
+            }
+            if let Some((_, driver, lane)) = self.lane_inputs(slot, bit).next() {
+                (slot, bit) = (driver, lane);
+            } else {
+                return node.kind == Kind::BitExtender
+                    && bit >= usize::from(node.input_width)
+                    && match node.extension_type {
+                        ExtensionType::Zero => expected == Signal::ZERO,
+                        ExtensionType::One => expected == Signal::ZERO.invert(),
+                        _ => false,
+                    };
+            }
+        }
+    }
+
     pub(crate) fn resolve_latch_races(&self, staged: &mut [(usize, Signal)], levels: &[Signal]) {
         if self.latch_peers.is_empty() {
             return;
@@ -665,13 +724,12 @@ impl Circuit {
                 return true;
             }
             let node = &self.nodes[owner];
-            // An external controlling bit already forcing this output cuts
-            // the return path. A bit from the cyclic group cannot prove that.
+            // A controlling lane independent of the pair cuts this return path.
             let mask = 1u128 << lane;
             if node.kind.forced_outputs(levels[slot]) & mask != 0
                 && node.inputs.iter().flatten().any(|&s| {
-                    self.feedback[self.owners[s]] != group
-                        && node.kind.controlling_inputs(levels[s]) & mask != 0
+                    node.kind.controlling_inputs(levels[s]) & mask != 0
+                        && self.stable_wire_lane(s, lane, levels, |i| self.feedback[i] != group)
                 })
             {
                 continue;

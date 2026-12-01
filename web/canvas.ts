@@ -348,8 +348,7 @@ export class CircuitCanvas {
   }
 
   setTool(tool: Tool) {
-    if (this.gesture?.type === 'move' || this.gesture?.type === 'marquee' || this.gesture?.type === 'resize' || this.gesture?.type === 'tap')
-      this.cancelGesture()
+    if (this.gesture) this.cancelGesture()
     this.tool = tool
     this.draft = null
     this.hover = null
@@ -919,7 +918,7 @@ export class CircuitCanvas {
     } else if (
       g?.type === 'startWire' &&
       Math.hypot(g.start.x - screen.x, g.start.y - screen.y) > 5 &&
-      this.draft
+      this.draft && document.elementFromPoint(e.clientX, e.clientY) === this.canvas
     ) {
       const pin = this.pinAt(pos),
         hit = pin || this.nodeAt(pos) ? null : this.wireAt(pos)

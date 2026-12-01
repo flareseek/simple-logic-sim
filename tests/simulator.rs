@@ -1053,6 +1053,41 @@ fn wiring_a_disabled_feedback_control_preserves_held_bits() {
 }
 
 #[test]
+fn wiring_feedback_masked_by_a_constant_extension_lane_preserves_a_latch() {
+    let mut nodes = vec![
+        input("set", "1"),
+        extender("ext", 1, 2, "zero"),
+        node("split", "Splitter", 2),
+        node("reset", "AND", 1),
+        node("q", "NOR", 1),
+        node("nq", "NOR", 1),
+    ];
+    let mut wires = vec![
+        wire("q", 0, "ext", 0),
+        wire("ext", 0, "split", 0),
+        wire("split", 1, "reset", 0),
+        wire("reset", 0, "q", 0),
+        wire("set", 0, "nq", 0),
+        wire("nq", 0, "q", 1),
+        wire("q", 0, "nq", 1),
+    ];
+    let mut run = Run::new(nodes.clone(), wires.clone());
+    run.settle(1);
+    run.set("set", "0");
+    run.settle(1);
+    assert_eq!((run.value("q"), run.value("nq")), ("1", "0"));
+
+    nodes[0]["value"] = json!("0");
+    wires.push(wire("q", 0, "reset", 1));
+    run.sim = run
+        .sim
+        .edited(&json!({"nodes": nodes, "wires": wires}).to_string())
+        .unwrap();
+    assert_eq!(run.settle(1).0["status"], "stable");
+    assert_eq!((run.value("q"), run.value("nq")), ("1", "0"));
+}
+
+#[test]
 fn wiring_a_held_q_to_a_spare_control_bus_lane_preserves_the_latch() {
     let mut nodes = vec![
         input("s", "1"),
@@ -1402,6 +1437,36 @@ fn releasing_a_latch_with_an_inactive_feedback_path_loses_only_the_racing_bit() 
     assert_eq!(run.settle(1).0["status"], "stable");
     assert_eq!((run.value("q"), run.value("nq")), ("0X", "0X"));
     assert_eq!(run.value("sticky"), "XX", "a false pulse would be stored");
+}
+
+#[test]
+fn releasing_a_latch_with_feedback_masked_by_an_extension_lane_loses_its_bit() {
+    let mut run = Run::new(
+        vec![
+            input("both", "1"),
+            extender("ext", 1, 2, "zero"),
+            node("split", "Splitter", 2),
+            node("mask", "AND", 1),
+            gate("q", "NOR", 1, 3),
+            node("nq", "NOR", 1),
+        ],
+        vec![
+            wire("both", 0, "q", 0),
+            wire("both", 0, "nq", 0),
+            wire("nq", 0, "q", 1),
+            wire("q", 0, "nq", 1),
+            wire("q", 0, "ext", 0),
+            wire("ext", 0, "split", 0),
+            wire("split", 1, "mask", 0),
+            wire("q", 0, "mask", 1),
+            wire("mask", 0, "q", 2),
+        ],
+    );
+    run.settle(1);
+    assert_eq!((run.value("q"), run.value("nq")), ("0", "0"));
+    run.set("both", "0");
+    assert_eq!(run.settle(1).0["status"], "stable");
+    assert_eq!((run.value("q"), run.value("nq")), ("X", "X"));
 }
 
 #[test]

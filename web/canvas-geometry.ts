@@ -191,13 +191,14 @@ export function bendPath(
   const align = (value: number, previous: number) =>
     Math.abs(value - previous) <= GRID / 2 ? previous : snap(value)
   const end = { x: align(cursor.x, last.x), y: align(cursor.y, last.y) }
-  if (start && path.length === 1) {
+  if (start && path.length === 1 && !same(last, end)) {
     const direction = start.side === 'out' ? 1 : -1
-    if ((end.x - last.x) * direction < 0) {
+    if ((end.x - last.x) * direction <= 0) {
       const exitX = last.x + direction * GRID
       const { top, bottom } = start.bounds
       let laneY = end.y
-      if (laneY >= top && laneY <= bottom) laneY = nearerRow(last.y, end.y, ...outsideRows(start.bounds))
+      if (end.x !== last.x && laneY >= top && laneY <= bottom)
+        laneY = nearerRow(last.y, end.y, ...outsideRows(start.bounds))
       return compact([last, { x: exitX, y: last.y }, { x: exitX, y: laneY }, { x: end.x, y: laneY }, end])
     }
   }

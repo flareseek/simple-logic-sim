@@ -72,11 +72,14 @@ await withBrowser(async (page, _version, origin) => {
     await el('[data-kind="' + kind + '"]').click();
     await click(x, y);
   }
-  async function save() {
-    const [download] = await Promise.all([page.waitForEvent('download'), el('#save').click()]);
+  async function readSavedCircuit(download) {
     const chunks = [];
     for await (const chunk of await download.createReadStream()) chunks.push(chunk);
     return JSON.parse(Buffer.concat(chunks));
+  }
+  async function save() {
+    const [download] = await Promise.all([page.waitForEvent('download'), el('#save').click()]);
+    return readSavedCircuit(download);
   }
   async function open(doc) {
     await el('#file').setInputFiles({
@@ -289,17 +292,42 @@ await withBrowser(async (page, _version, origin) => {
   const remaining = await save();
   assert.deepEqual(remaining.wires,[parallels.wires[1]],'Queued deletions must remove the selected wires');
 
+  // Escape still cancels a wire after a zoom button takes focus from the board.
+  await tool('wire');
+  await click(...pinPosition(parallels.nodes[0], 'out'));
+  await el('#zoom-in').click();
+  await page.keyboard.press('Escape');
+  await click(...pinPosition(parallels.nodes[1], 'in'));
+  assert.deepEqual((await save()).wires, remaining.wires, 'Escape after zoom cancelled the unfinished wire');
+  await tool('select');
+
   // An action on the outgoing canvas cannot edit a new file with matching IDs.
   await holdReply(); await open({...parallels,name:'Replacement'}); await replyHeld();
+  const outgoingDownload = page.waitForEvent('download');
+  await el('#save').click();
   await click(120,120);
   await el('#rename').click();
   await el('#circuit-name').fill('Outgoing circuit title');
   await releaseReply();
+  assert.deepEqual(await readSavedCircuit(await outgoingDownload), remaining, 'Save exports the circuit visible when clicked');
   await textIs('#project-title', 'Replacement');
   if (await el('#rename-dialog').isVisible()) await el('#circuit-name').press('Enter');
   const replacement = await save();
   assert.equal(replacement.name,'Replacement', 'An outgoing rename dialog cannot rename the next circuit');
   assert.equal(replacement.nodes[0].value,'1','Prior document input toggle leaked into a replacement file');
+
+  // Include edits issued before Open, even when the old view has not drawn them yet.
+  await holdReply(); await click(120,120); await replyHeld();
+  page.once('dialog', dialog => dialog.accept());
+  await open({ ...parallels, name: 'Next file' });
+  const editedDownload = page.waitForEvent('download');
+  await el('#save').click();
+  await releaseReply();
+  const editedFile = await editedDownload;
+  const editedCircuit = await readSavedCircuit(editedFile);
+  assert.equal(editedFile.suggestedFilename(), 'Replacement.logic.json');
+  assert.equal(editedCircuit.nodes[0].value, '0', 'The outgoing download includes the pending input change');
+  await textIs('#project-title', 'Next file');
 
   // Properties are edited through the inspector and the canonical bits are
   // saved with the chosen width, including partial unknowns.
