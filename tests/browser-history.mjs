@@ -133,5 +133,18 @@ await withBrowser(async (page, _version, origin) => {
   const corrected = await saved(() => el('#save').evaluate(button => button.click()));
   assert.equal(corrected.nodes[0].value, '0', 'Save commits a focused draft even when activation leaves focus in the input');
   assert.equal(exports, 1, 'only the corrected circuit is downloaded');
+  const beforeDraft = prompts;
+  await el('#component-label').fill('Unsaved label');
+  await el('#new').evaluate(button => button.click());
+  assert.equal(prompts, beforeDraft + 1, 'New checks a focused draft even when activation leaves focus in the inspector');
+  assert.equal(await el('#component-label').inputValue(), 'Unsaved label', 'cancelling keeps the draft available');
+  assert.equal((await saved()).nodes[0].label, 'Unsaved label');
+  await el('#component-label').fill('Edited again');
+  await Promise.all([page.waitForEvent('dialog'), el('#file').setInputFiles({
+    name: 'replacement.json', mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify({ ...unnamed, name: 'Replacement' })),
+  })]);
+  assert.equal(prompts, beforeDraft + 2, 'opening a file checks the focused draft too');
+  assert.equal((await saved()).nodes[0].label, 'Edited again', 'the retained draft can still be saved');
   console.log('Document history passed input, layout, wiring, saved revisions, and held latch checks.');
 });

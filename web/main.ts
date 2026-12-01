@@ -915,20 +915,26 @@ async function openCircuit(next: unknown) {
   chooseTool('select')
   view.fit()
 }
+
+// Some activations keep focus in the inspector. Queue its edit before the
+// replacement so the unsaved-changes check sees the same revision as Save.
+function requestOpen(read: () => unknown) {
+  commitInspectorDraft()
+  void enqueue(async () => openCircuit(await read()))
+}
+
 el('open').onclick = () => el<HTMLInputElement>('file').click()
 el<HTMLInputElement>('file').onchange = (event) => {
   const input = event.target as HTMLInputElement,
     file = input.files?.[0]
   input.value = ''
   if (file)
-    void enqueue(async () => {
-      let parsed: unknown
+    requestOpen(async () => {
       try {
-        parsed = JSON.parse(await file.text())
+        return JSON.parse(await file.text())
       } catch {
         throw Error('Could not read this file as circuit JSON.')
       }
-      await openCircuit(parsed)
     })
 }
 function commitInspectorDraft() {
@@ -962,9 +968,7 @@ saveButton.onclick = event => {
     notice('Circuit saved.')
   })
 }
-el('new').onclick = () => {
-  void enqueue(() => openCircuit(emptyCircuit()))
-}
+el('new').onclick = () => requestOpen(emptyCircuit)
 const menu = el('example-menu')
 const examples = el('examples')
 function showMenu(open: boolean) {
@@ -993,7 +997,7 @@ menu.querySelectorAll<HTMLElement>('[data-example]').forEach((button) => {
     showMenu(false)
     examples.focus()
     const example = exampleDocument(button.dataset.example)
-    if (example) void enqueue(() => openCircuit(example))
+    if (example) requestOpen(() => example)
   }
 })
 const rename = el<HTMLDialogElement>('rename-dialog')

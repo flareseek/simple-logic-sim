@@ -75,6 +75,7 @@ pub(crate) struct Engine {
     levels: Vec<Signal>,
     pending: Vec<bool>,
     frontier: Vec<usize>,
+    wiring: Vec<usize>,
     cursor: usize,
     staged: Vec<(usize, Signal)>,
     storage_updates: Vec<(usize, StorageUpdate)>,
@@ -127,6 +128,7 @@ impl Engine {
             clock: Signal::ZERO,
             pending,
             frontier,
+            wiring: Vec::new(),
             cursor: 0,
             staged: Vec::new(),
             storage_updates: Vec::new(),
@@ -212,10 +214,15 @@ impl Engine {
     pub(crate) fn advance(&mut self, budget: u32) -> Report<'_> {
         let mut evaluated = 0;
         for _ in 0..budget {
-            if self.frontier.is_empty() || !self.loop_nodes.is_empty() {
+            let wave = if self.wiring.is_empty() {
+                &self.frontier
+            } else {
+                &self.wiring
+            };
+            if wave.is_empty() || !self.loop_nodes.is_empty() {
                 break;
             }
-            let i = self.frontier[self.cursor];
+            let i = wave[self.cursor];
             let node = &self.circuit.nodes[i];
             let update = node.evaluate(
                 |slot| self.levels[slot],
@@ -231,13 +238,13 @@ impl Engine {
             }
             evaluated += u32::from(node.kind.is_gate());
             self.cursor += 1;
-            if self.cursor == self.frontier.len() {
+            if self.cursor == wave.len() {
                 self.commit_wave();
             }
         }
         let status = if !self.loop_nodes.is_empty() {
             "oscillating"
-        } else if self.frontier.is_empty() {
+        } else if self.frontier.is_empty() && self.wiring.is_empty() {
             "stable"
         } else {
             "running"
@@ -252,7 +259,12 @@ impl Engine {
     fn commit_wave(&mut self) {
         self.circuit
             .resolve_latch_races(&mut self.staged, &self.levels);
-        for i in self.frontier.drain(..) {
+        let wave = if self.wiring.is_empty() {
+            &mut self.frontier
+        } else {
+            &mut self.wiring
+        };
+        for i in wave.drain(..) {
             self.pending[i] = false;
         }
         self.cursor = 0;
@@ -285,10 +297,19 @@ impl Engine {
             for &(sink, _) in &self.circuit.sinks[slot] {
                 if self.circuit.nodes[sink].kind.is_observer() {
                     schedule(sink, &mut self.dirty, &mut self.changes);
+                } else if self.circuit.nodes[sink].kind == Kind::ResolvedNet
+                    && !self.circuit.feedback_junctions.contains(&sink)
+                {
+                    // Settle physical junctions before gates sample the next wave.
+                    // Junctions on a combinational loop participate in its timed rounds.
+                    schedule(sink, &mut self.pending, &mut self.wiring);
                 } else {
                     schedule(sink, &mut self.pending, &mut self.frontier);
                 }
             }
+        }
+        if !self.wiring.is_empty() {
+            return;
         }
         self.check_feedback();
         if self.sampling != Sampling::Running

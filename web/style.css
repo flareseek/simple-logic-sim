@@ -843,6 +843,9 @@ dialog input {
   width: min(440px, 92vw);
   max-height: 90dvh;
 }
+#memory-title {
+  overflow-wrap: anywhere;
+}
 #memory-dimensions {
   margin-top: 4px;
   font-size: 12px;

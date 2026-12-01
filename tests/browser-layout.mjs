@@ -156,6 +156,16 @@ await withBrowser(async (page, _version, origin) => {
   }
   await page.setViewportSize({ width: 320, height: 568 });
 
+  await open({ version: 1, name: 'Named memory', wires: [], nodes: [
+    { id: 'rom', kind: 'ROM', label: 'RegisterBank'.repeat(10), width: 8, x: 192, y: 144 },
+  ] });
+  await el('#schematic').focus();
+  await page.keyboard.press(process.platform === 'darwin' ? 'Meta+a' : 'Control+a');
+  await el('#show-inspector').click();
+  await el('#edit-memory').click();
+  assert(await el('#memory-dialog[open]').evaluate(d => d.scrollWidth <= d.clientWidth),
+    'the contents editor wraps a long component name within a mobile dialog');
+
   await page.goto(origin);
   await el('#engine-status').filter({ hasText: 'Engine ready' }).waitFor();
   const touch = await page.context().newCDPSession(page);

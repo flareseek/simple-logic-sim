@@ -333,6 +333,7 @@ export class CircuitCanvas {
         this.draft = null
       else {
         this.draft.start = pin
+        this.draft.tappedLine = current
         if (path.length === 1) this.draft.path = [pin]
         else if (!same(start, pin)) {
           const lead = pin.rotation ? fromPin(pin, path[1], [routingBounds(this.items.get(pin.node)!.node)])

@@ -892,6 +892,16 @@ await withBrowser(async (page, _version, origin) => {
   const tapPreview = await preview()
   await click(...end)
   assert.deepEqual(await committedPath(), tapPreview, 'branching into a rotated input retains the snapped tap')
+  const parallelTrunk = { from: { node: 'b', pin: 0 }, to: { node: 'v', pin: 0 }, points: [] }
+  const unrelatedWire = { from: { node: 'c', pin: 0 }, to: { node: 'w', pin: 0 }, points: [] }
+  await resetWires([a, u, { ...a, id: 'b', y: v.y }, v, { ...a, id: 'c', y: 480 }, { ...u, id: 'w', y: 480 }],
+    [unrelatedWire, trunk, parallelTrunk])
+  await click(288, a.y)
+  await page.evaluate(() => { doc.wires.shift(); refresh() })
+  await click(288, v.y)
+  const joinedAfterDeletion = await latest('connect')
+  assert.deepEqual([joinedAfterDeletion?.from.node, joinedAfterDeletion?.to.node], ['b', 'a'],
+    'a pending branch can join another wire after an unrelated deletion shifts both wire indices')
   for (const addBend of [false, true]) {
     await resetWires([a, u, v], [trunk])
     await click(288, 132)

@@ -2578,6 +2578,47 @@ fn gated_jk_feedback_with_both_controls_high_keeps_racing() {
 }
 
 #[test]
+fn shared_clock_wires_preserve_simultaneous_register_sampling() {
+    for (depth, driver_from_register) in [(1, false), (3, false), (1, true)] {
+        let mut nodes = vec![
+            input("one", "1"),
+            node("clk1", "Clock", 1),
+            node("clk2", "Clock", 1),
+            node("a", "Register", 1),
+            node("b", "Register", 1),
+        ];
+        let mut wires = vec![
+            wire("one", 0, "a", 0),
+            wire("clk1", 0, "a", 1),
+            wire("a", 0, "b", 0),
+        ];
+        if driver_from_register {
+            nodes.push(input("off", "0"));
+            nodes.push(node("released", "Controlled Buffer", 1));
+            wires.extend([wire("b", 0, "released", 0), wire("off", 0, "released", 1)]);
+        } else {
+            nodes.push(input("released", "Z"));
+        }
+        let mut driver = String::from("clk2");
+        for index in 0..depth {
+            let id = format!("junction-{index}");
+            nodes.push(gate(&id, "Resolved Net", 1, 2));
+            wires.push(wire(&driver, 0, &id, 0));
+            wires.push(wire("released", 0, &id, 1));
+            driver = id;
+        }
+        wires.push(wire(&driver, 0, "b", 1));
+        let mut run = Run::new(nodes, wires);
+        run.settle(1);
+        for (a, b) in [("1", "0"), ("1", "0"), ("1", "1")] {
+            run.sim.toggle_clocks();
+            assert_eq!(run.settle(1).0["status"], "stable");
+            assert_eq!((run.value("a"), run.value("b")), (a, b), "depth={depth}");
+        }
+    }
+}
+
+#[test]
 fn register_pipeline_samples_old_outputs_in_one_wave_and_honors_enable_clear() {
     let mut run = Run::new(
         vec![

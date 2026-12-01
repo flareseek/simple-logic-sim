@@ -62,4 +62,31 @@ export async function checkBufferExamples({ load, edit, input, step, pin }) {
   pin('clock-buffer', 'X');
   pin('q1', first);
   pin('q2', second);
+
+  // The second clock shares its wire with a released output. Both clocks
+  // still rise together, so stage two must sample stage one's previous Q.
+  const part = (id, kind, x, y, value) => ({ id, label: id, kind, width: 1, x, y, value });
+  const wire = (from, to, pin = 0, side) => ({
+    from: { node: from, pin: 0 }, to: { node: to, pin, side }, points: [],
+  });
+  await load(topology(validateDocument({
+    version: 1,
+    name: 'Pipeline with shared clock wire',
+    nodes: [
+      part('data', 'Input', 0, 0, '1'), part('q1', 'Register', 120, 0), part('q2', 'Register', 240, 0),
+      part('clk1', 'Clock', 0, 120), part('clk2', 'Clock', 120, 120), part('released', 'Input', 240, 120, 'Z'),
+    ],
+    wires: [
+      wire('data', 'q1'), wire('q1', 'q2'), wire('clk1', 'q1', 1), wire('clk2', 'q2', 1),
+      wire('released', 'clk2', 0, 'out'),
+    ],
+  })));
+  pin('q1', '0'); pin('q2', '0');
+  await step();
+  pin('q1', '1'); pin('q2', '0');
+  await input('data', '0');
+  await step();
+  pin('q1', '1'); pin('q2', '0');
+  await step();
+  pin('q1', '0'); pin('q2', '1');
 }

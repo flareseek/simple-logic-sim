@@ -91,6 +91,15 @@ impl Kind {
         self == Self::Ram && pin != 0
     }
 
+    fn propagates_without_clock(self, pin: usize) -> bool {
+        match self {
+            Self::FlipFlop => pin == 2,
+            Self::Register => pin == 3,
+            Self::Ram => pin == 0,
+            _ => true,
+        }
+    }
+
     fn has_no_new_feedback_inputs<T: Ord>(
         self,
         before: impl Iterator<Item = (usize, T)> + Clone,
@@ -404,6 +413,7 @@ pub(crate) struct Circuit {
     pub(crate) owners: Vec<usize>,
     /// Members of the same feedback component share a representative node index.
     pub(crate) feedback: Vec<Option<usize>>,
+    pub(crate) feedback_junctions: HashSet<usize>,
     // Output pin -> peers and the conditions that make their feedback paths transparent.
     latch_peers: HashMap<usize, Vec<LatchPeer>>,
     // Feedback pin -> the NAND/NOR output driving the path.
@@ -691,6 +701,42 @@ impl Circuit {
                 }
             },
         );
+        let mut feedback_junctions = HashSet::new();
+        if nodes
+            .iter()
+            .enumerate()
+            .any(|(i, node)| node.kind == Kind::ResolvedNet && feedback[i].is_some())
+        {
+            // A clock pin does not return the new stored word until sampling.
+            // Only combinational cycles require a junction delay of their own.
+            visit_feedback_components(
+                nodes.len(),
+                |i| {
+                    let node = &nodes[i];
+                    node.inputs
+                        .iter()
+                        .enumerate()
+                        .filter(move |(pin, _)| node.kind.propagates_without_clock(*pin))
+                        .filter_map(|(_, &slot)| slot.map(|s| owners[s]))
+                },
+                |i| {
+                    let node = &nodes[i];
+                    sinks[node.first..node.first + node.outputs()]
+                        .iter()
+                        .flatten()
+                        .filter(|&&(sink, pin)| nodes[sink].kind.propagates_without_clock(pin))
+                        .map(|&(sink, _)| sink)
+                },
+                |component| {
+                    feedback_junctions.extend(
+                        component
+                            .iter()
+                            .copied()
+                            .filter(|&i| nodes[i].kind == Kind::ResolvedNet),
+                    )
+                },
+            );
+        }
         Ok(Self {
             nodes,
             clocks,
@@ -698,6 +744,7 @@ impl Circuit {
             sinks,
             owners,
             feedback,
+            feedback_junctions,
             latch_peers,
             latch_sources,
             latch_groups,
