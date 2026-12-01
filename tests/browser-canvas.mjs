@@ -43,6 +43,52 @@ await withBrowser(async (page, _version, origin) => {
   })
   assert.deepEqual(wideReadouts.slice(0, 1), [], 'wide bus readouts fit the component or its output pin')
 
+  const overlappingWidths = await page.evaluate(async () => {
+    const { drawNode } = await import('/web/canvas-symbols.ts')
+    const { pins, rotateOffset } = await import('/web/canvas-geometry.ts')
+    const overlaps = []
+    for (const source of ['Input', 'Buffer']) {
+      for (const [rotation, distance] of [[0, 120], [0, 144], [90, 120], [90, 144],
+        [180, 120], [180, 144], [270, 120], [270, 144]]) {
+        const ctx = new OffscreenCanvas(320, 320).getContext('2d')
+        function textBounds(kind, pos) {
+          const boxes = []
+          ctx.fillText = (text, x, y, maxWidth = Infinity) => {
+            const ink = ctx.measureText(text), scale = Math.min(1, maxWidth / ink.width)
+            const anchor = ctx.getTransform().transformPoint({ x, y })
+            boxes.push({ text,
+              left: anchor.x - ink.actualBoundingBoxLeft * scale, right: anchor.x + ink.actualBoundingBoxRight * scale,
+              top: anchor.y - ink.actualBoundingBoxAscent, bottom: anchor.y + ink.actualBoundingBoxDescent,
+            })
+          }
+          const node = { ...pos, id: kind, kind, rotation, label: kind, width: 128 }
+          drawNode(ctx, node, pins(node), ['1'.repeat(128)], false, false, null)
+          return boxes
+        }
+        const start = textBounds(source, { x: 0, y: 0 })
+        const end = textBounds('Output', rotateOffset({ x: distance, y: 0 }, rotation))
+        if (start.some(a => end.some(b => (a.text === '128b' || b.text === '128b') &&
+            a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom)))
+          overlaps.push({ source, rotation, distance })
+      }
+    }
+    return overlaps
+  })
+  assert.deepEqual(overlappingWidths, [], 'bit widths and live values remain readable on short straight wires')
+
+  const pinFaces = await page.evaluate(async () => {
+    const { drawNode } = await import('/web/canvas-symbols.ts')
+    const { pins } = await import('/web/canvas-geometry.ts')
+    const node = { id: 'g', kind: 'AND', width: 128, inputCount: 4, rotation: 90, label: 'Gate', x: 108, y: 108 }
+    const contacts = pins(node), ctx = new OffscreenCanvas(216, 216).getContext('2d')
+    return [false, true].map(visible => {
+      ctx.clearRect(0, 0, 216, 216)
+      drawNode(ctx, node, contacts, ['0'.repeat(128)], false, false, null, undefined, visible)
+      return contacts.flatMap(p => [...ctx.getImageData(p.x - 3, p.y - 3, 6, 6).data])
+    })
+  })
+  assert.deepEqual(pinFaces[1], pinFaces[0], 'bit widths leave each contact face visible in a rotated row of bus pins')
+
   const memoryPaint = await page.evaluate(async () => {
     const { drawNode } = await import('/web/canvas-symbols.ts')
     const { pins } = await import('/web/canvas-geometry.ts')
@@ -211,20 +257,25 @@ await withBrowser(async (page, _version, origin) => {
       const label = rotation ? '데이터_BUS_31_0' : ''
       const tag = { id: 'tag', kind: 'Tunnel', label, x: 160, y: 160, width: 12, rotation, sizePercent: 150 }
       const ctx = new OffscreenCanvas(320, 320).getContext('2d')
-      const text = [], markers = []
-      ctx.fillText = (value, x, y, width) => {
+      const text = [], markers = [], ends = pins(tag)
+      ctx.fillText = (value, x, y, width = Infinity) => {
         const m = ctx.getTransform(), p = m.transformPoint({ x, y })
         text.push({ value, upright: m.a > 0 && Math.abs(m.b) < 0.001 && Math.abs(m.c) < 0.001,
-          centered: Math.hypot(p.x - tag.x, p.y - tag.y) < 9, fits: ctx.measureText(value).width <= width })
+          centered: Math.hypot(p.x - tag.x, p.y - tag.y) < 9, fits: ctx.measureText(value).width <= width,
+          nearPin: Math.hypot(p.x - ends[0].x, p.y - ends[0].y) < 36 })
       }
       ctx.fillRect = (_x, _y, w, h) => { if (w === 7 && h === 7) markers.push(w) }
-      drawNode(ctx, tag, pins(tag), ['1'], true, false, null)
+      drawNode(ctx, tag, ends, ['1'], true, false, null)
       result.push({ label, text, markers })
     }
     return result
   })
   for (const { label, text, markers } of tunnelPaint) {
-    assert.deepEqual(text, [{ value: label || 'Unnamed', upright: true, centered: true, fits: true }])
+    assert.equal(text.length, 2, 'a shared tunnel contact paints one width and one name')
+    const name = text.find(entry => entry.value === (label || 'Unnamed'))
+    assert(name?.upright && name.centered && name.fits, 'the tunnel name fits upright in the symbol')
+    const width = text.find(entry => entry.value === '12b')
+    assert(width?.upright && width.nearPin, 'the tunnel shows its width at its shared terminal')
     assert.equal(markers.length, 1, 'both wiring roles paint one shared pin')
   }
 

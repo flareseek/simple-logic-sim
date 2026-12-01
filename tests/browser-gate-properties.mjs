@@ -294,5 +294,70 @@ await withBrowser(async (page, _version, origin) => {
     return obscured;
   });
   assert.deepEqual(obscuredCaptions, [], 'a multiline output value leaves the gate caption visible at every rotation');
-  console.log('Gate inspector, shared Output 2, controlled buffer placement and bus handoff, and 1–128-bit buffer wiring passed.');
+
+  const pinWidths = { ...legacy, name: 'Pin widths', nodes: [
+    { ...sources[0], label: 'Switch', width: 1, value: '1' },
+    { ...probe, label: 'Byte output', width: 8, rotation: 90 },
+    { ...sources[1], label: 'Wide input', width: 128, value: '0'.repeat(128), rotation: 270 },
+    { ...gate, width: 8, inputCount: 3, rotation: 90 },
+    { ...gate, id: 'ram', kind: 'RAM', label: 'Memory', width: 128, addressBits: 3, x: 624, y: 432 },
+    { ...gate, id: 'clk', kind: 'Clock', label: 'Clock', x: 120, y: 432 },
+    { ...gate, id: 'extend', kind: 'Bit Extender', label: 'Extend', width: 16, inputWidth: 5,
+      extensionType: 'input', x: 384, y: 432, rotation: 180 },
+    { ...gate, id: 'tunnel', kind: 'Tunnel', label: 'Bus', width: 4, x: 624, y: 96 },
+  ] };
+  const fixedWidths = [
+    '1b', '128b',                       // The two input terminals
+    '8b', '8b', '8b', '8b',            // AND: three inputs and one output
+    '3b', '128b', '1b', '1b', '128b',  // RAM: address, data, clock, WE, read port
+    '1b', '5b', '1b', '16b', '4b',     // Clock, extender (with fill pin), one tunnel contact
+  ];
+  async function observeCanvasText() {
+    await canvas.evaluate(c => {
+      const ctx = c.getContext('2d');
+      const fillRect = ctx.fillRect.bind(ctx), fillText = ctx.fillText.bind(ctx);
+      window.canvasText = [];
+      ctx.fillRect = (x, y, w, h) => {
+        if (x === 0 && y === 0 && w === c.clientWidth && h === c.clientHeight) window.canvasText = [];
+        fillRect(x, y, w, h);
+      };
+      ctx.fillText = (text, ...args) => {
+        const t = ctx.getTransform();
+        window.canvasText.push({ text, size: parseFloat(ctx.font.match(/[\d.]+px/)[0]),
+          upright: t.a > 0 && t.d > 0 && Math.abs(t.b) < 0.001 && Math.abs(t.c) < 0.001 });
+        fillText(text, ...args);
+      };
+    });
+  }
+  async function checkWidths(expected) {
+    const frame = await page.evaluate(() => window.canvasText);
+    const labels = frame.filter(({text}) => /^\d+b$/.test(text));
+    assert.deepEqual(labels.map(({text}) => text).sort(), [...expected].sort(), 'width labels on the board');
+    const caption = frame.find(row => row.text === 'Switch');
+    assert(caption, 'the terminal name stays visible');
+    assert(labels.every(label => label.upright && label.size < caption.size), 'bit widths use small, upright text');
+  }
+  const showWidths = page.getByRole('checkbox', { name: 'Show pin bit widths' });
+  await observeCanvasText();
+  await open(pinWidths);
+  await checkWidths([...fixedWidths, '8b']);
+  assert(await showWidths.isChecked());
+  await page.locator('#step').click();
+  await page.locator('#edge-count').getByText('Edge 1', {exact: true}).waitFor();
+  await showWidths.uncheck();
+  await checkWidths([]);
+  assert(await page.locator('#undo').isDisabled(), 'hiding widths does not change circuit history');
+  assert.equal(await page.locator('#edge-count').textContent(), 'Edge 1');
+  await page.reload();
+  await observeCanvasText();
+  await open(pinWidths);
+  assert.equal(await showWidths.isChecked(), false);
+  await checkWidths([]);
+  await showWidths.check();
+  await checkWidths([...fixedWidths, '8b']);
+  await page.getByTitle('Inspect Byte output', {exact: true}).click();
+  await edit(bits, 16);
+  await output('X'.repeat(16));
+  await checkWidths([...fixedWidths, '16b']);
+  console.log('Gate inspector, shared Output 2, controlled buffer handoff, 1–128-bit wiring, and global per-pin width labels passed.');
 });

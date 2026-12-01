@@ -576,6 +576,23 @@ kbd {
   background: var(--line);
   margin: 0 3px;
 }
+.pin-width-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 24px;
+  margin-left: 3px;
+  padding: 0 5px 0 8px;
+  border-left: 1px solid var(--line);
+  cursor: pointer;
+  white-space: nowrap;
+  font-family: Geist, system-ui, sans-serif;
+}
+.pin-width-option input {
+  margin: 0;
+  accent-color: #147663;
+  cursor: pointer;
+}
 .empty {
   position: absolute;
   inset: 62px 12px 64px;

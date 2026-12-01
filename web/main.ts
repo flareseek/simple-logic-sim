@@ -1063,6 +1063,18 @@ document.querySelectorAll<HTMLElement>('[data-tool]').forEach((button) => {
 el('zoom-out').onclick = () => view.zoomBy(1 / 1.25)
 el('zoom-in').onclick = () => view.zoomBy(1.25)
 el('fit').onclick = () => view.fit()
+const showPinWidths = el<HTMLInputElement>('show-pin-widths')
+const pinWidthsKey = 'logicbench.showPinWidths'
+try {
+  showPinWidths.checked = localStorage.getItem(pinWidthsKey) !== 'false'
+} catch { /* The checkbox still works when browser storage is unavailable. */ }
+view.setShowPinWidths(showPinWidths.checked)
+showPinWidths.onchange = () => {
+  view.setShowPinWidths(showPinWidths.checked)
+  try {
+    localStorage.setItem(pinWidthsKey, String(showPinWidths.checked))
+  } catch { /* Keep the preference for this session. */ }
+}
 const drawerSides = ['library', 'inspector'] as const
 function setDrawer(open: typeof drawerSides[number] | null) {
   for (const side of drawerSides) {
@@ -1093,7 +1105,7 @@ for (const side of drawerSides) {
 window.addEventListener('keydown', (event) => {
   if (event.defaultPrevented || rename.open || memoryDialog.open || event.altKey) return
   const target = event.target as HTMLElement
-  if (target.closest('input,textarea,[contenteditable="true"]')) return
+  if (target.closest('input:not([type="checkbox"]),textarea,[contenteditable="true"]')) return
   // Prefer the printed shortcut on Latin layouts (e.g. QWERTZ). An IME
   // or non-Latin layout can report a jamo or "Process" for that letter.
   const localizedLetter = /^\p{Letter}$/u.test(event.key) && !/^[a-z]$/i.test(event.key)

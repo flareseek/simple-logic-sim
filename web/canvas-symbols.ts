@@ -1,6 +1,6 @@
 import { BIT_EXTENDER_DEFAULTS, componentScale, type Component, type Point, type Rotation } from './model'
 import {
-  baseBodyHeight, flipLabelSide, isMemory, LED_PIN_SIDE, LED_SIDE, MEMORY_HALF_WIDTH, PIN_SIDE, pinOffsetX, rotateOffset, selectionHalfHeight, selectionHalfWidth, TRANSISTOR_PIN_OFFSET, tunnelLabel, tunnelShape, verticalPins, type Pin,
+  baseBodyHeight, flipLabelSide, isMemory, LED_PIN_SIDE, LED_SIDE, MEMORY_HALF_WIDTH, PIN_SIDE, pinOffsetX, pinWidthLabel, rotateOffset, selectionHalfHeight, selectionHalfWidth, TRANSISTOR_PIN_OFFSET, tunnelLabel, tunnelShape, verticalPins, type Pin,
 } from './canvas-geometry'
 
 const INK = '#2c4241',
@@ -10,6 +10,7 @@ const INK = '#2c4241',
 const MONO = '"IBM Plex Mono", ui-monospace, SFMono-Regular, Consolas, monospace'
 const SANS = 'Geist, Inter, system-ui, sans-serif'
 const LABEL_FONT = '550 11px ' + SANS
+const WIDTH_FONT = '500 9px ' + MONO
 const LABEL_WIDTH = 155
 
 function labelLayout(node: Component) {
@@ -384,6 +385,24 @@ function drawTunnel(ctx: CanvasRenderingContext2D, node: Component, value: strin
   ctx.fillText(tunnelLabel(node), 0, 0, 2 * (verticalPins(node) ? halfHeight : halfLength - 5) - 8)
 }
 
+function drawPinWidths(ctx: CanvasRenderingContext2D, node: Component, nodePins: Pin[], scale: number) {
+  ctx.fillStyle = '#53665e'
+  ctx.textBaseline = 'middle'
+  const pixel = node.kind === 'LED'
+  ctx.font = pixel ? '600 6px ' + MONO : WIDTH_FONT
+  ctx.strokeStyle = PAPER
+  ctx.lineWidth = pixel ? 1 : 2
+  for (const pin of nodePins) {
+    if (node.kind === 'Tunnel' && pin.side === 'out') continue // One bidirectional contact.
+    const label = pinWidthLabel(node, pin, scale)
+    const x = (label.x - node.x) / scale, y = (label.y - node.y) / scale
+    ctx.textAlign = label.align
+    const text = pin.width + 'b'
+    ctx.strokeText(text, x, y, label.maxWidth)
+    ctx.fillText(text, x, y, label.maxWidth)
+  }
+}
+
 export function drawNode(
   ctx: CanvasRenderingContext2D,
   node: Component,
@@ -393,6 +412,7 @@ export function drawNode(
   oscillating: boolean,
   hover: Pin | null,
   pinValues: (string | undefined)[] | undefined = values,
+  showPinWidths = true,
 ) {
   const h = baseBodyHeight(node)
   const scale = componentScale(node)
@@ -422,6 +442,7 @@ export function drawNode(
     const draw = node.kind === 'LED' ? drawLed : drawTunnel
     draw(ctx, node, values?.[0], hover?.node === node.id)
     ctx.restore()
+    if (showPinWidths) drawPinWidths(ctx, node, nodePins, scale)
     ctx.restore()
     return
   }
@@ -489,6 +510,7 @@ export function drawNode(
   ctx.fillText(label, layout.x, layout.y, LABEL_WIDTH)
   const caption = node.width > 8 && !isTerminal && !isBus && layout.align === 'center' && layout.baseline === 'bottom'
     ? { halfWidth: Math.min(LABEL_WIDTH, ctx.measureText(label).width) / 2, bottom: layout.y } : undefined
+  if (showPinWidths) drawPinWidths(ctx, node, nodePins, scale)
   for (const pin of nodePins) {
     const px = (pin.x - node.x) / scale,
       py = (pin.y - node.y) / scale

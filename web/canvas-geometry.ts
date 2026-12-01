@@ -13,6 +13,23 @@ export const same = (a: Point, b: Point) => a.x === b.x && a.y === b.y
 export type Side = 'in' | 'out'
 export type Pin = Endpoint & Point & { side: Side; width: number; rotation?: Rotation }
 
+/** Upright caption anchor in world coordinates. Stagger the two ends of a
+ * short wire and leave the upper side of horizontal pins for signal values. */
+export function pinWidthLabel(node: Component, pin: Pin, scale: number) {
+  if (node.kind === 'LED') {
+    // Keep the single-bit marking on the edge of its own 24-unit pixel cell.
+    return { x: node.x + (pin.x < node.x ? -7 : 7) * scale,
+      y: node.y + (pin.y > node.y ? 9 : -10) * scale, align: 'center' as const, maxWidth: 8 }
+  }
+  const side = pin.side === 'out' ? 1 : -1
+  const outward = rotateOffset({ x: side, y: 0 }, pin.rotation)
+  const dx = outward.x ? 5 * outward.x : -5
+  const dy = outward.y ? 0 : pin.side === 'in' ? 12 : 4
+  // Rotated rows leave 17 units between contact squares on a 24-unit pitch.
+  return { x: pin.x + dx * scale, y: pin.y + dy * scale,
+    align: dx > 0 ? 'left' : 'right', maxWidth: outward.y ? 14 : 20 } as const
+}
+
 export interface Bounds {
   left: number
   top: number

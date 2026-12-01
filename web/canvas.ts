@@ -20,6 +20,7 @@ import {
   bendPath,
   pinPath,
   pinOffsetX,
+  pinWidthLabel,
   pins,
   route,
   translatedWirePoints,
@@ -187,6 +188,7 @@ export class CircuitCanvas {
   private loops = new Set<string>()
   private selection: ReadonlySet<string> = new Set()
   private selectedWire: number | null = null
+  private showPinWidths = true
   private tool: Tool = 'select'
   private scale = 1
   private origin: Point = { x: 0, y: 0 }
@@ -361,6 +363,12 @@ export class CircuitCanvas {
     this.render()
   }
 
+  setShowPinWidths(visible: boolean) {
+    if (this.showPinWidths === visible) return
+    this.showPinWidths = visible
+    this.render()
+  }
+
   setSelection(ids: ReadonlySet<string>) {
     this.selection = new Set([...ids].filter(id => this.items.has(id)))
     const g = this.gesture
@@ -440,8 +448,8 @@ export class CircuitCanvas {
     this.render()
   }
 
-  private makeItem(node: Component): Placed {
-    if (node.kind === 'Tunnel' || node.kind === 'LED') return { node, pins: pins(node), bounds: selectionBounds(node) }
+  private symbolBounds(node: Component): Bounds {
+    if (node.kind === 'Tunnel' || node.kind === 'LED') return selectionBounds(node)
     const bounds = componentBounds(node, 60), scale = componentScale(node)
     const flip = flipLabelSide(node)
     if (verticalPins(node)) {
@@ -459,7 +467,21 @@ export class CircuitCanvas {
       bounds.top -= 56 * scale
       bounds.bottom += (node.kind === 'Bit Extender' && node.extensionType === 'input' ? 22 : 10) * scale
     }
-    const nodePins = pins(node)
+    return bounds
+  }
+
+  private makeItem(node: Component): Placed {
+    const nodePins = pins(node), scale = componentScale(node), bounds = this.symbolBounds(node)
+    for (const pin of nodePins) {
+      if (node.kind === 'Tunnel' && pin.side === 'out') continue
+      const { x, y, align, maxWidth } = pinWidthLabel(node, pin, scale)
+      const width = maxWidth * scale
+      const left = align === 'left' ? x : align === 'right' ? x - width : x - width / 2
+      bounds.left = Math.min(bounds.left, left - 2 * scale)
+      bounds.right = Math.max(bounds.right, left + width + 2 * scale)
+      bounds.top = Math.min(bounds.top, y - 7 * scale)
+      bounds.bottom = Math.max(bounds.bottom, y + 7 * scale)
+    }
     const outputs = this.wireSources.size ? nodePins.filter(p => p.side === 'out') : []
     const outputSignals = outputs.map(pin => this.netSource(pin))
     return { node, pins: nodePins, bounds,
@@ -1534,6 +1556,7 @@ export class CircuitCanvas {
         this.loops.has(node.id),
         this.hover,
         outputSignals?.map(signal => this.values[signal.node]?.[signal.pin]),
+        this.showPinWidths,
       )
     }
     this.drawEditPreview(pointer)
@@ -1577,7 +1600,7 @@ export class CircuitCanvas {
       if (this.overview) {
         ctx.fillStyle = node.kind === 'LED' ? ledColor(values?.[0]) : OVERVIEW_NODE_COLOR
         ctx.fillRect(...this.overviewNodeRect(node))
-      } else drawNode(ctx, node, pins(node), values, false, false, null)
+      } else drawNode(ctx, node, pins(node), values, false, false, null, values, this.showPinWidths)
       ctx.restore()
     }
   }
