@@ -711,6 +711,80 @@ fn wiring_a_latch_output_to_a_second_peer_input_keeps_the_stored_bit() {
 }
 
 #[test]
+fn removing_a_parallel_feedback_wire_keeps_bits_held_by_the_remaining_path() {
+    for (kind, buffer, set, reset, hold_q, hold_nq, neutral) in [
+        ("NOR", "OR", "10", "01", "1X", "0X", "00"),
+        ("NAND", "AND", "01", "10", "0X", "1X", "11"),
+    ] {
+        let mut nodes = vec![
+            input("set", set),
+            input("reset", reset),
+            input("neutral", neutral),
+            node("q", kind, 2),
+            gate("nq", kind, 2, 3),
+            node("copy", buffer, 2),
+        ];
+        let mut wires = vec![
+            wire("set", 0, "nq", 0),
+            wire("reset", 0, "q", 0),
+            wire("q", 0, "nq", 1),
+            wire("nq", 0, "q", 1),
+            wire("q", 0, "copy", 0),
+            wire("neutral", 0, "copy", 1),
+            wire("copy", 0, "nq", 2),
+        ];
+        let mut run = Run::new(nodes.clone(), wires.clone());
+        run.settle(1);
+        run.set("set", neutral);
+        run.set("reset", neutral);
+        run.settle(1);
+        assert_eq!((run.value("q"), run.value("nq")), (set, reset));
+        nodes[0]["value"] = json!(neutral);
+        nodes[1]["value"] = json!(neutral);
+
+        // The floating pin can affect only the lane where Q is non-controlling.
+        let parallel_return = wires.pop().unwrap();
+        run.sim = run
+            .sim
+            .edited(&json!({"nodes": nodes, "wires": wires}).to_string())
+            .unwrap();
+        assert_eq!(run.settle(1).0["status"], "stable");
+        assert_eq!((run.value("q"), run.value("nq")), (hold_q, hold_nq));
+        wires.push(parallel_return);
+        run.sim = run
+            .sim
+            .edited(&json!({"nodes": nodes, "wires": wires}).to_string())
+            .unwrap();
+        assert_eq!(run.settle(1).0["status"], "stable");
+        assert_eq!((run.value("q"), run.value("nq")), (hold_q, hold_nq));
+    }
+}
+
+#[test]
+fn filling_a_floating_feedback_pin_during_a_pending_wave_cannot_store_a_stale_output() {
+    let mut nodes = vec![input("force", "1"), node("q", "OR", 1)];
+    let mut wires = vec![wire("force", 0, "q", 0)];
+    let mut run = Run::new(nodes.clone(), wires.clone());
+    run.settle(1);
+    assert_eq!(run.value("q"), "1");
+    run.set("force", "0");
+    let wave: Value = serde_json::from_str(&run.sim.advance(1)).unwrap();
+    assert_eq!(wave["status"], "running");
+    let changes: Value = serde_json::from_str(&run.sim.take_changes()).unwrap();
+    assert_eq!(changes["force"][0], "0");
+    assert!(changes.get("q").is_none());
+
+    nodes[0]["value"] = json!("0");
+    wires.push(wire("q", 0, "q", 1));
+    run.sim = run
+        .sim
+        .edited(&json!({"nodes": nodes, "wires": wires}).to_string())
+        .unwrap();
+    assert_eq!(run.settle(1).0["status"], "stable");
+    assert_eq!(run.value("q"), "X");
+}
+
+#[test]
 fn newly_wired_feedback_cannot_inherit_an_old_combinational_output() {
     let nodes = vec![input("d", "0"), node("a", "NOT", 1), node("b", "NOT", 1)];
     let mut run = Run::new(

@@ -59,12 +59,15 @@ impl Kind {
         )
     }
 
-    fn same_feedback_inputs<T: Ord>(
+    fn has_no_new_feedback_inputs<T: Ord>(
         self,
         before: impl Iterator<Item = (usize, T)> + Clone,
         after: impl Iterator<Item = (usize, T)> + Clone,
     ) -> bool {
-        if before.clone().eq(after.clone()) {
+        // Removing a return path cannot create storage. Keep the committed
+        // levels and let the next wave evaluate the newly floating input.
+        let mut existing = before.clone();
+        if after.clone().all(|edge| existing.any(|old| old == edge)) {
             return true;
         }
         if !self.is_gate() {
@@ -79,8 +82,10 @@ impl Kind {
             }
             drivers
         };
-        normalize(before.map(|(_, driver)| driver).collect())
-            == normalize(after.map(|(_, driver)| driver).collect())
+        let mut existing = normalize(before.map(|(_, driver)| driver).collect()).into_iter();
+        normalize(after.map(|(_, driver)| driver).collect())
+            .into_iter()
+            .all(|driver| existing.any(|old| old == driver))
     }
 
     fn inputs(
@@ -425,6 +430,27 @@ impl Circuit {
         (&node.id, slot - node.first)
     }
 
+    fn only_adds_nodes_and_wires(&self, previous: &Self, retained: &[Option<usize>]) -> bool {
+        previous.nodes.iter().enumerate().all(|(j, old)| {
+            let Some(&i) = self.by_id.get(&old.id) else {
+                return false;
+            };
+            let node = &self.nodes[i];
+            if retained[i] != Some(j)
+                || !node.same_input_layout(old)
+                || node.inputs.len() != old.inputs.len()
+                || node.source != old.source
+            {
+                return false;
+            }
+            old.inputs.iter().enumerate().all(|(pin, &before)| {
+                before.is_none_or(|s| {
+                    node.inputs[pin].is_some_and(|t| self.pin_id(t) == previous.pin_id(s))
+                })
+            })
+        })
+    }
+
     // An external control keeps its committed level only if neither the edit
     // nor a pending wave can affect it. Propagate those possibilities forward.
     fn edit_affected_nodes(
@@ -496,22 +522,28 @@ impl Circuit {
                     .copy_from_slice(&old_levels[start..start + node.outputs()]);
             }
             if let Some(group) = self.feedback[i] {
-                let same = old.is_some_and(|j| {
+                let retained_feedback = old.is_some_and(|j| {
                     previous.feedback[j].is_some()
                         && node.same_input_layout(&previous.nodes[j])
-                        && node.kind.same_feedback_inputs(
+                        && node.kind.has_no_new_feedback_inputs(
                             previous.feedback_inputs(j),
                             self.feedback_inputs(i),
                         )
                 });
-                changed[group] |= !same;
+                changed[group] |= !retained_feedback;
             }
         }
         if !changed.contains(&true) {
             return;
         }
+        // Connecting a floating pin refines an X. When this is the only
+        // change to the settled circuit, every previously known bit still
+        // holds even if the new wire closes another feedback path.
+        if !old_pending.contains(&true) && self.only_adds_nodes_and_wires(previous, &retained) {
+            return;
+        }
 
-        // A storage loop is new only if its own internal connections changed.
+        // A new return path can introduce storage that the old circuit did not have.
         // Compare exact lanes for the affected components so editing one bus
         // bit cannot erase state on a separate bit of the same component.
         let mut old_groups = vec![false; previous.nodes.len()];
@@ -604,7 +636,7 @@ impl Circuit {
         };
         self.visit_feedback_lanes(&new_bits, |cycle| {
             let members: HashSet<_> = cycle.iter().copied().collect();
-            let unchanged = cycle.iter().all(|&(slot, bit)| {
+            let retained_feedback = cycle.iter().all(|&(slot, bit)| {
                 let Some((prior_slot, prior_bit)) = old_lane(slot, bit) else {
                     return false;
                 };
@@ -621,9 +653,9 @@ impl Circuit {
                     .map(|(pin, s, b)| (pin, old_lane(s, b)));
                 self.nodes[self.owners[slot]]
                     .kind
-                    .same_feedback_inputs(before, after)
+                    .has_no_new_feedback_inputs(before, after)
             });
-            if !unchanged {
+            if !retained_feedback {
                 for &(slot, bit) in cycle {
                     levels[slot].known &= !(1 << bit);
                     levels[slot].ones &= !(1 << bit);
