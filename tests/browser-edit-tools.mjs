@@ -298,6 +298,16 @@ await withBrowser(async (page, _version, origin) => {
     'copying a canvas selection replaces the previously copied output after selecting page text');
   assert.equal(afterTextSelection.nodes.length, 3);
 
+  await page.locator('[data-signal="a"]').dblclick();
+  assert.equal(await page.evaluate(() => window.getSelection().toString()), '0');
+  await page.keyboard.press(mod + '+a');
+  await page.keyboard.press(mod + '+c');
+  await page.keyboard.press(mod + '+v');
+  const pastedAll = await save();
+  assert.equal(pastedAll.nodes.length, afterTextSelection.nodes.length * 2,
+    'Select All switches Copy from highlighted signal text to the complete circuit');
+  assert.equal(pastedAll.wires.length, afterTextSelection.wires.length * 2);
+
   const gateName = 'Arithmetic gate';
   const gates = Array.from({ length: 240 }, (_, i) => ({
     id: 'g' + i, kind: 'AND', width: 1, label: i === 0 ? gateName + ' 3' : gateName,

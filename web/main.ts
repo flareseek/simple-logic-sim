@@ -683,7 +683,6 @@ async function installCircuit(checked: CircuitDocument, mode: 'initial' | 'open'
   }
   if (mode === 'open') {
     documentGeneration.closed = { doc, selection: commandSelection }
-    documentGeneration = {}
     monitor.clear()
     el('signals').replaceChildren()
     selected = new Set()
@@ -694,6 +693,9 @@ async function installCircuit(checked: CircuitDocument, mode: 'initial' | 'open'
   doc = checked
   values = Object.create(null)
   displayDocument(mode !== 'open')
+  // Removing a focused inspector field can synchronously commit its draft.
+  // Keep those change handlers in the outgoing document until its controls are gone.
+  if (mode === 'open') documentGeneration = {}
   applyResult(result)
   if (mode === 'initial' || mode === 'open') {
     edits.length = 0
@@ -988,7 +990,7 @@ window.addEventListener('keydown', (event) => {
 function selectAll() {
   chooseTool('select')
   selectNodes(new Set(doc.nodes.map(node => node.id)), true)
-  el('schematic').focus({ preventScroll: true })
+  view.focusForEditing()
 }
 
 function rotateSelection(degrees: 90 | -90) {

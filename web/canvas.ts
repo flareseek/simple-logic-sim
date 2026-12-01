@@ -721,9 +721,9 @@ export class CircuitCanvas {
     window.removeEventListener('blur', this.endPinch)
   }
 
-  private focusForEditing() {
-    // Our pointer handlers prevent the native click that normally clears
-    // a text selection, which otherwise still receives the next Copy.
+  focusForEditing() {
+    // Selecting components gives the next Copy to the circuit, even when a
+    // monitor reading was highlighted before the click or keyboard shortcut.
     window.getSelection()?.removeAllRanges()
     this.canvas.focus({ preventScroll: true })
   }

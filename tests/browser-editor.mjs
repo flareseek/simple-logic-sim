@@ -323,6 +323,15 @@ await withBrowser(async (page, _version, origin) => {
   assert.equal(replacement.name,'Replacement', 'An outgoing rename dialog cannot rename the next circuit');
   assert.equal(replacement.nodes[0].value,'1','Prior document input toggle leaked into a replacement file');
 
+  await el('[data-signal="i0"]').click();
+  await holdReply(); await open(replacement); await replyHeld();
+  await el('#component-label').fill('Draft in the outgoing file');
+  await releaseReply();
+  await el('#component-label').waitFor({ state: 'detached' });
+  assert.deepEqual(await save(), replacement,
+    'an inspector draft still focused when Open completes cannot overwrite a matching ID in the next file');
+  assert(await el('#undo').isDisabled(), 'the replacement file starts with a clean history');
+
   // Include edits issued before Open, even when the old view has not drawn them yet.
   await holdReply(); await click(120,120); await replyHeld();
   page.once('dialog', dialog => dialog.accept());
