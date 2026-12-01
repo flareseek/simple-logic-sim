@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { pins } from '../web/canvas-geometry.ts'
+import { pins, symbolFootprint } from '../web/canvas-geometry.ts'
+import { crossesBody } from '../web/wire-routing.ts'
 import { withBrowser } from './browser-session.mjs'
 
 await withBrowser(async (page) => {
@@ -597,6 +598,18 @@ await withBrowser(async (page) => {
     view.setCircuit(doc)
     return view.lines.at(-1).path.map(p => [p.x, p.y])
   })
+  // The free passage is narrower than one grid cell beside the two terminals.
+  const nearbyInput = { ...a, x: 120, y: 120 }, nearbyOutput = { ...u, x: 216, y: 168 }
+  const nearbyGate = { ...captionGate, label: 'AND', x: 204, y: 108 }
+  await resetWires([nearbyGate, nearbyInput, nearbyOutput])
+  await click(...pointOf(pins(nearbyInput)[0]))
+  await page.mouse.move(...pointOf(pins(nearbyOutput)[0]))
+  const gapPreview = await preview()
+  assert(!crossesBody(gapPreview.map(([x, y]) => ({ x, y })), symbolFootprint(nearbyGate)),
+    'the preview passes outside the neighboring AND')
+  await click(...pointOf(pins(nearbyOutput)[0]))
+  assert.deepEqual(await committedPath(), gapPreview,
+    'saving a wire through a narrow terminal gap preserves the preview that clears the neighboring gate')
   const tunnel = { ...v, kind: 'Tunnel', id: 'net', label: 'Arithmetic_result_bus_31_0', x: 336, y: 264 }
   for (const rotation of [0, 90, 180, 270]) {
     const tag = { ...tunnel, rotation }

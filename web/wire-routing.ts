@@ -285,7 +285,11 @@ export function toPin(prefix: Point[], pin: Pin, obstacles: readonly RoutingBoun
 
 /** Reattach saved world-space bends after a rotated pin moves. Skip bends inside either endpoint's body. */
 export function reattachWire(start: Pin, end: Pin, vertices: Point[], endpointBodies: readonly RoutingBounds[]): Point[] {
-  const bends = vertices.filter(p => !same(p, start) && !same(p, end) && !endpointBodies.some(b =>
+  if (!vertices.length) return autoRoute(start, end, endpointBodies)
+  // Use the same clearance as the pin-to-pin router. A nearby pin can open a
+  // passage inside a terminal's margin, and bends in that passage must survive.
+  const bodies = endpointBodies.map(box => obstacleAtPins(box, start, end))
+  const bends = vertices.filter(p => !same(p, start) && !same(p, end) && !bodies.some(b =>
     p.x >= b.left && p.x <= b.right && p.y >= b.top && p.y <= b.bottom))
   if (!bends.length) return autoRoute(start, end, endpointBodies)
   const path: Point[] = [start]
@@ -293,7 +297,7 @@ export function reattachWire(start: Pin, end: Pin, vertices: Point[], endpointBo
     const last = path[path.length - 1]
     const departure = index === 0 ? heading(start) : 'any'
     const arrival = index === bends.length ? heading(end) : 'any'
-    const leg = betweenLeads(last, next, departure, arrival, endpointBodies)
+    const leg = betweenLeads(last, next, departure, arrival, bodies)
     path.push(...leg.slice(1))
   }
   return compact(path)
