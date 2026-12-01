@@ -431,25 +431,34 @@ impl Circuit {
         (&node.id, slot - node.first)
     }
 
-    fn only_adds_nodes_and_wires(&self, previous: &Self, retained: &[Option<usize>]) -> bool {
-        previous.nodes.iter().enumerate().all(|(j, old)| {
+    // Adding a driver to a floating pin refines X, so it cannot invalidate
+    // any settled bit. Follow the old wiring to find the nodes whose levels
+    // could instead be stale after an edit or a pending propagation wave.
+    fn stale_before_edit(
+        &self,
+        previous: &Self,
+        retained: &[Option<usize>],
+        old_pending: &[bool],
+    ) -> Vec<bool> {
+        let mut stale = old_pending.to_vec();
+        for (j, old) in previous.nodes.iter().enumerate() {
             let Some(&i) = self.by_id.get(&old.id) else {
-                return false;
+                stale[j] = true;
+                continue;
             };
             let node = &self.nodes[i];
-            if retained[i] != Some(j)
+            stale[j] |= retained[i] != Some(j)
                 || !node.same_input_layout(old)
                 || node.inputs.len() != old.inputs.len()
                 || node.source != old.source
-            {
-                return false;
-            }
-            old.inputs.iter().enumerate().all(|(pin, &before)| {
-                before.is_none_or(|s| {
-                    node.inputs[pin].is_some_and(|t| self.pin_id(t) == previous.pin_id(s))
-                })
-            })
-        })
+                || old.inputs.iter().enumerate().any(|(pin, &before)| {
+                    before.is_some_and(|s| {
+                        node.inputs[pin].is_none_or(|t| self.pin_id(t) != previous.pin_id(s))
+                    })
+                });
+        }
+        previous.mark_downstream(&mut stale);
+        stale
     }
 
     // An external control keeps its committed level only if neither the edit
@@ -463,7 +472,6 @@ impl Circuit {
         changed_groups: &[bool],
     ) -> Vec<bool> {
         let mut affected = vec![false; self.nodes.len()];
-        let mut work = Vec::new();
         for (i, node) in self.nodes.iter().enumerate() {
             let unchanged = retained[i].is_some_and(|j| {
                 let old = &previous.nodes[j];
@@ -478,11 +486,14 @@ impl Circuit {
                         .map(|p| p.map(|s| self.pin_id(s)))
                         .eq(old.inputs.iter().map(|p| p.map(|s| previous.pin_id(s))))
             });
-            if !unchanged {
-                affected[i] = true;
-                work.push(i);
-            }
+            affected[i] = !unchanged;
         }
+        self.mark_downstream(&mut affected);
+        affected
+    }
+
+    fn mark_downstream(&self, affected: &mut [bool]) {
+        let mut work: Vec<_> = (0..affected.len()).filter(|&i| affected[i]).collect();
         while let Some(i) = work.pop() {
             let node = &self.nodes[i];
             for &(sink, _) in self.sinks[node.first..node.first + node.outputs()]
@@ -495,7 +506,6 @@ impl Circuit {
                 }
             }
         }
-        affected
     }
 
     pub(crate) fn restore_levels(
@@ -514,7 +524,7 @@ impl Circuit {
                 })
             })
             .collect();
-        let mut changed = vec![false; self.nodes.len()];
+        let mut new_feedback = vec![false; self.nodes.len()];
         for (i, &old) in retained.iter().enumerate() {
             let node = &self.nodes[i];
             if let Some(j) = old {
@@ -531,16 +541,20 @@ impl Circuit {
                             self.feedback_inputs(i),
                         )
                 });
-                changed[group] |= !retained_feedback;
+                new_feedback[group] |= !retained_feedback;
+            }
+        }
+        if !new_feedback.contains(&true) {
+            return;
+        }
+        let stale = self.stale_before_edit(previous, &retained, old_pending);
+        let mut changed = vec![false; self.nodes.len()];
+        for (i, &old) in retained.iter().enumerate() {
+            if let (Some(j), Some(group)) = (old, self.feedback[i]) {
+                changed[group] |= new_feedback[group] && stale[j];
             }
         }
         if !changed.contains(&true) {
-            return;
-        }
-        // Connecting a floating pin refines an X. When this is the only
-        // change to the settled circuit, every previously known bit still
-        // holds even if the new wire closes another feedback path.
-        if !old_pending.contains(&true) && self.only_adds_nodes_and_wires(previous, &retained) {
             return;
         }
 

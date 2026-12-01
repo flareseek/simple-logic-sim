@@ -761,6 +761,40 @@ fn removing_a_parallel_feedback_wire_keeps_bits_held_by_the_remaining_path() {
 }
 
 #[test]
+fn an_independent_oscillator_preserves_a_held_bit_when_adding_a_feedback_wire() {
+    let mut nodes = vec![
+        input("set", "1"),
+        input("enable", "0"),
+        gate("held", "OR", 1, 3),
+        node("copy", "OR", 1),
+        node("osc", "NAND", 1),
+    ];
+    let mut wires = vec![
+        wire("set", 0, "held", 0),
+        wire("held", 0, "held", 1),
+        wire("held", 0, "copy", 0),
+        wire("enable", 0, "osc", 0),
+        wire("osc", 0, "osc", 1),
+    ];
+    let mut run = Run::new(nodes.clone(), wires.clone());
+    run.settle(1);
+    run.set("set", "0");
+    run.set("enable", "1");
+    assert_eq!(run.settle(1).0["loopNodes"], json!(["osc"]));
+    assert_eq!(run.value("held"), "1");
+
+    nodes[0]["value"] = json!("0");
+    nodes[1]["value"] = json!("1");
+    wires.push(wire("copy", 0, "held", 2));
+    run.sim = run
+        .sim
+        .edited(&json!({"nodes": nodes, "wires": wires}).to_string())
+        .unwrap();
+    assert_eq!(run.settle(1).0["loopNodes"], json!(["osc"]));
+    assert_eq!(run.value("held"), "1");
+}
+
+#[test]
 fn filling_a_floating_feedback_pin_during_a_pending_wave_cannot_store_a_stale_output() {
     let mut nodes = vec![input("force", "1"), node("q", "OR", 1)];
     let mut wires = vec![wire("force", 0, "q", 0)];
