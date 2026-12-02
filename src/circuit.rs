@@ -304,6 +304,11 @@ pub(crate) struct Node {
     pub(crate) source: Signal,
 }
 
+enum FeedbackControl {
+    Select(Signal),
+    FixedCarries(u128),
+}
+
 impl Node {
     fn same_input_layout(&self, old: &Self) -> bool {
         self.input_width == old.input_width
@@ -349,18 +354,7 @@ impl Node {
                     self.width,
                     self.numeric_type,
                     self.shift_type,
-                    |pin| {
-                        if pin != 2 {
-                            return input(pin);
-                        }
-                        // The cascade input defaults to zero when left open, including
-                        // a wire released by every driver. A driven X stays unknown.
-                        let width = self.pin_input_width(pin);
-                        self.inputs[pin]
-                            .map(&read)
-                            .filter(|&s| s != Signal::floating(width))
-                            .unwrap_or_else(|| Signal::zero(width))
-                    },
+                    |pin| self.arithmetic_input(pin, &read),
                 );
                 for (pin, value) in outputs.into_iter().take(self.outputs()).enumerate() {
                     emit(self.first + pin, value);
@@ -488,18 +482,42 @@ impl Node {
         self.kind.is_plexer() && pin == self.select_pin()
     }
 
-    // Ignore paths a steady select value cannot connect. Bits of the select
-    // that are uncertain during an edit or oscillation leave both paths open.
+    fn arithmetic_input(&self, pin: usize, read: &impl Fn(usize) -> Signal) -> Signal {
+        let value = self.inputs[pin].map(read);
+        if pin != 2 {
+            return value.unwrap_or_default();
+        }
+        // The cascade input defaults to zero when left open, including
+        // a wire released by every driver. A driven X stays unknown.
+        let width = self.pin_input_width(pin);
+        value
+            .filter(|&s| s != Signal::floating(width))
+            .unwrap_or_else(|| Signal::zero(width))
+    }
+
+    // Ignore paths a steady control or an independently fixed carry blocks.
     fn routes_lane(
         &self,
-        selects: &HashMap<usize, Signal>,
+        controls: &HashMap<usize, FeedbackControl>,
         out: usize,
         out_bit: usize,
         pin: usize,
         bit: usize,
     ) -> bool {
-        let Some(control) = selects.get(&self.first) else {
-            return true;
+        let control = match controls.get(&self.first) {
+            Some(FeedbackControl::Select(value)) => *value,
+            Some(FeedbackControl::FixedCarries(fixed)) => {
+                // A lower operand bit can only reach a higher bit through
+                // every intervening carry. The flag is above all result bits.
+                let through_output = if out == self.first {
+                    u128::MAX >> (u128::BITS as usize - 1 - out_bit)
+                } else {
+                    u128::MAX
+                };
+                let above_input = (u128::MAX << bit) << 1;
+                return fixed & above_input & through_output == 0;
+            }
+            None => return true,
         };
         if self.kind == Kind::Shifter && pin == 0 {
             // Shift a single marked data bit. A zero at the destination proves that
@@ -508,7 +526,7 @@ impl Node {
                 bits: 1 << bit,
                 ..Signal::zero(self.width)
             };
-            return arithmetic::shift(marked, *control, self.width, self.shift_type).zeros()
+            return arithmetic::shift(marked, control, self.width, self.shift_type).zeros()
                 & (1 << out_bit)
                 == 0;
         }
@@ -1275,8 +1293,8 @@ impl Circuit {
         // or all lanes, e.g. Q -> AND(0, Q) -> reset. Only pre-existing
         // storage can be preserved, so skip this walk for entirely new loops.
         let mut blocked = Vec::new();
-        let mut old_selects = HashMap::new();
-        let mut new_selects = HashMap::new();
+        let mut old_controls = HashMap::new();
+        let mut new_controls = HashMap::new();
         if old_groups.contains(&true) {
             let affected =
                 self.edit_affected_nodes(previous, old_levels, old_pending, &retained, &changed);
@@ -1295,14 +1313,14 @@ impl Circuit {
                 (0..previous.nodes.len()).filter(|&j| old_affected(j)),
                 old_affected,
             );
-            new_selects = self.feedback_selects(|slot| {
+            new_controls = self.feedback_controls(|slot| {
                 if affected[self.owners[slot]] {
                     new_fixed.get(&slot).copied().unwrap_or_default()
                 } else {
                     levels[slot]
                 }
             });
-            old_selects = previous.feedback_selects(|slot| {
+            old_controls = previous.feedback_controls(|slot| {
                 if old_affected(previous.owners[slot]) {
                     old_fixed.get(&slot).copied().unwrap_or_default()
                 } else {
@@ -1410,7 +1428,7 @@ impl Circuit {
             previous.visit_feedback_lanes(
                 &old_bits,
                 &written_ram,
-                &old_selects,
+                &old_controls,
                 &|_, _, _| true,
                 |cycle| old_cycles.extend(cycle.iter().map(|&lane| (lane, cycle[0]))),
             );
@@ -1437,7 +1455,7 @@ impl Circuit {
                     .lane_inputs(prior_slot, prior_bit, false)
                     .filter(|&(pin, s, b)| {
                         previous.nodes[previous.owners[prior_slot]].routes_lane(
-                            &old_selects,
+                            &old_controls,
                             prior_slot,
                             prior_bit,
                             pin,
@@ -1453,7 +1471,7 @@ impl Circuit {
                 let after = self
                     .lane_inputs(slot, bit, false)
                     .filter(|&(pin, s, b)| {
-                        self.nodes[self.owners[slot]].routes_lane(&new_selects, slot, bit, pin, b)
+                        self.nodes[self.owners[slot]].routes_lane(&new_controls, slot, bit, pin, b)
                             && active_input(self.owners[slot], s, b)
                     })
                     .filter(|(_, s, b)| members.contains(&(*s, *b)))
@@ -1484,7 +1502,7 @@ impl Circuit {
             };
             let mut anchors = HashSet::new();
             let mut unstable_groups = HashSet::new();
-            self.visit_feedback_lanes(&new_bits, &written_ram, &new_selects, &active, |cycle| {
+            self.visit_feedback_lanes(&new_bits, &written_ram, &new_controls, &active, |cycle| {
                 if cycle_is_retained(cycle, &active, true) {
                     anchors.extend(cycle.iter().copied().filter(|&(s, b)| was_known(s, b)));
                 } else {
@@ -1521,7 +1539,7 @@ impl Circuit {
             }
         }
         let active = |sink, driver, bit| !canceled.contains(&(sink, driver, bit));
-        self.visit_feedback_lanes(&new_bits, &written_ram, &new_selects, &active, |cycle| {
+        self.visit_feedback_lanes(&new_bits, &written_ram, &new_controls, &active, |cycle| {
             if !cycle_is_retained(cycle, &active, false) {
                 for &(slot, bit) in cycle {
                     levels[slot].known &= !(1 << bit);
@@ -1543,18 +1561,35 @@ impl Circuit {
         bits
     }
 
-    fn feedback_selects(&self, read: impl Fn(usize) -> Signal) -> HashMap<usize, Signal> {
+    fn feedback_controls(&self, read: impl Fn(usize) -> Signal) -> HashMap<usize, FeedbackControl> {
         self.nodes
             .iter()
             .enumerate()
             .filter_map(|(i, node)| {
-                if !(node.kind.is_plexer() || node.kind == Kind::Shifter)
-                    || self.feedback[i].is_none()
-                {
-                    return None;
-                }
-                let control = read(node.inputs[node.select_pin()]?);
-                (control.known != 0).then_some((node.first, control))
+                self.feedback[i]?;
+                let control = match node.kind {
+                    Kind::Adder | Kind::Subtractor => {
+                        let a = node.arithmetic_input(0, &read);
+                        let b = node.arithmetic_input(1, &read);
+                        let carry = node.arithmetic_input(2, &read);
+                        let (b, carry) = if node.kind == Kind::Subtractor {
+                            (b.invert(), carry.invert())
+                        } else {
+                            (b, carry)
+                        };
+                        let (_, _, fixed) = arithmetic::add_with_carries(a, b, carry, node.width);
+                        FeedbackControl::FixedCarries(fixed)
+                    }
+                    kind if kind.is_plexer() || kind == Kind::Shifter => {
+                        let select = read(node.inputs[node.select_pin()]?);
+                        if select.known == 0 {
+                            return None;
+                        }
+                        FeedbackControl::Select(select)
+                    }
+                    _ => return None,
+                };
+                Some((node.first, control))
             })
             .collect()
     }
@@ -1780,14 +1815,14 @@ impl Circuit {
                     .get(&driver)
                     .is_some_and(|mask| mask & (1 << bit) != 0)
         };
-        let selects = self.feedback_selects(|s| Signal {
+        let controls = self.feedback_controls(|s| Signal {
             known: levels[s].known & !changed_bits[s],
-            bits: levels[s].bits,
+            bits: levels[s].bits & !changed_bits[s],
         });
         self.visit_feedback_lanes(
             changed_bits,
             written_ram,
-            &selects,
+            &controls,
             &active_input,
             |component| {
                 for &(slot, _) in component {
@@ -1809,7 +1844,7 @@ impl Circuit {
         &self,
         active_bits: &[u128],
         written_ram: &HashMap<usize, u128>,
-        selects: &HashMap<usize, Signal>,
+        controls: &HashMap<usize, FeedbackControl>,
         active_input: &impl Fn(usize, usize, usize) -> bool,
         mut visit: impl FnMut(&[(usize, usize)]),
     ) {
@@ -1841,7 +1876,7 @@ impl Circuit {
                     .is_some_and(|mask| mask & (1 << bit) != 0);
                 self.lane_inputs(slot, bit, was_written)
                     .filter(move |&(pin, s, b)| {
-                        self.nodes[owner].routes_lane(selects, slot, bit, pin, b)
+                        self.nodes[owner].routes_lane(controls, slot, bit, pin, b)
                             && active_input(owner, s, b)
                     })
                     .filter_map(move |(_, s, b)| lane(s, b))
@@ -1912,7 +1947,7 @@ impl Circuit {
                             {
                                 return None;
                             }
-                            node.routes_lane(selects, s, b, pin, bit)
+                            node.routes_lane(controls, s, b, pin, bit)
                                 .then(|| lane(s, b))
                                 .flatten()
                         })

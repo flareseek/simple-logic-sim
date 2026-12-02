@@ -3642,6 +3642,81 @@ fn steady_shift_distance_excludes_unrouted_bits_from_oscillation() {
 }
 
 #[test]
+fn lower_operand_bits_outside_an_arithmetic_feedback_path_are_not_oscillators() {
+    for kind in ["Adder", "Subtractor"] {
+        let mut run = Run::new(
+            vec![
+                input("enable", "0"),
+                input("other", "00"),
+                node("gate", "AND", 1),
+                node("invert", "NOT", 1),
+                node("follower", "Buffer", 1),
+                node("join", "Joiner", 2),
+                node("arithmetic", kind, 2),
+                node("split", "Splitter", 2),
+            ],
+            vec![
+                wire("enable", 0, "gate", 0),
+                wire("invert", 0, "gate", 1),
+                wire("gate", 0, "join", 1),
+                wire("gate", 0, "follower", 0),
+                wire("follower", 0, "join", 0),
+                wire("join", 0, "arithmetic", 0),
+                wire("other", 0, "arithmetic", 1),
+                wire("arithmetic", 0, "split", 0),
+                wire("split", 1, "invert", 0),
+            ],
+        );
+        assert_eq!(run.settle(1).0["status"], "stable");
+        run.set("enable", "1");
+        let report = run.settle(1).0;
+        assert_eq!(report["status"], "oscillating");
+        let members = report["loopNodes"].as_array().unwrap();
+        assert!(members.contains(&json!("arithmetic")));
+        assert!(!members.contains(&json!("follower")), "{kind}: {members:?}");
+    }
+}
+
+#[test]
+fn rewiring_a_lower_operand_bit_preserves_a_held_higher_bit() {
+    for kind in ["Adder", "Subtractor"] {
+        let nodes = vec![
+            input("set", "0"),
+            input("zero", "0"),
+            input("other", "00"),
+            node("hold", "OR", 1),
+            node("follower", "Buffer", 1),
+            node("join", "Joiner", 2),
+            node("arithmetic", kind, 2),
+            node("split", "Splitter", 2),
+        ];
+        let mut wires = vec![
+            wire("set", 0, "hold", 0),
+            wire("split", 1, "hold", 1),
+            wire("hold", 0, "join", 1),
+            wire("hold", 0, "follower", 0),
+            wire("join", 0, "arithmetic", 0),
+            wire("other", 0, "arithmetic", 1),
+            wire("arithmetic", 0, "split", 0),
+            wire("zero", 0, "join", 0),
+        ];
+        let mut run = Run::new(nodes.clone(), wires.clone());
+        run.set("set", "1");
+        run.settle(1);
+        run.set("set", "0");
+        run.settle(1);
+        assert_eq!(run.value("arithmetic"), "10");
+        *wires.last_mut().unwrap() = wire("follower", 0, "join", 0);
+        run.sim = run
+            .sim
+            .edited(&json!({"nodes": nodes, "wires": wires}).to_string())
+            .unwrap();
+        assert_eq!(run.settle(1).0["status"], "stable");
+        assert_eq!(run.value("arithmetic"), "11", "{kind}");
+    }
+}
+
+#[test]
 fn unused_arithmetic_cascade_pin_stays_zero_with_an_undriven_net() {
     let mut run = Run::new(
         vec![

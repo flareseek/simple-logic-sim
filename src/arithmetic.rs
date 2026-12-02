@@ -55,6 +55,18 @@ fn flag(value: bool) -> Signal {
 }
 
 fn add(a: Signal, b: Signal, carry: Signal, width: u8) -> (Signal, Signal) {
+    let (sum, carry_out, _) = add_with_carries(a, b, carry, width);
+    (sum, carry_out)
+}
+
+/// The third result marks lanes whose incoming carry is fixed for every
+/// assignment to the unknown inputs.
+pub(crate) fn add_with_carries(
+    a: Signal,
+    b: Signal,
+    carry: Signal,
+    width: u8,
+) -> (Signal, Signal, u128) {
     let mask = Signal::zero(width).known;
     let sum = |a: u128, b: u128, c: u128| {
         let (ab, carry1) = a.overflowing_add(b);
@@ -63,7 +75,7 @@ fn add(a: Signal, b: Signal, carry: Signal, width: u8) -> (Signal, Signal) {
     };
     let (low, low_carry) = sum(a.ones(), b.ones(), carry.ones());
     if a.known == mask && b.known == mask && carry.known == 1 {
-        return (word(low, mask), flag(low_carry));
+        return (word(low, mask), flag(low_carry), mask);
     }
     let max_a = mask & !a.zeros();
     let max_b = mask & !b.zeros();
@@ -72,10 +84,11 @@ fn add(a: Signal, b: Signal, carry: Signal, width: u8) -> (Signal, Signal) {
     // from sum XOR a XOR b, then keep bits known for both extreme assignments.
     let low_carries = low ^ a.ones() ^ b.ones();
     let high_carries = high ^ max_a ^ max_b;
-    let known = a.known & b.known & !(low_carries ^ high_carries);
+    let fixed_carries = !(low_carries ^ high_carries) & mask;
     (
-        word(low, known),
+        word(low, a.known & b.known & fixed_carries),
         flag(low_carry).consensus(flag(high_carry)),
+        fixed_carries,
     )
 }
 
@@ -116,14 +129,30 @@ fn multiply(a: Signal, b: Signal, carry: Signal, width: u8) -> (Signal, Signal) 
         return (word(low, mask), word(upper, mask));
     }
 
+    let a = a.logic_value();
+    let b = b.logic_value();
+    let (low, high) = partial_product(a, b, carry, width);
+    if a == b || (low.known & high.known) == mask {
+        return (low, high);
+    }
+    // A partial sum can lose a carry that is fixed in the other ordering.
+    // Both products represent the same value, so either can prove a bit.
+    let (other_low, other_high) = partial_product(b, a, carry, width);
+    let combine = |x: Signal, y: Signal| word(x.bits | y.bits, x.known | y.known);
+    (combine(low, other_low), combine(high, other_high))
+}
+
+fn partial_product(a: Signal, b: Signal, carry: Signal, width: u8) -> (Signal, Signal) {
+    let mask = Signal::zero(width).known;
     // Add only the partial products that can be nonzero. With an unknown
     // multiplier bit, a zero in the shifted multiplicand is still known zero.
     let mut total = carry.logic_value();
     let mut upper = Signal::zero(width);
-    let mut row = a.logic_value();
+    let mut row = a;
     let mut row_upper = Signal::zero(width);
-    for index in 0..width {
-        let bit = b.bit(index.into());
+    let significant_bits = u128::BITS - (mask & !b.zeros()).leading_zeros();
+    for index in 0..significant_bits {
+        let bit = b.bit(index as usize);
         if bit != Signal::ZERO {
             let (part, part_upper) = if bit.known == 0 {
                 (row.and(Signal::X), row_upper.and(Signal::X))
@@ -145,13 +174,33 @@ fn multiply(a: Signal, b: Signal, carry: Signal, width: u8) -> (Signal, Signal) 
 }
 
 fn divide(low: Signal, divisor: Signal, upper: Signal, width: u8) -> (Signal, Signal) {
-    let mask = Signal::zero(width).known;
+    let zero = Signal::zero(width);
+    let mask = zero.known;
+    // Zero divisors count as one, so an uncertain least-significant bit
+    // cannot change the quotient when every higher divisor bit is zero.
+    if (mask & !divisor.zeros()) <= 1 {
+        return (low.logic_value(), zero);
+    }
+    if low == zero && upper == zero {
+        return (zero, zero);
+    }
     if divisor.known != mask {
         return (Signal::X, Signal::X);
     }
-    let d = divisor.bits.max(1);
-    if d == 1 {
-        return (low.logic_value(), Signal::zero(width));
+    let d = divisor.bits;
+    if d.is_power_of_two() {
+        let shift = d.trailing_zeros();
+        let from_upper = u32::from(width) - shift;
+        let quotient = word(
+            (low.ones() >> shift) | (upper.ones() << from_upper),
+            mask & ((low.known >> shift) | (upper.known << from_upper)),
+        );
+        let remainder_mask = d - 1;
+        let remainder = word(
+            low.ones() & remainder_mask,
+            low.known | (mask & !remainder_mask),
+        );
+        return (quotient, remainder);
     }
     if low.known != mask || upper.known != mask {
         return (Signal::X, Signal::X);
@@ -344,6 +393,37 @@ mod tests {
                 (bits((max - 1) + 1 / max, width), bits(1 % max, width))
             );
         }
+    }
+
+    #[test]
+    fn swapping_partial_factors_preserves_both_product_words() {
+        let a = parse("11X");
+        let b = parse("011");
+        let expected = (parse("XXX"), parse("010"));
+        for (left, right) in [(a, b), (b, a)] {
+            assert_eq!(multiply(left, right, parse("000"), 3), expected);
+        }
+    }
+
+    #[test]
+    fn division_preserves_bits_independent_of_unknown_inputs() {
+        assert_eq!(
+            divide(parse("1010XXZZ"), parse("00010000"), parse("XXXXZ101"), 8),
+            (parse("X1011010"), parse("0000XXXX"))
+        );
+        assert_eq!(
+            divide(parse("10Z0"), parse("000X"), parse("1011"), 4),
+            (parse("10X0"), parse("0000"))
+        );
+        assert_eq!(
+            divide(parse("0000"), parse("ZZZZ"), parse("0000"), 4),
+            (parse("0000"), parse("0000"))
+        );
+        let low = word(0, 1);
+        assert_eq!(
+            divide(low, bits(1 << 127, 128), bits(1, 128), 128),
+            (word(2, u128::MAX ^ 1), word(0, (1 << 127) | 1))
+        );
     }
 
     #[test]

@@ -101,5 +101,43 @@ await withBrowser(async (page, _version, origin) => {
       await signals(result);
     }
   }
-  console.log('Arithmetic passed palette placement, live wiring on all inputs and outputs, signed comparison, shift modes, history and file round trips.');
+  const a = 0xfedcba98765432100123456789abcdefn;
+  const b = 0xdeadbeef01234567badc0ffee13579bdn;
+  const carry = 0xfffffffffffffffffffffffffffffffbn;
+  const divisor = 0xf13579bdf02468aceeca8642013579bdn;
+  const bits = word => word.toString(2).padStart(128, '0');
+  const part = (id, kind, x, y) => ({id, kind, label: id, width: 128, x, y});
+  const input = (id, value, y) => ({...part(id, 'Input', 96, y), value: bits(value)});
+  const wire = (source, output, target, input) => ({
+    from: {node: source, pin: output}, to: {node: target, pin: input}, points: [],
+  });
+  const wide = {
+    name: '128-bit multiply and divide', version: 1,
+    nodes: [
+      input('a', a, 96), input('b', b, 216), input('carry', carry, 336), input('divisor', divisor, 456),
+      part('product', 'Multiplier', 360, 156), part('division', 'Divider', 600, 264),
+      part('low', 'Probe', 600, 60), part('high', 'Probe', 600, 456),
+      part('quotient', 'Probe', 840, 216), part('remainder', 'Probe', 840, 336),
+    ],
+    wires: [
+      wire('a', 0, 'product', 0), wire('b', 0, 'product', 1), wire('carry', 0, 'product', 2),
+      wire('product', 0, 'division', 0), wire('divisor', 0, 'division', 1), wire('product', 1, 'division', 2),
+      wire('product', 0, 'low', 0), wire('product', 1, 'high', 0),
+      wire('division', 0, 'quotient', 0), wire('division', 1, 'remainder', 0),
+    ],
+  };
+  const product = a * b + carry;
+  async function checkWideResults() {
+    for (const [id, value] of Object.entries({
+      low: BigInt.asUintN(128, product), high: product >> 128n,
+      quotient: product / divisor, remainder: product % divisor,
+    })) await text('[data-signal="' + id + '"]', bits(value));
+  }
+  await open(wide);
+  await checkWideResults();
+  const savedWide = await save();
+  await open({name: 'Empty board', version: 1, nodes: [], wires: []});
+  await open(savedWide);
+  await checkWideResults();
+  console.log('Arithmetic passed palette placement, live wiring, signed comparison, shift modes, history and file round trips, including a 256-bit product feeding a divider.');
 });
