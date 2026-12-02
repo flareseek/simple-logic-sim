@@ -567,6 +567,15 @@ await withBrowser(async (page, _version, origin) => {
   const touchingWire = await latest('connect')
   assert.deepEqual(new Set([touchingWire?.from.node, touchingWire?.to.node]), new Set(['a', 'b']),
     'clicking two coincident output pins can join the exposed contacts')
+  const negator = { ...a, id: 'neg', kind: 'Negator', x: 312, width: 4 }
+  const absolute = { ...a, id: 'abs', kind: 'Absolute', x: 408 }
+  const sharedTip = pointOf(pins(negator).find(pin => pin.side === 'out'))
+  assert.deepEqual(sharedTip, pointOf(pins(absolute)[0]))
+  await resetWires([{ ...a, width: 4 }, negator, absolute])
+  await click(sourceX, a.y)
+  await click(...sharedTip)
+  assert.deepEqual((await latest('connect'))?.to, { node: negator.id, pin: 0, side: 'out' },
+    'a bus can reach the matching output at a contact shared with a narrow input')
   const directJoin = await page.evaluate(async () => {
     const { topology } = await import('/web/model.ts')
     const node = (id, kind, x, y) => ({ id, kind, label: id, x, y, width: 1 })

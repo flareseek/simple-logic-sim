@@ -655,9 +655,11 @@ export class CircuitCanvas {
         if (d === distance && nearest) {
           // Coincident contacts are independently reachable once a wire starts.
           if (!start || this.sameContact(start, pin)) continue
-          if (!this.sameContact(start, nearest) &&
-              !(pin.side !== start.side && this.connectionPin(start, pin) &&
-                (nearest.side === start.side || !this.connectionPin(start, nearest)))) continue
+          if (!this.sameContact(start, nearest)) {
+            if (!this.connectionPin(start, pin)) continue
+            if (this.connectionPin(start, nearest) &&
+                (pin.side === start.side || nearest.side !== start.side)) continue
+          }
         }
         nearest = pin
         distance = d

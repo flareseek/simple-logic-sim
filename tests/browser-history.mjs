@@ -175,5 +175,22 @@ await withBrowser(async (page, _version, origin) => {
     'Undo dismisses a rejected inspector draft without reverting the preceding component edit');
   await undo.click();
   await page.getByTitle('Inspect Edited again', {exact: true}).waitFor();
+  // A browser navigation can bypass the workbench's New and Open buttons.
+  async function dismissReload() {
+    const dialog = page.waitForEvent('dialog', { timeout: 3000 });
+    await page.evaluate(() => { setTimeout(() => location.reload(), 0); });
+    assert.equal((await dialog).type(), 'beforeunload');
+  }
+  await dismissReload();
+  await page.getByTitle('Inspect Edited again', {exact: true}).waitFor();
+  await saved();
+  await el('#component-label').fill('Focused draft');
+  await dismissReload();
+  assert.equal(await el('#component-label').inputValue(), 'Focused draft');
+  await saved();
+  const afterSave = prompts;
+  await page.reload();
+  await signal('d', '1');
+  assert.equal(prompts, afterSave, 'a saved circuit can be reloaded without a discard prompt');
   console.log('Document history passed input, layout, wiring, saved revisions, and held latch checks.');
 });

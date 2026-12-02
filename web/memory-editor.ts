@@ -35,7 +35,8 @@ export function openMemoryEditor(node: Component, commit: (contents: MemoryConte
   memoryDialog.querySelector('h2')!.textContent = (node.label || node.kind) + ' · ' + title
   memoryDialog.querySelector<HTMLElement>('#memory-dimensions')!.textContent =
     (2 ** addressBits).toLocaleString() + ' words × ' + node.width + ' bits'
-  words.value = formatMemoryImage(node.contents, node.width, addressBits)
+  words.defaultValue = formatMemoryImage(node.contents, node.width, addressBits)
+  words.value = words.defaultValue
   error.hidden = true
   form.onsubmit = async event => {
     event.preventDefault()

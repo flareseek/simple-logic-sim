@@ -52,6 +52,7 @@ let timer: number | undefined
 let runGeneration = 0
 let toastTimer: number | undefined
 let commands: Promise<boolean> | undefined
+let pendingChanges = 0
 let documentGeneration: { closed?: Revision } = {}
 const simulation = new Simulation(engineUnavailable)
 
@@ -90,8 +91,13 @@ function inCurrentDocument(action: () => void | Promise<void>) {
   })
 }
 
+function queueDocumentChange(action: () => void | Promise<void>) {
+  pendingChanges++
+  return inCurrentDocument(action).finally(() => { pendingChanges-- })
+}
+
 function editCurrentDocument(action: () => void | Promise<void>, effect: EditEffect = 'layout') {
-  return inCurrentDocument(async () => {
+  return queueDocumentChange(async () => {
     const before = { doc, selection: commandSelection }
     await action()
     if (before.doc === doc) return
@@ -103,10 +109,12 @@ function editCurrentDocument(action: () => void | Promise<void>, effect: EditEff
   })
 }
 
-function canUndo() {
+function hasInspectorDraft() {
   const field = document.activeElement
-  return editIndex > 0 || pendingInspectorEdits.size > 0 ||
-    (field instanceof HTMLInputElement && fieldsWithDrafts.has(field) && field.value !== field.defaultValue)
+  return field instanceof HTMLInputElement && fieldsWithDrafts.has(field) && field.value !== field.defaultValue
+}
+function canUndo() {
+  return editIndex > 0 || pendingInspectorEdits.size > 0 || hasInspectorDraft()
 }
 function canRedo() { return editIndex < edits.length }
 function undoEdit() { return travelHistory(-1) }
@@ -114,7 +122,7 @@ function redoEdit() { return travelHistory(1) }
 
 function travelHistory(direction: -1 | 1, drafts = captureInspectorEdits()) {
   const version = selectionVersion
-  return inCurrentDocument(async () => {
+  return queueDocumentChange(async () => {
     if (drafts.length && (await Promise.all(drafts)).includes(false)) return
     const edit = edits[direction < 0 ? editIndex - 1 : editIndex]
     if (!edit) return
@@ -1104,6 +1112,14 @@ menu.querySelectorAll<HTMLElement>('[data-example]').forEach((button) => {
   }
 })
 const rename = el<HTMLDialogElement>('rename-dialog')
+window.addEventListener('beforeunload', event => {
+  const words = el<HTMLTextAreaElement>('memory-words')
+  const renamed = rename.open && el<HTMLInputElement>('circuit-name').value.trim() !== doc.name
+  if (doc === savedDocument && !pendingChanges && !hasInspectorDraft() && !renamed &&
+    !(memoryDialog.open && words.value !== words.defaultValue)) return
+  event.preventDefault()
+  event.returnValue = true
+})
 for (const dialog of [rename, memoryDialog]) {
   dialog.addEventListener('keydown', event => {
     if (isImeKey(event) && (event.key === 'Escape' || (dialog === rename && event.key === 'Enter')))
