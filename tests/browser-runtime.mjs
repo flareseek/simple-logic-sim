@@ -145,7 +145,13 @@ await withBrowser(async (page, _version, origin) => {
   };
   await el('runtime-setup').click();
   await bindKey(7, 'x'); // Move X from bit 0 and remove ArrowRight from bit 7.
-  await bindKey(3, 'Space');
+  const startKey = el('controller-key-3');
+  await startKey.focus();
+  await page.keyboard.press('Space'); // Activate the capture button from the keyboard.
+  await page.keyboard.down('Space');
+  await page.keyboard.down('Space');
+  await page.keyboard.up('Space');
+  assert.equal(await startKey.getAttribute('aria-pressed'), 'false', 'releasing a captured Space ends recording after auto-repeat');
   await el('controller-key-clear-5').click();
   await apply();
   await edge(3);
@@ -185,8 +191,13 @@ await withBrowser(async (page, _version, origin) => {
 
   await el('runtime-setup').click();
   await el('controller-key-0').click();
+  await page.keyboard.down('Escape');
+  await page.keyboard.down('Escape');
+  await page.keyboard.up('Escape');
+  assert(await el('runtime-dialog').isVisible(), 'holding Escape cancels only the current key capture');
   await page.keyboard.press('Escape');
-  assert(await el('runtime-dialog').isVisible(), 'Escape cancels key capture inside the dialog');
+  await el('runtime-dialog').waitFor({ state: 'hidden' });
+  await el('runtime-setup').click();
   await el('controller-keys-reset').click();
   await apply();
   assert.deepEqual((await save()).runtime, saved.runtime);

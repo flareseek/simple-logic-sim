@@ -70,7 +70,6 @@ export class RuntimePanel {
       this.traceVisible = entry.isIntersecting
       if (this.traceVisible && this.traceDirty) this.renderTrace()
     }).observe(traceViewport)
-    el('runtime-setup').onclick = () => this.open()
     el('runtime-cancel').onclick = () => this.dialog.close()
     this.dialog.querySelector('form')!.onsubmit = event => {
       event.preventDefault()
@@ -266,7 +265,7 @@ export class RuntimePanel {
     this.input(node, bits)
   }
 
-  private open() {
+  open() {
     const doc = this.getDocument()
     const cfg = doc.runtime ?? {}
     this.dialogPins = []

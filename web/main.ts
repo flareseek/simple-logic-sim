@@ -728,6 +728,11 @@ el('recover').onclick = () => {
   })
 }
 playback.bindControls(inspector)
+inspector.onToolbarAction(el('runtime-setup'), drafts => {
+  void commands.inCurrentDocument(async () => {
+    if (!(await Promise.all(drafts)).includes(false)) runtime.open()
+  })
+})
 
 async function openCircuit(next: unknown) {
   // Validate before asking to discard or changing execution state.

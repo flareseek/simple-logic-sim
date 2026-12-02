@@ -92,8 +92,8 @@ export class ControllerKeyEditor {
   }
 
   private keyDown(event: KeyboardEvent, bit: number) {
-    // Held Enter would otherwise repeatedly activate the capture button.
-    if (event.repeat && (this.recording === bit || event.key === 'Enter')) {
+    // Repeats can activate the button or dismiss the dialog after capture has ended.
+    if (event.repeat && (this.recording === bit || ['Enter', ' ', 'Escape'].includes(event.key))) {
       event.preventDefault()
       return
     }

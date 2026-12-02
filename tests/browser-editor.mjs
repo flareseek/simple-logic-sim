@@ -445,6 +445,19 @@ await withBrowser(async (page, _version, origin) => {
   });
   await textIs('#project-title', 'Editable input');
   await tool('select'); await click(200, 200);
+  // Opening Runtime I/O commits the focused Data Bits field. The controller
+  // list must include the newly eligible input once the Worker settles it.
+  await holdReply();
+  await el('#component-width').fill('8');
+  await el('#runtime-setup').click();
+  await replyHeld();
+  await releaseReply();
+  await el('#runtime-dialog').waitFor({ state: 'visible' });
+  assert.deepEqual(await el('#controller-binding option').evaluateAll(options => options.map(o => o.value)),
+    ['', 'bus'], 'runtime setup uses the committed 8-bit input');
+  await el('#runtime-cancel').click();
+  await el('#undo').click();
+  await textMatches('#properties small', /4-bit/);
   async function holdSecondEdit(first, second) {
     await holdReply();
     await first();
