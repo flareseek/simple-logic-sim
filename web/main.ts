@@ -133,17 +133,19 @@ function travelHistory(direction: -1 | 1, drafts = captureInspectorEdits()) {
     try {
       if (edit.effect === 'topology') {
         await installCircuit(target.doc, 'edit')
+      } else if (typeof edit.effect === 'object') {
+        const id = edit.effect.input
+        const input = target.doc.nodes.find(n => n.id === id)!
+        const result = await simulation.send({ op: 'input', node: id, value: input.value! })
+        // Input history changes the stored value and live signals. Its pins,
+        // wire paths and signal monitor rows are already in place.
+        doc = target.doc
+        applyResult(result)
+        renderProperties()
       } else {
-        let result: Result | undefined
-        if (typeof edit.effect === 'object') {
-          const id = edit.effect.input
-          const input = target.doc.nodes.find(n => n.id === id)!
-          result = await simulation.send({ op: 'input', node: id, value: input.value! })
-        }
         doc = target.doc
         displayDocument(true)
-        if (result) applyResult(result)
-        else refreshOscillationDescription()
+        refreshOscillationDescription()
       }
     } catch (error) {
       if (version === selectionVersion) setSelection(previous.selection)
@@ -847,7 +849,8 @@ function applyResult(result: Result) {
   if (engineError !== undefined || (lastResult?.status === 'oscillating' && result.status === 'stable')) notice('')
   engineError = undefined
   lastResult = result
-  for (const [id, pins] of Object.entries(result.changes)) {
+  for (const id of Object.keys(result.changes)) {
+    const pins = result.changes[id]
     values[id] = pins
     const display = monitor.get(id)?.output
     if (display) display.textContent = pins[0]

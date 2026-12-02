@@ -976,25 +976,26 @@ export class CircuitCanvas {
     const dx = pos.x - g.start.x, dy = pos.y - g.start.y
     const dragged = Math.hypot(dx, dy) * this.scale > 4
     if (g.type === 'marquee') {
-      if (dragged || g.box) g.box = lineBounds([g.start, pos])
-      return
+      if (!dragged && !g.box) return false
+      g.box = lineBounds([g.start, pos])
+      return true
     }
     if (g.type === 'resize') {
       const original = g.node.sizePercent ?? 100
-      if (!dragged && g.sizePercent === original) return
+      if (!dragged && g.sizePercent === original) return false
       // Project the drag onto the selection diagonal to preserve the aspect ratio.
       const width = 2 * (g.corner.x - g.node.x), height = 2 * (g.corner.y - g.node.y)
       const growth = (dx * width + dy * height) / (width * width + height * height)
       const percent = Math.max(MIN_SIZE_PERCENT, Math.min(MAX_SIZE_PERCENT, Math.round(original * (1 + growth))))
-      if (percent !== g.sizePercent) {
-        g.sizePercent = percent
-        this.previewResize(g)
-        this.rebuildLines()
-      }
-      return
+      if (percent === g.sizePercent) return false
+      g.sizePercent = percent
+      this.previewResize(g)
+      this.rebuildLines()
+      return true
     }
-    g.moved ||= dragged
-    if (!g.moved) return
+    if (!g.moved && !dragged) return false
+    const started = !g.moved
+    g.moved = true
     // A group keeps every relative offset, even when imported parts came off-grid.
     const anchor = g.nodes.length === 1 ? g.nodes[0] : { x: 0, y: 0 }
     const delta = { x: snap(anchor.x + dx) - anchor.x, y: snap(anchor.y + dy) - anchor.y }
@@ -1002,7 +1003,9 @@ export class CircuitCanvas {
       g.delta = delta
       this.previewNodes(g)
       this.rebuildLines()
+      return true
     }
+    return started
   }
 
   private trackPointer(screen: Point): Point {
@@ -1020,11 +1023,17 @@ export class CircuitCanvas {
     this.shiftDown = e.shiftKey
     const pos = this.trackPointer(this.screen(e))
     const g = this.gesture
+    let repaint: boolean
     if (g?.type === 'move' || g?.type === 'marquee' || g?.type === 'resize') {
-      this.updateDrag(g, pos)
-    } else this.hover = this.pinAt(pos)
+      repaint = this.updateDrag(g, pos)
+    } else {
+      const pin = this.pinAt(pos)
+      repaint = pin !== this.hover || this.draft !== null ||
+        (this.tool !== 'select' && this.tool !== 'pan' && this.tool !== 'wire')
+      this.hover = pin
+    }
     this.cursor()
-    this.render()
+    if (repaint || this.viewDirty) this.render()
   }
 
   private up = (e: PointerEvent) => {

@@ -1811,8 +1811,13 @@ fn feedback_in_parallel_with_a_long_transient_awaits_a_full_state_repeat() {
     assert_eq!(run.settle(3).0["status"], "stable");
     assert_eq!(run.value(&prev), "1");
     run.set("enable", "1");
-    assert_eq!(run.settle(3).0["status"], "oscillating");
+    let report = run.settle(3).0;
+    assert_eq!(report["status"], "oscillating");
+    assert_eq!(report["loopNodes"], json!(["q"]));
     assert_eq!(run.value(&prev), "0");
+    run.set("enable", "0");
+    assert_eq!(run.settle(1).0["status"], "stable");
+    assert_eq!((run.value("q"), run.value(&prev)), ("1", "1"));
 }
 
 #[test]

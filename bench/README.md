@@ -42,3 +42,27 @@ The previous implementation (`80699ac`) and the optimized release WASM ran three
 | 10,000 | Dense | 95.1 → 67.3 | 15.8 → 15.9 |
 | 100,000 | Sparse | 751.8 → 450.8 | 5.5 → 4.6 |
 | 100,000 | Dense | 771.9 → 494.5 | 126.3 → 50.6 |
+
+## Editing and pointer movement
+
+These measurements compare `07ddaa5` with the input history and pointer repaint optimizations on an Apple M3 Pro in headless Chrome 149.0.7827.55. The editor opened 32,000 NOT gates in eight-gate chains. An inspector input drove either one chain or all chains. Each operation ended when the probe's DOM reading updated, and the input monitor and inspector were checked against it. Times are medians across three runs, each with one warm-up and seven measured edits.
+
+| Active gates | Operation | Before (ms) | After (ms) |
+| ---: | --- | ---: | ---: |
+| 8 | Input change | 2.0 | 1.4 |
+| 8 | Undo | 99.1 | 1.8 |
+| 8 | Redo | 99.6 | 2.0 |
+| 32,000 | Input change | 12.3 | 10.4 |
+| 32,000 | Undo | 111.9 | 11.3 |
+| 32,000 | Redo | 117.7 | 11.7 |
+
+A separate canvas workload dispatched 48 pointer events over a board with 2,048 components and 1,024 automatic wires at 50% zoom. Median handler time per batch fell from 98.4 to 0.2 ms over an empty area and from 107.1 to 25.5 ms while dragging a component across grid cells. The final canvas pixels and wire paths matched in both versions.
+
+## Feedback checkpoints
+
+Two release WASM builds alternated in the same Node.js process on the M3 Pro. A transition set both inputs of a cross-coupled NOR latch and called `advance` until stable. Each batch verified complementary outputs and the gate evaluation count. Times are medians over 15 batches following five warm-ups and exclude canvas rendering and Worker transport.
+
+| Workload | Transitions per batch | Evaluations per transition | Before | After |
+| --- | ---: | ---: | ---: | ---: |
+| One active SR latch and 100,000 idle NOT gates | 200 | 4 | 144.4 µs | 1.34 µs |
+| 10,000 active SR latches | 48 | 40,000 | 2.08 ms | 2.12 ms |

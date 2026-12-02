@@ -2,16 +2,28 @@ use crate::circuit::{Circuit, ExtensionType, Kind};
 use crate::memory::{Sampling, StorageUpdate};
 use crate::signal::Signal;
 use serde::Serialize;
+use std::borrow::Cow;
 use std::collections::HashMap;
+
+enum CheckpointState {
+    // The first write captures a pin's checkpoint level. Untouched pins still match.
+    Sparse {
+        written: HashMap<usize, (Signal, u128)>,
+        frontier: Vec<usize>,
+    },
+    Dense {
+        levels: Vec<Signal>,
+        changed_bits: Vec<u128>,
+        pending: Vec<bool>,
+    },
+}
 
 /// One checkpoint for Brent's cycle detection. Updating the distance on pin
 /// writes gives exact comparisons without hashing or copying every wave.
 struct Checkpoint {
-    levels: Vec<Signal>,
-    pending: Vec<bool>,
+    state: CheckpointState,
     count: usize,
     different: usize,
-    changed_bits: Vec<u128>,
     changed_known: HashMap<usize, u128>,
     // Only hidden cells that currently differ from their checkpoint value.
     // None identifies a clock observation and Some(address) a stored word.
@@ -23,13 +35,25 @@ struct Checkpoint {
 }
 
 impl Checkpoint {
-    fn new(levels: &[Signal], pending: &[bool], count: usize, period_limit: u64) -> Self {
+    fn new(levels: &[Signal], frontier: &[usize], pending: &[bool], period_limit: u64) -> Self {
+        // The frontier estimates how many pins will change. Use a sparse log
+        // below roughly 1/32 activity to avoid copying a mostly idle circuit.
+        let state = if frontier.len() <= levels.len() / 32 {
+            CheckpointState::Sparse {
+                written: HashMap::new(),
+                frontier: frontier.to_vec(),
+            }
+        } else {
+            CheckpointState::Dense {
+                levels: levels.to_vec(),
+                changed_bits: vec![0; levels.len()],
+                pending: pending.to_vec(),
+            }
+        };
         Self {
-            levels: levels.to_vec(),
-            pending: pending.to_vec(),
-            count,
+            state,
+            count: frontier.len(),
             different: 0,
-            changed_bits: vec![0; levels.len()],
             changed_known: HashMap::new(),
             storage: HashMap::new(),
             written_ram: HashMap::new(),
@@ -47,16 +71,50 @@ impl Checkpoint {
     }
 
     fn write(&mut self, slot: usize, old: Signal, new: Signal) {
+        let (initial, changed_bits) = match &mut self.state {
+            CheckpointState::Sparse { written, .. } => {
+                let (initial, changed) = written.entry(slot).or_insert((old, 0));
+                (*initial, changed)
+            }
+            CheckpointState::Dense {
+                levels,
+                changed_bits,
+                ..
+            } => (levels[slot], &mut changed_bits[slot]),
+        };
         let known = old.known ^ new.known;
-        self.changed_bits[slot] |= known | (old.bits ^ new.bits);
+        *changed_bits |= known | (old.bits ^ new.bits);
         if known != 0 {
             *self.changed_known.entry(slot).or_default() |= known;
         }
-        if old == self.levels[slot] {
+        if old == initial {
             self.different += 1;
-        } else if new == self.levels[slot] {
+        } else if new == initial {
             self.different -= 1;
         }
+    }
+
+    fn changed_bits(&self, slots: usize) -> Cow<'_, [u128]> {
+        match &self.state {
+            CheckpointState::Sparse { written, .. } => {
+                let mut masks = vec![0; slots];
+                for (&slot, &(_, bits)) in written {
+                    masks[slot] = bits;
+                }
+                Cow::Owned(masks)
+            }
+            CheckpointState::Dense { changed_bits, .. } => Cow::Borrowed(changed_bits),
+        }
+    }
+
+    fn same_frontier(&self, frontier: &[usize], pending: &[bool]) -> bool {
+        self.count == frontier.len()
+            && match &self.state {
+                CheckpointState::Sparse {
+                    frontier: saved, ..
+                } => saved.iter().all(|&i| pending[i]),
+                CheckpointState::Dense { pending: saved, .. } => frontier.iter().all(|&i| saved[i]),
+            }
     }
 }
 
@@ -369,12 +427,11 @@ impl Engine {
             c.age += 1;
             if c.different == 0
                 && c.storage.is_empty()
-                && c.count == self.frontier.len()
-                && self.frontier.iter().all(|&i| c.pending[i])
+                && c.same_frontier(&self.frontier, &self.pending)
             {
                 self.loop_nodes = self.circuit.oscillating_nodes(
                     &self.levels,
-                    &c.changed_bits,
+                    &c.changed_bits(self.levels.len()),
                     &c.changed_known,
                     &c.written_ram,
                 );
@@ -387,8 +444,8 @@ impl Engine {
         }
         self.checkpoint = Some(Checkpoint::new(
             &self.levels,
+            &self.frontier,
             &self.pending,
-            self.frontier.len(),
             next_limit,
         ));
     }

@@ -389,6 +389,32 @@ await withBrowser(async (page, _version, origin) => {
   const click = (x, y) => page.mouse.click(x, y)
   const latest = (type) => page.evaluate((type) => events.filter((e) => e.action === type).at(-1), type)
 
+  const hoverPaint = await page.evaluate(pinX => {
+    const canvas = view.canvas, ctx = canvas.getContext('2d')
+    const move = (x, y) => canvas.dispatchEvent(new PointerEvent('pointermove', { clientX: x, clientY: y }))
+    const halo = () => [...ctx.getImageData(pinX + 5, 137, 1, 1).data]
+    const initial = halo()
+    let labels = 0
+    const fillText = ctx.fillText.bind(ctx)
+    ctx.fillText = (...args) => { labels++; fillText(...args) }
+    try {
+      move(60, 80)
+      move(120, 132)
+      const body = { cursor: canvas.style.cursor, labels }
+      move(pinX, 132)
+      const highlighted = halo()
+      labels = 0
+      move(pinX + 1, 132)
+      const samePin = labels
+      move(60, 80)
+      return { body, samePin, highlighted: String(highlighted) !== String(initial), restored: String(halo()) === String(initial) }
+    } finally {
+      delete ctx.fillText
+    }
+  }, sourceX)
+  assert.deepEqual(hoverPaint, { body: { cursor: 'pointer', labels: 0 }, samePin: 0, highlighted: true, restored: true },
+    'pointer motion updates the cursor and pin halo, and skips repainting unchanged symbols')
+
   // A worker-backed edit may finish between the two pin clicks of another wire.
   await click(sourceX, 360)
   await page.evaluate(() => refresh())
