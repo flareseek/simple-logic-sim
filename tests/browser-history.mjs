@@ -192,5 +192,30 @@ await withBrowser(async (page, _version, origin) => {
   await page.reload();
   await signal('d', '1');
   assert.equal(prompts, afterSave, 'a saved circuit can be reloaded without a discard prompt');
+
+  await page.goto(origin + '/?example=d-flip-flop');
+  await page.getByTitle('Inspect D', {exact: true}).click();
+  const input = el('#component-value');
+  for (const command of ['#step', '#run']) {
+    await input.fill('2');
+    await el(command).click();
+    await el('#toast.error').waitFor();
+    await saved(); // Wait for commands already issued to the Worker.
+    assert.equal(await el('#edge-count').textContent(), 'Edge 0', 'an invalid input cannot clock the flip-flop');
+    assert.equal(await el('#run-status').innerText(), 'Paused', 'an invalid input cannot start the clock');
+  }
+  await input.fill('0');
+  await el('#step').evaluate(button => button.click());
+  await textIs('#edge-count', 'Edge 1');
+  assert.equal(await el('[data-signal="q"]').textContent(), '0',
+    'a focus-preserving Step captures the value shown in the inspector');
+  await el('#step').click();
+  await textIs('#edge-count', 'Edge 2');
+  await input.fill('1');
+  await el('#run').evaluate(button => button.click());
+  await signal('q', '1');
+  await input.fill('2');
+  await el('#run').click();
+  await textIs('#run-status', 'Paused');
   console.log('Document history passed input, layout, wiring, saved revisions, and held latch checks.');
 });

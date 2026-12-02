@@ -993,17 +993,29 @@ el('recover').onclick = () => {
     else await installCircuit(doc, 'restart')
   })
 }
-el('run').onclick = () => {
-  if (running) stopRunning()
-  else {
-    running = true
-    scheduleEdges(++runGeneration)
-  }
+function startRunning() {
+  if (running || engineError !== undefined || lastResult?.status !== 'stable') return
+  running = true
+  scheduleEdges(++runGeneration)
   renderStatus()
 }
-el('step').onclick = () => {
-  void inCurrentDocument(async () => { await step() })
-}
+onInspectorAction(el('run'), drafts => {
+  if (running) {
+    stopRunning()
+    renderStatus()
+  } else if (!drafts.length) startRunning()
+  else {
+    const generation = runGeneration
+    void inCurrentDocument(async () => {
+      if (!(await Promise.all(drafts)).includes(false) && generation === runGeneration) startRunning()
+    })
+  }
+})
+onInspectorAction(el('step'), drafts => {
+  void inCurrentDocument(async () => {
+    if (!(await Promise.all(drafts)).includes(false)) await step()
+  })
+})
 el('speed').onchange = () => {
   if (running) {
     clearTimeout(timer)
