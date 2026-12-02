@@ -69,6 +69,28 @@ impl Signal {
         }
     }
 
+    /// Keep each lane whose four-valued state agrees across both possibilities.
+    pub(crate) fn consensus(self, other: Self) -> Self {
+        let equal = !((self.known ^ other.known) | (self.bits ^ other.bits));
+        Self {
+            known: self.known & equal,
+            bits: self.bits & equal,
+        }
+    }
+
+    /// Extract a low-order-indexed group, padding past the input with zeros.
+    pub(crate) fn group(self, index: usize, input_width: u8, width: u8) -> Self {
+        let start = index * usize::from(width);
+        if start >= usize::from(input_width) {
+            return Self::zero(width);
+        }
+        let data = Self {
+            known: self.known >> start,
+            bits: self.bits >> start,
+        };
+        data.resize(input_width - start as u8, width, Self::ZERO)
+    }
+
     pub(crate) fn resize(self, input_width: u8, output_width: u8, fill: Self) -> Self {
         let low = Self::zero(input_width.min(output_width)).known;
         let high = Self::zero(output_width).known & !low;

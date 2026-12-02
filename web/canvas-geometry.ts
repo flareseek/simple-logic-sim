@@ -1,4 +1,4 @@
-import { componentScale, pinWidths, type Component, type Endpoint, type Point, type Rotation } from './model.ts'
+import { componentScale, pinWidths, plexerChannelCount, supportsSelectBits, type Component, type Endpoint, type Point, type Rotation } from './model.ts'
 export { translatedWirePoints } from './model.ts'
 
 export const GRID = 12
@@ -41,6 +41,10 @@ export function isMemory(kind: Component['kind']): kind is 'Flip-Flop' | 'Regist
   return kind === 'Flip-Flop' || kind === 'Register' || kind === 'RAM' || kind === 'ROM'
 }
 
+export function isPlexer(kind: Component['kind']): kind is 'Multiplexer' | 'Demultiplexer' | 'Decoder' | 'Bit Selector' {
+  return supportsSelectBits(kind) || kind === 'Bit Selector'
+}
+
 export function fitViewport(bounds: Bounds, width: number, height: number) {
   const centerX = bounds.left / 2 + bounds.right / 2
   const centerY = bounds.top / 2 + bounds.bottom / 2
@@ -65,6 +69,7 @@ export function baseBodyHeight(node: Component): number {
   if (node.kind === 'Transistor') return 32
   if (node.kind === 'Tunnel') return tunnelShape(node).halfHeight * 2
   if (isMemory(node.kind)) return Math.max(2, pinWidths(node, 'to').length) * 2 * GRID
+  if (supportsSelectBits(node.kind)) return plexerChannelCount(node) * 2 * GRID
   const rows = node.kind === 'Splitter' || node.kind === 'Joiner' ? node.width : node.inputCount ?? 2
   return Math.max(2, rows) * 24
 }
@@ -83,7 +88,7 @@ export function verticalPins(node: Component): boolean {
 /** Place the caption opposite a perpendicular control pin. */
 export function flipLabelSide(node: Component): boolean {
   const top = !node.rotation || node.rotation === 270
-  if (node.kind === 'Controlled Buffer') return !top
+  if (node.kind === 'Controlled Buffer' || isPlexer(node.kind)) return !top
   if (node.kind === 'Transistor') return node.gateLocation === 'bottom' ? !top : top
   return node.kind === 'Bit Extender' && node.extensionType === 'input' && top
 }
@@ -130,6 +135,7 @@ const symbolEdges = {
 
 export function symbolFootprint(node: Component): Bounds {
   if (isMemory(node.kind)) return componentBounds(node, MEMORY_HALF_WIDTH + 1, baseBodyHeight(node) / 2 + 1)
+  if (isPlexer(node.kind)) return componentBounds(node, 33, baseBodyHeight(node) / 2 + 1)
   if (node.kind === 'LED') return componentBounds(node, LED_SIDE / 2)
   if (node.kind === 'Transistor') return componentBounds(node, 15, 19)
   if (node.kind === 'Tunnel') {
@@ -153,6 +159,7 @@ export function selectionBounds(node: Component): Bounds {
 
 export function selectionHalfHeight(node: Component): number {
   if (node.kind === 'Transistor') return TRANSISTOR_PIN_OFFSET + SELECTION_VERTICAL_PADDING
+  if (isPlexer(node.kind)) return baseBodyHeight(node) / 2 + GRID + SELECTION_VERTICAL_PADDING
   if (node.kind === 'Bit Extender' && node.extensionType === 'input')
     return EXTENDER_FILL_OFFSET + SELECTION_VERTICAL_PADDING
   return node.kind === 'LED' ? GRID : baseBodyHeight(node) / 2 + SELECTION_VERTICAL_PADDING
@@ -193,15 +200,20 @@ export function pinOffsetX(node: Component, side: Side): number {
 export function pins(node: Component): Pin[] {
   const result: Pin[] = []
   const scale = componentScale(node)
+  const plexer = isPlexer(node.kind)
   for (const side of ['in', 'out'] as const) {
     const widths = pinWidths(node, side === 'in' ? 'to' : 'from')
     const x = pinOffsetX(node, side)
+    const rows = plexer && side === 'in' ? widths.length - 1 : widths.length
     for (const [pin, width] of widths.entries()) {
       // J/K and S/R sit together above CLK and CLR. Their second data pin is endpoint 3.
       const row = node.kind === 'Flip-Flop' && side === 'in' && widths.length === 4 ? [0, 2, 3, 1][pin] : pin
-      let lead = { x, y: (row - (widths.length - 1) / 2) * 24 }
+      let lead = { x, y: (row - (rows - 1) / 2) * 24 }
       let turn = node.kind === 'Tunnel' && side === 'out' ? 180 : 0
-      if (node.kind === 'Transistor' || node.kind === 'Bit Extender' || node.kind === 'Controlled Buffer') {
+      if (plexer && side === 'in' && pin === rows) {
+        lead = { x: 0, y: baseBodyHeight(node) / 2 + GRID }
+        turn = 270
+      } else if (node.kind === 'Transistor' || node.kind === 'Bit Extender' || node.kind === 'Controlled Buffer') {
         lead.y = 0
         if (side === 'in' && pin === 1) {
           const reach = node.kind === 'Bit Extender' ? EXTENDER_FILL_OFFSET : 2 * GRID

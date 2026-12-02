@@ -3200,3 +3200,245 @@ fn ram_writes_on_one_lane_do_not_make_another_lanes_readback_oscillate() {
     assert_eq!(report["status"], "oscillating");
     assert_eq!(report["loopNodes"], json!(["osc"]));
 }
+
+#[test]
+fn plexers_route_each_address_and_preserve_agreement_on_unknown_selects() {
+    let mut nodes = vec![
+        input("s", "00"),
+        json!({"id":"mux", "kind":"Multiplexer", "width":4, "selectBits":2}),
+        json!({"id":"demux", "kind":"Demultiplexer", "width":4, "selectBits":2}),
+        json!({"id":"dec", "kind":"Decoder", "width":1, "selectBits":2}),
+    ];
+    let mut wires = vec![
+        wire("s", 0, "mux", 4),
+        wire("s", 0, "demux", 1),
+        wire("s", 0, "dec", 0),
+        wire("mux", 0, "demux", 0),
+    ];
+    let data = ["10Z1", "10Z0", "1100", "0000"];
+    for (i, value) in data.iter().enumerate() {
+        let id = format!("in{i}");
+        nodes.push(input(&id, value));
+        wires.push(wire(&id, 0, "mux", i));
+    }
+    let mut run = Run::new(nodes, wires);
+    for (i, value) in data.iter().enumerate() {
+        run.set("s", &format!("{i:02b}"));
+        assert_eq!(run.settle(1).0["status"], "stable");
+        assert_eq!(run.value("mux"), *value);
+        for lane in 0..4 {
+            assert_eq!(run.signals["dec"][lane], if i == lane { "1" } else { "0" });
+            assert_eq!(
+                run.signals["demux"][lane],
+                if i == lane { *value } else { "0000" }
+            );
+        }
+    }
+    run.set("s", "0Z");
+    run.settle(1);
+    assert_eq!(run.value("mux"), "10ZX");
+    assert_eq!(run.signals["dec"], ["X", "X", "0", "0"]);
+    assert_eq!(run.signals["demux"], ["X0XX", "X0XX", "0000", "0000"]);
+}
+
+#[test]
+fn plexers_bit_selector_groups_from_low_bits_and_zero_pads() {
+    let mut run = Run::new(
+        vec![
+            input("s", "00"),
+            input("word", "01010101"),
+            json!({"id":"slice", "kind":"Bit Selector", "width":8, "outputBits":3}),
+        ],
+        vec![wire("word", 0, "slice", 0), wire("s", 0, "slice", 1)],
+    );
+    for (s, value) in [
+        ("00", "101"),
+        ("01", "010"),
+        ("10", "001"),
+        ("11", "000"),
+        ("1X", "00X"),
+    ] {
+        run.set("s", s);
+        run.settle(1);
+        assert_eq!(run.value("slice"), value);
+    }
+    let mut run = Run::new(
+        vec![json!({"id":"wide","kind":"Bit Selector","width":1,"outputBits":128})],
+        vec![],
+    );
+    run.settle(1);
+    assert_eq!(run.value("wide"), format!("{}X", "0".repeat(127)));
+}
+
+#[test]
+fn plexers_support_all_128_ports_and_live_resizing() {
+    let value = format!("1{}Z", "0".repeat(126));
+    let nodes = vec![
+        input("s", "1111111"),
+        input("word", &value),
+        json!({"id":"unpack","kind":"Demultiplexer","width":128,"selectBits":7}),
+        json!({"id":"pack","kind":"Multiplexer","width":128,"selectBits":7}),
+        node("bit", "Bit Selector", 128),
+    ];
+    let wires = vec![
+        wire("s", 0, "unpack", 1),
+        wire("s", 0, "pack", 128),
+        wire("word", 0, "unpack", 0),
+        wire("unpack", 127, "pack", 127),
+        wire("pack", 0, "bit", 0),
+        wire("s", 0, "bit", 1),
+    ];
+    let mut run = Run::new(nodes, wires);
+    run.settle(1);
+    assert_eq!(run.value("pack"), value);
+    assert_eq!(run.value("bit"), "1");
+    for select_bits in [1, 7] {
+        let doc = json!({"nodes":[input("sel",&"1".repeat(select_bits)),
+            {"id":"unpack","kind":"Demultiplexer","width":128,"selectBits":select_bits},
+            input("word",&value)],"wires":[wire("sel",0,"unpack",1),wire("word",0,"unpack",0)]});
+        run.sim = run.sim.edited(&doc.to_string()).unwrap();
+        run.settle(1);
+        assert_eq!(run.signals["unpack"].len(), 1 << select_bits);
+        assert_eq!(run.signals["unpack"].last().unwrap(), &value);
+    }
+}
+
+#[test]
+fn plexers_validate_configuration_and_pin_widths() {
+    for (kind, width, property, value) in [
+        ("Decoder", 2, "selectBits", 1),
+        ("Decoder", 1, "selectBits", 8),
+        ("Multiplexer", 1, "selectBits", 0),
+        ("Bit Selector", 4, "outputBits", 129),
+        ("Bit Selector", 4, "selectBits", 1),
+        ("AND", 1, "outputBits", 1),
+    ] {
+        let mut n = node("bad", kind, width);
+        n[property] = json!(value);
+        assert!(Simulator::new(&json!({"nodes":[n],"wires":[]}).to_string()).is_err());
+    }
+    let doc = json!({"nodes":[input("two","01"),node("mux","Multiplexer",1)],"wires":[wire("two",0,"mux",2)]});
+    assert!(Simulator::new(&doc.to_string()).is_err());
+}
+
+#[test]
+fn plexers_detect_feedback_through_a_selected_high_lane_and_output() {
+    let mut run = Run::new(
+        vec![
+            input("enable", "0"),
+            input("zero", &"0".repeat(128)),
+            input("word", &format!("1{}", "0".repeat(127))),
+            input("channel", "11"),
+            input("index", "1111111"),
+            node("mux", "Multiplexer", 128),
+            node("bit", "Bit Selector", 128),
+            json!({"id":"demux","kind":"Demultiplexer","width":128,"selectBits":2}),
+            node("invert", "NOT", 1),
+            node("gate", "AND", 1),
+        ],
+        vec![
+            wire("zero", 0, "mux", 0),
+            wire("word", 0, "mux", 1),
+            wire("gate", 0, "mux", 2),
+            wire("mux", 0, "demux", 0),
+            wire("channel", 0, "demux", 1),
+            wire("demux", 3, "bit", 0),
+            wire("index", 0, "bit", 1),
+            wire("bit", 0, "invert", 0),
+            wire("invert", 0, "gate", 0),
+            wire("enable", 0, "gate", 1),
+        ],
+    );
+    assert_eq!(run.settle(1).0["status"], "stable");
+    run.set("enable", "1");
+    let report = run.settle(1).0;
+    assert_eq!(report["status"], "oscillating");
+    let names = report["loopNodes"].as_array().unwrap();
+    for id in ["mux", "demux", "bit", "invert", "gate"] {
+        assert!(names.contains(&json!(id)), "{id} missing from {names:?}");
+    }
+    run.set("enable", "0");
+    assert_eq!(run.settle(1).0["status"], "stable");
+    assert_eq!(run.value("bit"), "0");
+}
+
+#[test]
+fn plexers_hold_feedback_when_only_an_unselected_mux_input_is_rewired() {
+    let doc = |sel: &str, alternate: &str| {
+        json!({
+            "nodes": [input("s", sel), input("one", "1"), node("mux","Multiplexer",1), node("b","Buffer",1)],
+            "wires": [wire("mux",0,"mux",0), wire(alternate,0,"mux",1), wire("s",0,"mux",2), wire("mux",0,"b",0)]
+        })
+    };
+    let mut run = Run {
+        sim: Simulator::new(&doc("1", "one").to_string()).unwrap(),
+        signals: HashMap::new(),
+    };
+    run.settle(1);
+    run.set("s", "0");
+    run.settle(1);
+    assert_eq!(run.value("mux"), "1");
+    run.sim = run.sim.edited(&doc("0", "b").to_string()).unwrap();
+    run.settle(1);
+    assert_eq!(run.value("mux"), "1");
+}
+
+#[test]
+fn plexers_exclude_unselected_mux_drivers_from_an_oscillating_loop() {
+    let mut run = Run::new(
+        vec![
+            input("s", "0"),
+            input("enable", "0"),
+            node("mux", "Multiplexer", 1),
+            node("osc", "NAND", 1),
+            node("mirror", "Buffer", 1),
+        ],
+        vec![
+            wire("s", 0, "mux", 2),
+            wire("osc", 0, "mux", 0),
+            wire("osc", 0, "mirror", 0),
+            wire("mirror", 0, "mux", 1),
+            wire("mux", 0, "osc", 0),
+            wire("enable", 0, "osc", 1),
+        ],
+    );
+    run.settle(1);
+    run.set("enable", "1");
+    assert_eq!(run.settle(1).0["loopNodes"], json!(["mux", "osc"]));
+}
+
+#[test]
+fn plexers_rewiring_an_unselected_group_or_demux_output_keeps_a_held_bit() {
+    let selector = |sel: &str, alternate: &str| {
+        json!({
+            "nodes": [input("sel",sel),input("one","1"),node("pack","Joiner",2),
+                node("q","Bit Selector",2),node("mirror","Buffer",1)],
+            "wires":[wire("q",0,"pack",0),wire(alternate,0,"pack",1),wire("pack",0,"q",0),
+                wire("sel",0,"q",1),wire("q",0,"mirror",0)]
+        })
+    };
+    let demux = |load: &str, data: &str| {
+        json!({
+            "nodes":[input("set",load),input("zero","0"),node("demux","Demultiplexer",1),
+                gate("q","OR",1,3),node("mirror","Buffer",1)],
+            "wires":[wire("q",0,"q",0),wire("set",0,"q",1),wire("demux",1,"q",2),
+                wire("zero",0,"demux",1),wire(data,0,"demux",0),wire("q",0,"mirror",0)]
+        })
+    };
+    for (before, control, after) in [
+        (selector("1", "one"), "sel", selector("0", "mirror")),
+        (demux("1", "zero"), "set", demux("0", "mirror")),
+    ] {
+        let mut run = Run {
+            sim: Simulator::new(&before.to_string()).unwrap(),
+            signals: HashMap::new(),
+        };
+        run.settle(1);
+        run.set(control, "0");
+        run.settle(1);
+        assert_eq!(run.value("q"), "1");
+        run.sim = run.sim.edited(&after.to_string()).unwrap();
+        assert_eq!(run.settle(1).0["status"], "stable");
+        assert_eq!(run.value("q"), "1");
+    }
+}

@@ -89,7 +89,7 @@ await withBrowser(async (page, _version, origin) => {
   })
   assert.deepEqual(pinFaces[1], pinFaces[0], 'bit widths leave each contact face visible in a rotated row of bus pins')
 
-  const memoryPaint = await page.evaluate(async () => {
+  const componentPaint = await page.evaluate(async () => {
     const { drawNode } = await import('/web/canvas-symbols.ts')
     const { pins } = await import('/web/canvas-geometry.ts')
     const { icon } = await import('/web/icons.ts')
@@ -101,13 +101,17 @@ await withBrowser(async (page, _version, origin) => {
       ['Register', undefined, ['D', 'CLK', 'EN', 'CLR', 'Q']],
       ['RAM', undefined, ['A', 'D', 'CLK', 'WE', 'Q']],
       ['ROM', undefined, ['A', 'D']],
+      ['Multiplexer', undefined, ['0', '1', 'S']],
+      ['Demultiplexer', undefined, [null, 'S', '0', '1']],
+      ['Decoder', undefined, ['S', '0', '1']],
+      ['Bit Selector', undefined, [null, 'S']],
     ]
-    const icons = ['Flip-Flop', 'Register', 'RAM', 'ROM'].map(kind => icon(kind))
-    if (icons.includes(icon('missing')) || new Set(icons).size !== 4) return 'Memory palette symbols missing'
+    const icons = [...new Set(cases.map(([kind]) => kind))].map(kind => icon(kind))
+    if (icons.includes(icon('missing')) || new Set(icons).size !== icons.length) return 'Missing palette symbol'
     for (const [kind, flipFlopType, labels] of cases) {
       for (const rotation of [0, 90, 180, 270]) {
-        const node = { id: 'm', label: 'Memory with a long caption', x: 180, y: 180, kind, flipFlopType,
-          width: kind === 'Flip-Flop' ? 1 : 128, addressBits: 12, rotation }
+        const node = { id: 'm', label: 'Component with a long caption', x: 180, y: 180, kind, flipFlopType,
+          width: kind === 'Flip-Flop' || kind === 'Decoder' ? 1 : 128, outputBits: 64, addressBits: 12, rotation }
         const ends = pins(node), ctx = new OffscreenCanvas(360, 360).getContext('2d')
         const boxes = []
         ctx.fillText = (text, x, y, maxWidth = Infinity) => {
@@ -117,8 +121,10 @@ await withBrowser(async (page, _version, origin) => {
             left: center.x - ink.actualBoundingBoxLeft * scale, right: center.x + ink.actualBoundingBoxRight * scale,
             top: center.y - ink.actualBoundingBoxAscent, bottom: center.y + ink.actualBoundingBoxDescent })
         }
-        drawNode(ctx, node, ends, kind === 'Flip-Flop' ? ['0', '1'] : ['1'.repeat(128)], true, false, null)
+        const values = ends.filter(p => p.side === 'out').map(p => '1'.repeat(p.width))
+        drawNode(ctx, node, ends, values, true, false, null)
         for (const [i, label] of labels.entries()) {
+          if (!label) continue
           const box = boxes.find(b => b.text === label), pin = ends[i]
           if (!box?.upright || Math.hypot((box.left + box.right) / 2 - pin.x, (box.top + box.bottom) / 2 - pin.y) > 42)
             return { kind, rotation, label, box, pin }
@@ -132,7 +138,7 @@ await withBrowser(async (page, _version, origin) => {
     }
     return null
   })
-  assert.equal(memoryPaint, null, 'memory pin labels stay upright at their pins and clear of the caption and 128-bit readout')
+  assert.equal(componentPaint, null, 'memory and plexer pin labels stay upright and clear of captions and bus readouts')
 
   const signalColors = await page.evaluate(async () => {
     const { signalColor, ledColor } = await import('/web/canvas-symbols.ts')

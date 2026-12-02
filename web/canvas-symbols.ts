@@ -1,6 +1,6 @@
-import { BIT_EXTENDER_DEFAULTS, componentScale, type Component, type Point, type Rotation } from './model'
+import { BIT_EXTENDER_DEFAULTS, componentScale, plexerChannelCount, type Component, type Point, type Rotation } from './model'
 import {
-  baseBodyHeight, flipLabelSide, isMemory, LED_PIN_SIDE, LED_SIDE, MEMORY_HALF_WIDTH, PIN_SIDE, pinOffsetX, pinWidthLabel, rotateOffset, selectionHalfHeight, selectionHalfWidth, TRANSISTOR_PIN_OFFSET, tunnelLabel, tunnelShape, verticalPins, type Pin,
+  baseBodyHeight, flipLabelSide, isMemory, isPlexer, LED_PIN_SIDE, LED_SIDE, MEMORY_HALF_WIDTH, PIN_SIDE, pinOffsetX, pinWidthLabel, rotateOffset, selectionHalfHeight, selectionHalfWidth, TRANSISTOR_PIN_OFFSET, tunnelLabel, tunnelShape, verticalPins, type Pin,
 } from './canvas-geometry'
 
 const INK = '#2c4241',
@@ -16,7 +16,7 @@ const LABEL_WIDTH = 155
 function labelLayout(node: Component) {
   const vertical = verticalPins(node), flip = flipLabelSide(node)
   const bus = node.kind === 'Splitter' || node.kind === 'Joiner'
-  const distance = baseBodyHeight(node) / 2 + (bus || isMemory(node.kind) ? 3 : node.kind === 'Probe' ? 2 : 0)
+  const distance = baseBodyHeight(node) / 2 + (bus || isMemory(node.kind) || isPlexer(node.kind) ? 3 : node.kind === 'Probe' ? 2 : 0)
   const offset = flip ? distance : -distance
   return {
     x: vertical ? offset : 0, y: vertical ? 0 : offset,
@@ -206,6 +206,46 @@ function bitExtender(ctx: CanvasRenderingContext2D, node: Component) {
   ctx.fillText((node.extensionType ?? BIT_EXTENDER_DEFAULTS.extensionType).toUpperCase(), 0, 8, textWidth)
 }
 
+const plexerNames = { Multiplexer: 'MUX', Demultiplexer: 'DEMUX', Decoder: 'DEC', 'Bit Selector': 'BITS' } as const
+
+function plexer(ctx: CanvasRenderingContext2D, node: Component, kind: keyof typeof plexerNames) {
+  const half = baseBodyHeight(node) / 2
+  const left = kind === 'Demultiplexer' ? half - 8 : half
+  const right = kind === 'Multiplexer' ? half - 8 : half
+  ctx.beginPath()
+  ctx.moveTo(-32, -left)
+  ctx.lineTo(32, -right)
+  ctx.lineTo(32, right)
+  ctx.lineTo(-32, left)
+  ctx.closePath()
+  ctx.fillStyle = '#f3f7f0'
+  ctx.fill()
+  ctx.stroke()
+
+  const upright = -(node.rotation ?? 0) * Math.PI / 180
+  function legend(text: string, x: number, y: number) {
+    ctx.save()
+    ctx.translate(x, y)
+    ctx.rotate(upright)
+    ctx.fillText(text, 0, 0)
+    ctx.restore()
+  }
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  ctx.font = '600 11px ' + MONO
+  ctx.fillStyle = ACCENT
+  legend(plexerNames[kind], 0, 0)
+  ctx.font = '500 9px ' + MONO
+  ctx.fillStyle = INK
+  // Stagger the upright S and title when both fall on the same horizontal row.
+  const selectY = (left + right) / 2 - 7
+  legend('S', verticalPins(node) ? -11 : 0, selectY)
+  if (kind === 'Bit Selector') return
+  const lanes = plexerChannelCount(node)
+  for (let channel = 0; channel < lanes; channel++)
+    legend(String(channel), kind === 'Multiplexer' ? -21 : 21, (channel - (lanes - 1) / 2) * 24)
+}
+
 function transistor(ctx: CanvasRenderingContext2D, node: Component) {
   // Draw in top-gate coordinates. Reflection swaps the gate side without reversing data flow.
   if (node.gateLocation === 'bottom') ctx.scale(1, -1)
@@ -287,12 +327,16 @@ function readout(
   ctx: CanvasRenderingContext2D, value: string, x: number, y: number,
   align: 'left' | 'center' | 'right', rotation: Rotation = 0,
   caption?: { halfWidth: number; bottom: number },
+  outputBank = false,
 ) {
   const center = align === 'center'
-  const narrow = center && (rotation === 90 || rotation === 270)
-  const wide = value.length > 32
-  const word = wide ? wideBusText(value) : value
-  const columns = (narrow ? 5 : 8) + (wide ? 1 : 0)
+  const vertical = rotation === 90 || rotation === 270
+  const narrow = center && vertical
+  const wide = value.length > 32 || (outputBank && value.length > 8)
+  let word = wide ? wideBusText(value) : value
+  if (outputBank && word.length > 10) word = word.slice(0, 5) + '…' + word.slice(-4)
+  // Keep each channel's live value within its own 24-unit row or column.
+  const columns = outputBank ? (vertical ? 3 : word.length) : (narrow ? 5 : 8) + (wide ? 1 : 0)
   const rows = Math.ceil(word.length / columns)
   const size = center && rows === 1 && !wide ? (word.length === 1 ? 19 : narrow ? 11 : 13) : 10
   ctx.font = '600 ' + size + 'px ' + MONO
@@ -447,10 +491,15 @@ export function drawNode(
     return
   }
   const rowAxis = rotateOffset({ x: 0, y: 1 }, node.rotation)
+  const plexerKind = isPlexer(node.kind) ? node.kind : undefined
   for (const pin of nodePins) {
     if (node.kind === 'Transistor') break // Its three leads are part of the symbol.
     const y = ((pin.x - node.x) * rowAxis.x + (pin.y - node.y) * rowAxis.y) / scale
     const isInput = pin.side === 'in'
+    if (plexerKind && isInput && (pin.rotation ?? 0) !== (node.rotation ?? 0)) {
+      trace(ctx, [{ x: 0, y }, { x: 0, y: h / 2 - 5 }])
+      continue
+    }
     if ((node.kind === 'Bit Extender' || node.kind === 'Controlled Buffer') && isInput && pin.pin === 1) {
       trace(ctx, [{ x: 0, y }, { x: 0, y: node.kind === 'Controlled Buffer' ? 11 : -21 }])
       continue
@@ -474,6 +523,7 @@ export function drawNode(
   else if (isBus) bus(ctx, node)
   else if (node.kind === 'Transistor') transistor(ctx, node)
   else if (node.kind === 'Bit Extender') bitExtender(ctx, node)
+  else if (plexerKind) plexer(ctx, node, plexerKind)
   else if (isMemory(node.kind)) memory(ctx, node, nodePins)
   else {
     gate(ctx, node.kind, h)
@@ -524,7 +574,7 @@ export function drawNode(
     if (pin.side === 'out' && node.kind !== 'Input' && node.kind !== 'Clock') {
       const left = node.rotation === 180
       const y = node.rotation === 90 ? py + 8 : py - 8
-      readout(ctx, val, px + (left ? -5 : 5), y, left ? 'right' : 'left', node.rotation, caption)
+      readout(ctx, val, px + (left ? -5 : 5), y, left ? 'right' : 'left', node.rotation, caption, node.kind === 'Demultiplexer')
     }
   }
   ctx.restore()

@@ -10,6 +10,45 @@ const point = (x, y) => ({ x, y })
 const source = point(60, 48)
 const sink = point(180, 96)
 
+test('plexer channel numbers run top-down and the separate select pin rotates with the symbol', () => {
+  for (const kind of ['Multiplexer', 'Demultiplexer', 'Decoder', 'Bit Selector']) {
+    for (const selectBits of [1, 3, 7]) {
+      const lanes = 2 ** selectBits
+      const channelRows = Array.from({ length: lanes }, (_, i) => (i - (lanes - 1) / 2) * 24)
+      const dataWidth = kind === 'Decoder' ? 1 : 16
+      const inputs = kind === 'Multiplexer' ? channelRows : kind === 'Decoder' ? [] : [0]
+      const outputs = kind === 'Demultiplexer' || kind === 'Decoder' ? channelRows : [0]
+      for (const rotation of [0, 90, 180, 270]) {
+        for (const sizePercent of [50, 100, 300]) {
+          const node = { id: 'p', label: kind, kind, width: dataWidth, outputBits: 4, selectBits,
+            x: 240, y: 192, sizePercent, rotation }
+          const ends = pins(node)
+          const scale = sizePercent / 100
+          const height = kind === 'Bit Selector' ? 48 : lanes * 24
+          assert.equal(bodyHeight(node), height * scale)
+          const points = [...inputs.map((y, i) => ['in', i, dataWidth, -42, y]),
+            ['in', inputs.length, kind === 'Bit Selector' ? 2 : selectBits, 0, height / 2 + 12],
+            ...outputs.map((y, i) => ['out', i, kind === 'Bit Selector' ? 4 : dataWidth, 42, y])]
+          assert.deepEqual(ends.map(p => [p.side, p.pin, p.width, p.x, p.y]),
+            points.map(([side, i, width, x, y]) => {
+              if (rotation === 90) [x, y] = [-y, x]
+              if (rotation === 180) [x, y] = [-x, -y]
+              if (rotation === 270) [x, y] = [y, -x]
+              return [side, i, width, node.x + x * scale, node.y + y * scale]
+            }), kind + ' at ' + rotation)
+          assert.equal(ends[inputs.length].rotation ?? 0, (rotation + 270) % 360)
+          const box = selectionBounds(node), body = symbolFootprint(node)
+          for (const pin of ends) {
+            assert(box.left < pin.x && pin.x < box.right && box.top < pin.y && pin.y < box.bottom)
+            assert(pin.x < body.left || pin.x > body.right || pin.y < body.top || pin.y > body.bottom)
+          }
+          assert(!crossesBody(autoRoute(ends.at(-1), ends[inputs.length], [body]), body))
+        }
+      }
+    }
+  }
+})
+
 test('each memory pin has a distinct selectable center outside its body at every orientation', () => {
   const cases = [
     ['Flip-Flop', 'd', [-24, 0, 24], [-12, 12]],

@@ -18,6 +18,10 @@ export const kinds = [
   'Splitter',
   'Joiner',
   'Bit Extender',
+  'Multiplexer',
+  'Demultiplexer',
+  'Decoder',
+  'Bit Selector',
   'Flip-Flop',
   'Register',
   'RAM',
@@ -37,6 +41,8 @@ export type MemoryContents = Record<string, string>
 
 export function defaultComponentProperties(kind: Kind) {
   if (kind === 'Bit Extender') return BIT_EXTENDER_DEFAULTS
+  if (supportsSelectBits(kind)) return { width: 1, selectBits: 1 }
+  if (kind === 'Bit Selector') return { width: 8, outputBits: 1 }
   if (kind === 'Transistor') return TRANSISTOR_DEFAULTS
   if (kind === 'Flip-Flop') return { width: 1, flipFlopType: 'd' } as const
   if (kind === 'Register') return { width: MEMORY_DEFAULTS.width }
@@ -48,6 +54,14 @@ const multiInputGates = new Set<Kind>(['AND', 'OR', 'NAND', 'NOR', 'XOR', 'XNOR'
 
 export function supportsInputCount(kind: Kind): boolean {
   return multiInputGates.has(kind)
+}
+
+export function supportsSelectBits(kind: Kind): boolean {
+  return kind === 'Multiplexer' || kind === 'Demultiplexer' || kind === 'Decoder'
+}
+
+export function plexerChannelCount(node: Component): number {
+  return 2 ** (node.selectBits ?? 1)
 }
 
 export interface Point {
@@ -66,6 +80,8 @@ export interface Component extends Point {
   kind: Kind
   width: number
   inputWidth?: number
+  selectBits?: number
+  outputBits?: number
   extensionType?: ExtensionType
   transistorType?: TransistorType
   gateLocation?: GateLocation
@@ -99,6 +115,7 @@ export const MAX_SIZE_PERCENT = 300
 export const MAX_DATA_BITS = 128
 export const MAX_ADDRESS_BITS = 24
 export const MAX_GATE_INPUTS = 32
+export const MAX_SELECT_BITS = 7
 
 export function componentScale(node: Component): number {
   return (node.sizePercent ?? 100) / 100
@@ -130,6 +147,17 @@ export function normalizeValue(raw: string, width: number): string {
 
 export function pinWidths(node: Component, side: 'from' | 'to'): number[] {
   const { kind, width } = node
+  if (supportsSelectBits(kind)) {
+    const select = node.selectBits ?? 1, channels = plexerChannelCount(node)
+    if (kind === 'Multiplexer') return side === 'to' ? [...Array(channels).fill(width), select] : [width]
+    if (side === 'from') return Array(channels).fill(kind === 'Decoder' ? 1 : width)
+    return kind === 'Decoder' ? [select] : [width, select]
+  }
+  if (kind === 'Bit Selector') {
+    const output = node.outputBits ?? 1
+    const groups = Math.ceil(width / output)
+    return side === 'to' ? [width, Math.max(1, Math.ceil(Math.log2(groups)))] : [output]
+  }
   if (kind === 'Tunnel') return [width]
   if (side === 'from') {
     if (kind === 'Flip-Flop') return [1, 1]
@@ -164,6 +192,11 @@ function checkDataWidth(value: unknown): asserts value is number {
 function checkAddressBits(value: unknown): asserts value is number {
   if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > MAX_ADDRESS_BITS)
     throw Error(`Address Bits must be an integer from 1 to ${MAX_ADDRESS_BITS}.`)
+}
+
+function checkSelectBits(value: unknown): asserts value is number {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > MAX_SELECT_BITS)
+    throw Error(`Select Bits must be an integer from 1 to ${MAX_SELECT_BITS}.`)
 }
 
 function checkedContents(raw: unknown, width: number, addressBits: number): MemoryContents {
@@ -276,6 +309,27 @@ export function setGateLocation(doc: CircuitDocument, id: string, gateLocation: 
   const node = doc.nodes.find(n => n.id === id)
   if (node?.kind !== 'Transistor' || (node.gateLocation ?? TRANSISTOR_DEFAULTS.gateLocation) === gateLocation) return doc
   return { ...doc, nodes: doc.nodes.map(n => n === node ? { ...n, gateLocation } : n) }
+}
+
+export function setSelectBits(doc: CircuitDocument, id: string, selectBits: number): CircuitDocument {
+  checkSelectBits(selectBits)
+  const node = doc.nodes.find(n => n.id === id)
+  if (!node || !supportsSelectBits(node.kind) || (node.selectBits ?? 1) === selectBits) return doc
+  const updated = { ...node, selectBits }
+  const oldCount = plexerChannelCount(node), newCount = plexerChannelCount(updated)
+  const channelSide = node.kind === 'Multiplexer' ? 'in' : 'out'
+  function remap<T extends Endpoint>(endpoint: T, side: PinSide): T {
+    if (endpoint.node !== id || side !== channelSide) return endpoint
+    // The mux select input follows all data pins, so its index changes with the channel count.
+    if (channelSide === 'in' && endpoint.pin === oldCount) return { ...endpoint, pin: newCount }
+    if (endpoint.pin >= newCount) throw Error(`Disconnect channel ${endpoint.pin} before reducing Select Bits.`)
+    return endpoint
+  }
+  const wires = doc.wires.map(wire => {
+    const from = remap(wire.from, wire.from.side ?? 'out'), to = remap(wire.to, wire.to.side ?? 'in')
+    return from === wire.from && to === wire.to ? wire : { ...wire, from, to }
+  })
+  return { ...doc, nodes: doc.nodes.map(n => n === node ? updated : n), wires }
 }
 
 export function resizeComponent(
@@ -506,9 +560,23 @@ export function validateDocument(data: unknown): CircuitDocument {
     const kind = raw.kind as Kind,
       width = raw.width
     checkDataWidth(width)
-    if ((kind === 'Clock' || kind === 'LED' || kind === 'Flip-Flop') && width !== 1)
+    if ((kind === 'Clock' || kind === 'LED' || kind === 'Flip-Flop' || kind === 'Decoder') && width !== 1)
       throw Error(`${kind} has a fixed width of 1 bit.`)
     const node: Component = { id: raw.id, kind, width, label: raw.label, ...point(raw) }
+    if (supportsSelectBits(kind)) {
+      const { selectBits = 1 } = raw
+      checkSelectBits(selectBits)
+      node.selectBits = selectBits
+    } else if (raw.selectBits !== undefined) {
+      throw Error('Select Bits can be set on a Multiplexer, Demultiplexer or Decoder.')
+    }
+    if (kind === 'Bit Selector') {
+      const { outputBits = 1 } = raw
+      checkDataWidth(outputBits)
+      node.outputBits = outputBits
+    } else if (raw.outputBits !== undefined) {
+      throw Error(`Unexpected Output Bits property on ${kind}.`)
+    }
     if (kind === 'Bit Extender') {
       const { inputWidth = BIT_EXTENDER_DEFAULTS.inputWidth, extensionType = BIT_EXTENDER_DEFAULTS.extensionType } = raw
       if (typeof inputWidth !== 'number' || !Number.isInteger(inputWidth) || inputWidth < 1 || inputWidth > MAX_DATA_BITS)
@@ -582,6 +650,8 @@ interface EngineNode {
   width: number
   inputCount?: number
   inputWidth?: number
+  selectBits?: number
+  outputBits?: number
   extensionType?: ExtensionType
   transistorType?: TransistorType
   flipFlopType?: FlipFlopType
@@ -598,11 +668,13 @@ interface EngineCircuit {
 export function topology(doc: CircuitDocument, wireSources?: Map<string, Endpoint>): EngineCircuit {
   wireSources?.clear()
   const nodes: EngineNode[] = doc.nodes.map(({ id, kind, width, inputCount, inputWidth, extensionType, transistorType,
-    flipFlopType, addressBits, contents, value }) => ({
+    flipFlopType, addressBits, contents, selectBits, outputBits, value }) => ({
     id,
     kind: kind === 'Tunnel' ? 'Probe' : kind,
     width,
     ...(inputCount !== undefined && { inputCount }),
+    ...(supportsSelectBits(kind) && { selectBits: selectBits ?? 1 }),
+    ...(kind === 'Bit Selector' && { outputBits: outputBits ?? 1 }),
     ...(kind === 'Bit Extender' && {
       inputWidth: inputWidth ?? BIT_EXTENDER_DEFAULTS.inputWidth,
       extensionType: extensionType ?? BIT_EXTENDER_DEFAULTS.extensionType,

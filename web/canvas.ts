@@ -10,6 +10,7 @@ import {
   compact,
   componentBounds,
   isMemory,
+  isPlexer,
   symbolFootprint,
   selectionBounds,
   selectionHalfHeight,
@@ -104,7 +105,7 @@ function elbow(a: Point, b: Point, axis: 'h' | 'v'): Point {
 }
 
 function bodyBounds(node: Component, halfWidth: number): Bounds {
-  if (isMemory(node.kind)) return symbolFootprint(node)
+  if (isMemory(node.kind) || isPlexer(node.kind)) return symbolFootprint(node)
   if (node.kind === 'LED') return componentBounds(node, LED_SIDE / 2)
   if (node.kind === 'Tunnel') {
     const { halfLength, halfHeight } = tunnelShape(node)
@@ -466,7 +467,8 @@ export class CircuitCanvas {
       bounds.left -= (node.rotation === 180 ? outputPadding : 22) * scale
       bounds.right += (node.rotation === 180 ? 22 : outputPadding) * scale
       bounds.top -= 56 * scale
-      bounds.bottom += (node.kind === 'Bit Extender' && node.extensionType === 'input' ? 22 : 10) * scale
+      const extraLead = (node.kind === 'Bit Extender' && node.extensionType === 'input') || isPlexer(node.kind)
+      bounds.bottom += (extraLead ? 22 : 10) * scale
     }
     return bounds
   }

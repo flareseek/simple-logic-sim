@@ -101,6 +101,7 @@ impl Engine {
                         | Kind::Transistor
                         | Kind::ControlledBuffer
                         | Kind::ResolvedNet
+                        | Kind::BitSelector
                 ) || n.storage.is_some()
                     || (n.kind == Kind::BitExtender
                         && n.width > n.input_width
@@ -367,6 +368,7 @@ impl Engine {
                 && self.frontier.iter().all(|&i| c.pending[i])
             {
                 self.loop_nodes = self.circuit.oscillating_nodes(
+                    &self.levels,
                     &c.changed_bits,
                     &c.changed_known,
                     &c.written_ram,

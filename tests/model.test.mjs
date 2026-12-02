@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {
   validateDocument, normalizeValue, connectPins, moveComponents, pinWidths, resizeComponent, rotateComponents,
   topology, defaultComponentProperties, setTransistorType, setGateLocation, terminalKey,
-  formatMemoryImage, parseMemoryImage, resizeMemory,
+  formatMemoryImage, parseMemoryImage, resizeMemory, setSelectBits,
 } from '../web/model.ts'
 
 const component = (id, kind, width = 1) => ({
@@ -724,4 +724,76 @@ test('start a net at an input pin, chain probes, and infer its width from either
     assert.deepEqual(compiled.wires.filter(w => w.from.node === 'c').map(w => w.to.node).sort(), ['out', 'p1', 'p2'])
   }
   assert.deepEqual(pinWidths(nodes[3], 'to'), [128, 1])
+})
+
+test('plexers expose numbered channels, select widths and engine settings after a file round trip', () => {
+  const cases = [
+    ['Multiplexer', { width: 1, selectBits: 1 }, { width: 128, selectBits: 2 }, [128, 128, 128, 128, 2], [128]],
+    ['Demultiplexer', { width: 1, selectBits: 1 }, { width: 8, selectBits: 3 }, [8, 3], Array(8).fill(8)],
+    ['Decoder', { width: 1, selectBits: 1 }, { width: 1, selectBits: 7 }, [7], Array(128).fill(1)],
+    ['Bit Selector', { width: 8, outputBits: 1 }, { width: 10, outputBits: 3 }, [10, 2], [3]],
+  ]
+  for (const [kind, defaults, properties, inputs, outputs] of cases) {
+    assert.deepEqual(defaultComponentProperties(kind), defaults)
+    const node = { ...component('p', kind), ...properties }
+    const doc = { ...circuit(), nodes: [node] }
+    const saved = validateDocument(JSON.parse(JSON.stringify(doc)))
+    assert.deepEqual(saved, doc)
+    assert.deepEqual(topology(saved).nodes, [{ id: 'p', kind, ...properties }])
+    assert.deepEqual(pinWidths(node, 'to'), inputs)
+    assert.deepEqual(pinWidths(node, 'from'), outputs)
+    const bare = component('p', kind, defaults.width)
+    const normalized = validateDocument({ ...doc, nodes: [bare] })
+    assert.deepEqual(normalized.nodes[0], { ...bare, ...defaults })
+    assert.deepEqual(topology(normalized).nodes, topology({ ...doc, nodes: [bare] }).nodes)
+  }
+  for (const [width, outputBits, select] of [[128, 1, 7], [8, 3, 2], [4, 2, 1], [8, 8, 1], [1, 128, 1]]) {
+    const node = { ...component('b', 'Bit Selector', width), outputBits }
+    assert.deepEqual(pinWidths(node, 'to'), [width, select])
+    assert.deepEqual(pinWidths(node, 'from'), [outputBits])
+  }
+})
+
+test('plexer imports validate pin settings and probe widths use each output channel', () => {
+  const check = (kind, width, properties) => validateDocument({
+    ...circuit(), nodes: [{ ...component('m', kind, width), ...properties }],
+  })
+  for (const value of [0, 8, 1.5, null, '2']) assert.throws(() => check('Multiplexer', 1, { selectBits: value }), /select bits/i)
+  for (const value of [0, 129, 2.5, null, '2']) assert.throws(() => check('Bit Selector', 1, { outputBits: value }), /bits|width/i)
+  for (const kind of ['Bit Selector', 'AND']) assert.throws(() => check(kind, 1, { selectBits: 2 }), /select bits/i)
+  for (const kind of ['Multiplexer', 'Demultiplexer', 'Decoder', 'OR']) assert.throws(() => check(kind, 1, { outputBits: 3 }), /output bits/i)
+  assert.throws(() => check('Decoder', 2, {}), /width|1 bit/i)
+  const doc = { ...circuit(), nodes: [
+    { ...component('d', 'Demultiplexer', 128), selectBits: 7 }, component('p', 'Probe'),
+  ], wires: [line('d', 'p', 127)] }
+  assert.equal(validateDocument(doc).nodes[1].width, 128)
+  assert.throws(() => validateDocument({ ...doc, wires: [line('d', 'p', 128)] }), /pin/i)
+})
+
+test('changing plexer select width retains the moving mux select contact and rejects removing wired channels', () => {
+  const mux = { ...component('m', 'Multiplexer', 4), selectBits: 1 }
+  const wires = [line('a', 'm', 0, 1), line('m', 'q'),
+    { from: { ...endpoint('m', 2), side: 'in' }, to: endpoint('p'), points: [{ x: 12, y: 12 }] }]
+  const doc = { ...circuit(), nodes: [mux, component('a', 'Input', 4), component('q', 'Probe'), component('p', 'Probe')], wires }
+  const grown = validateDocument(setSelectBits(doc, 'm', 2))
+  assert.equal(doc.wires[2].from.pin, 2)
+  assert.deepEqual(grown.wires[2], { ...wires[2], from: { ...wires[2].from, pin: 4 } })
+  assert.equal(grown.nodes.find(n => n.id === 'p').width, 2)
+  assert.deepEqual(grown.wires.slice(0, 2), wires.slice(0, 2))
+  const compiled = topology(grown)
+  const floating = compiled.nodes.find(n => n.value === 'ZZ')
+  assert.deepEqual(compiled.wires.filter(w => w.from.node === floating.id).map(w => w.to), [endpoint('m', 4), endpoint('p')])
+  assert.deepEqual(compiled.wires.find(w => w.from.node === 'a').to, endpoint('m', 1))
+  assert.deepEqual(validateDocument(setSelectBits(grown, 'm', 1)), validateDocument(doc))
+  const direct = { ...doc, nodes: [...doc.nodes, component('s', 'Input')], wires: [line('s', 'm', 0, 2)] }
+  assert.equal(setSelectBits(direct, 'm', 2).wires[0].to.pin, 4)
+  assert.throws(() => validateDocument(setSelectBits(direct, 'm', 2)), /width mismatch/i)
+  const inUse = { ...grown, wires: [...grown.wires, line('a', 'm', 0, 2)] }
+  assert.throws(() => setSelectBits(inUse, 'm', 1), /disconnect/i)
+  for (const kind of ['Demultiplexer', 'Decoder']) {
+    const connected = { ...circuit(), nodes: [{ ...component('m', kind), selectBits: 2 }, component('p', 'Probe')],
+      wires: [{ from: { ...endpoint('p'), side: 'in' }, to: { ...endpoint('m', 2), side: 'out' }, points: [] }] }
+    assert.throws(() => setSelectBits(connected, 'm', 1), /disconnect/i)
+    assert.deepEqual(setSelectBits(connected, 'm', 3).wires, connected.wires)
+  }
 })

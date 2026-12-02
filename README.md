@@ -45,6 +45,21 @@ Open the local URL printed by Vite. The build script installs the Rust WASM targ
 - In **Examples → Buffered bus receiver**, the 8-bit input starts at `0xA5`. Set **Drive enable** to 0. **Raw bus** reads `ZZZZZZZZ` and **Received byte** reads `XXXXXXXX`. Set it back to 1 to see the data and its two end bits again.
 - In **Examples → Buffered clock pipeline**, press **Step** once. Q1 captures `1010` and Q2 holds `0000`. Change **Data** to `0011` while the clock is high. Both outputs hold through the next falling edge. On the following rising edge, Q1 captures `0011` and Q2 captures the previous `1010`.
 
+## Plexers
+
+Place a part from **Plexers** and connect its select input at the bottom. On a right-facing part, the numbered channels run from 0 at the top downwards. For the first three parts, **Select Bits** sets the number of channels from 2 (1 select bit) to 128 (7 select bits).
+
+| Part | Output |
+| --- | --- |
+| Multiplexer | Routes the selected input to one output. **Data Bits** sets the width of each channel. |
+| Demultiplexer | Routes one input to the selected output and drives every other output to zero. |
+| Decoder | Drives the selected output to 1 and every other output to 0. |
+| Bit Selector | Splits one input into groups of **Output Bits** and outputs the selected group. Group 0 begins at the least significant bit. Positions beyond the input read as zero. |
+
+For example, with **Data Bits** set to 8 and **Output Bits** set to 3, a Bit Selector fed `11010101` produces `101`, `010`, `011`, or `000` for select values 0 through 3. [Logisim Bit Selector reference](https://www.cburch.com/logisim/docs/2.7/en/html/libs/plexers/selector.html)
+
+When a select bit is `X` or `Z`, each output bit keeps the value shared by all possible selections. For example, a MUX choosing between `1010` and `1011` with an unknown select produces `101X`.
+
 ## Memory
 
 - **Flip-Flop** stores one bit and provides Q and its complement. Choose D to capture data, T to toggle when T is high, JK to set, reset, or toggle, or SR to set or reset. Asserting S and R together on a rising edge produces `X`.

@@ -32,6 +32,14 @@ pub(crate) enum Kind {
     Joiner,
     #[serde(rename = "Bit Extender")]
     BitExtender,
+    #[serde(rename = "Multiplexer")]
+    Multiplexer,
+    #[serde(rename = "Demultiplexer")]
+    Demultiplexer,
+    #[serde(rename = "Decoder")]
+    Decoder,
+    #[serde(rename = "Bit Selector")]
+    BitSelector,
     #[serde(rename = "Transistor")]
     Transistor,
     #[serde(rename = "Resolved Net")]
@@ -91,7 +99,19 @@ impl Kind {
 
     pub(crate) fn is_gate(self) -> bool {
         self.has_interchangeable_inputs()
+            || self.is_plexer()
             || matches!(self, Self::Not | Self::Buffer | Self::ControlledBuffer)
+    }
+
+    fn has_select_bits(self) -> bool {
+        matches!(
+            self,
+            Self::Multiplexer | Self::Demultiplexer | Self::Decoder
+        )
+    }
+
+    fn is_plexer(self) -> bool {
+        self.has_select_bits() || self == Self::BitSelector
     }
 
     fn ram_write_pin(self, pin: usize) -> bool {
@@ -145,6 +165,7 @@ impl Kind {
         count: Option<usize>,
         extension: ExtensionType,
         flip_flop: FlipFlopType,
+        select_bits: u8,
     ) -> Result<usize, &'static str> {
         if self == Self::ResolvedNet {
             return count
@@ -167,7 +188,8 @@ impl Kind {
                 3 + usize::from(matches!(flip_flop, FlipFlopType::Jk | FlipFlopType::Sr))
             }
             Self::Register | Self::Ram => 4,
-            Self::Rom => 1,
+            Self::Rom | Self::Decoder => 1,
+            Self::Multiplexer => (1 << select_bits) + 1,
             Self::Joiner => width.into(),
             Self::BitExtender => 1 + usize::from(extension == ExtensionType::Input),
             _ => 2,
@@ -192,6 +214,10 @@ struct NodeSpec {
     input_count: Option<usize>,
     #[serde(default, rename = "inputWidth", deserialize_with = "present")]
     input_width: Option<u8>,
+    #[serde(default, rename = "selectBits", deserialize_with = "present")]
+    select_bits: Option<u8>,
+    #[serde(default, rename = "outputBits", deserialize_with = "present")]
+    output_bits: Option<u8>,
     #[serde(default, rename = "extensionType", deserialize_with = "present")]
     extension_type: Option<ExtensionType>,
     #[serde(default, rename = "transistorType", deserialize_with = "present")]
@@ -229,6 +255,7 @@ pub(crate) struct Node {
     pub(crate) width: u8,
     /// Width of input pin zero, including the address bus on RAM and ROM.
     pub(crate) input_width: u8,
+    select_bits: u8,
     pub(crate) extension_type: ExtensionType,
     transistor_type: TransistorType,
     pub(crate) flip_flop_type: FlipFlopType,
@@ -241,6 +268,7 @@ pub(crate) struct Node {
 impl Node {
     fn same_input_layout(&self, old: &Self) -> bool {
         self.input_width == old.input_width
+            && self.select_bits == old.select_bits
             && self.extension_type == old.extension_type
             && self.transistor_type == old.transistor_type
             && self.flip_flop_type == old.flip_flop_type
@@ -302,6 +330,42 @@ impl Node {
                 .flatten()
                 .map(|&slot| read(slot))
                 .fold(Signal::floating(self.width), Signal::resolve),
+            Kind::Multiplexer | Kind::BitSelector => {
+                let control = input(self.select_pin());
+                let data = |index| match self.kind {
+                    Kind::BitSelector => input(0).group(index, self.input_width, self.width),
+                    _ => input(index),
+                };
+                let base = control.ones() as usize;
+                let unknown = (Signal::zero(self.select_bits).known & !control.known) as usize;
+                let mut result = data(base);
+                // Enumerate only the addresses compatible with the known select bits.
+                let mut subset = unknown;
+                while subset != 0 && result != Signal::X {
+                    result = result.consensus(data(base | subset));
+                    subset = (subset - 1) & unknown;
+                }
+                result
+            }
+            Kind::Demultiplexer | Kind::Decoder => {
+                let control = input(self.select_pin());
+                let data = if self.kind == Kind::Decoder {
+                    Signal::ZERO.invert()
+                } else {
+                    input(0)
+                };
+                let zero = Signal::zero(self.width);
+                let selected = if control.known == Signal::zero(self.select_bits).known {
+                    data
+                } else {
+                    data.consensus(zero)
+                };
+                for pin in 0..self.outputs() {
+                    let possible = (pin as u128 & control.known) == control.ones();
+                    emit(self.first + pin, if possible { selected } else { zero });
+                }
+                return None;
+            }
             Kind::BitExtender => {
                 let data = input(0);
                 let fill = match self.extension_type {
@@ -334,7 +398,9 @@ impl Node {
     }
 
     pub(crate) fn outputs(&self) -> usize {
-        if self.kind == Kind::Splitter {
+        if matches!(self.kind, Kind::Demultiplexer | Kind::Decoder) {
+            1 << self.select_bits
+        } else if self.kind == Kind::Splitter {
             self.width.into()
         } else if self.kind == Kind::FlipFlop {
             2
@@ -342,6 +408,37 @@ impl Node {
             1
         }
     }
+
+    fn select_pin(&self) -> usize {
+        // For all plexers the select bus follows the data inputs.
+        self.inputs.len() - 1
+    }
+
+    fn is_select_pin(&self, pin: usize) -> bool {
+        self.kind.is_plexer() && pin == self.select_pin()
+    }
+
+    // Ignore paths a steady select value cannot connect. Bits of the select
+    // that are uncertain during an edit or oscillation leave both paths open.
+    fn routes_lane(
+        &self,
+        selects: &HashMap<usize, Signal>,
+        out: usize,
+        pin: usize,
+        bit: usize,
+    ) -> bool {
+        let Some(control) = selects.get(&self.first) else {
+            return true;
+        };
+        let address = match self.kind {
+            Kind::Multiplexer if pin != self.select_pin() => pin,
+            Kind::Demultiplexer | Kind::Decoder => out - self.first,
+            Kind::BitSelector if pin == 0 => bit / usize::from(self.width),
+            _ => return true,
+        };
+        (address as u128 & control.known) == control.ones()
+    }
+
     pub(crate) fn output_width(&self) -> u8 {
         if self.kind == Kind::Splitter {
             1
@@ -441,10 +538,37 @@ impl Circuit {
                 return Err(format!("Empty or duplicate component ID '{}'", item.id));
             }
             if !(1..=Signal::MAX_WIDTH).contains(&item.width)
-                || (matches!(item.kind, Kind::Clock | Kind::Led | Kind::FlipFlop)
-                    && item.width != 1)
+                || (matches!(
+                    item.kind,
+                    Kind::Clock | Kind::Led | Kind::FlipFlop | Kind::Decoder
+                ) && item.width != 1)
             {
                 return Err(format!("Invalid pin width {} on '{}'", item.width, item.id));
+            }
+            if item.select_bits.is_some() && !item.kind.has_select_bits() {
+                return Err(format!("Unexpected selectBits on '{}'", item.id));
+            }
+            if item.output_bits.is_some() && item.kind != Kind::BitSelector {
+                return Err(format!(
+                    "Only a Bit Selector accepts outputBits on '{}'",
+                    item.id
+                ));
+            }
+            let output_bits = item.output_bits.unwrap_or(1);
+            if !(1..=Signal::MAX_WIDTH).contains(&output_bits) {
+                return Err(format!(
+                    "Invalid output width {output_bits} on '{}'",
+                    item.id
+                ));
+            }
+            let select_bits = if item.kind == Kind::BitSelector {
+                let groups = item.width.div_ceil(output_bits);
+                groups.next_power_of_two().ilog2().max(1) as u8
+            } else {
+                item.select_bits.unwrap_or(1)
+            };
+            if !(1..=7).contains(&select_bits) {
+                return Err(format!("Select width must be 1–7 bits on '{}'", item.id));
             }
             if (item.input_width.is_some() || item.extension_type.is_some())
                 && item.kind != Kind::BitExtender
@@ -486,6 +610,7 @@ impl Circuit {
                 .map_err(|e| format!("{}: {e}", item.id))?;
             let input_width = match item.kind {
                 Kind::Ram | Kind::Rom => address_bits,
+                Kind::Decoder => select_bits,
                 Kind::BitExtender => item.input_width.unwrap_or(8),
                 Kind::Joiner => 1,
                 _ => item.width,
@@ -512,7 +637,13 @@ impl Circuit {
             };
             let inputs = item
                 .kind
-                .inputs(item.width, item.input_count, extension_type, flip_flop_type)
+                .inputs(
+                    item.width,
+                    item.input_count,
+                    extension_type,
+                    flip_flop_type,
+                    select_bits,
+                )
                 .map_err(|e| format!("{}: {e}", item.id))?;
             let inputs = if item.kind == Kind::ResolvedNet {
                 net_drivers.insert(index, (inputs, BTreeMap::new()));
@@ -523,8 +654,13 @@ impl Circuit {
             let node = Node {
                 id: item.id,
                 kind: item.kind,
-                width: item.width,
+                width: if item.kind == Kind::BitSelector {
+                    output_bits
+                } else {
+                    item.width
+                },
                 input_width,
+                select_bits,
                 extension_type,
                 transistor_type: item.transistor_type.unwrap_or_default(),
                 flip_flop_type,
@@ -560,6 +696,7 @@ impl Circuit {
                 sink.input_width = width;
             }
             let input_width = match (sink.kind, wire.to.pin) {
+                (_, pin) if sink.is_select_pin(pin) => sink.select_bits,
                 (Kind::BitExtender | Kind::Transistor | Kind::ControlledBuffer, 1)
                 | (Kind::Register, 1..)
                 | (Kind::Ram, 2..) => 1,
@@ -940,7 +1077,10 @@ impl Circuit {
             .iter()
             .map(|node| {
                 previous.by_id.get(&node.id).copied().filter(|&i| {
-                    previous.nodes[i].kind == node.kind && previous.nodes[i].width == node.width
+                    let old = &previous.nodes[i];
+                    old.kind == node.kind
+                        && old.width == node.width
+                        && old.outputs() == node.outputs()
                 })
             })
             .collect();
@@ -1005,6 +1145,8 @@ impl Circuit {
         // or all lanes, e.g. Q -> AND(0, Q) -> reset. Only pre-existing
         // storage can be preserved, so skip this walk for entirely new loops.
         let mut blocked = Vec::new();
+        let mut old_selects = HashMap::new();
+        let mut new_selects = HashMap::new();
         if old_groups.contains(&true) {
             let affected =
                 self.edit_affected_nodes(previous, old_levels, old_pending, &retained, &changed);
@@ -1023,14 +1165,31 @@ impl Circuit {
                 (0..previous.nodes.len()).filter(|&j| old_affected(j)),
                 old_affected,
             );
+            new_selects = self.feedback_selects(|slot| {
+                if affected[self.owners[slot]] {
+                    new_fixed.get(&slot).copied().unwrap_or_default()
+                } else {
+                    levels[slot]
+                }
+            });
+            old_selects = previous.feedback_selects(|slot| {
+                if old_affected(previous.owners[slot]) {
+                    old_fixed.get(&slot).copied().unwrap_or_default()
+                } else {
+                    old_levels[slot]
+                }
+            });
             for (i, &old) in retained.iter().enumerate() {
                 let Some(j) = old else {
                     // A freshly added, disabled transistor cannot create a new
                     // feedback path even if its source is wired back to Q.
-                    if self.feedback[i].is_some_and(|g| changed[g])
-                        && let Some(fixed) = new_fixed.get(&self.nodes[i].first)
-                    {
-                        blocked.push((self.nodes[i].first, None, fixed.determined()));
+                    if self.feedback[i].is_some_and(|g| changed[g]) {
+                        let node = &self.nodes[i];
+                        for slot in node.first..node.first + node.outputs() {
+                            if let Some(fixed) = new_fixed.get(&slot) {
+                                blocked.push((slot, None, fixed.determined()));
+                            }
+                        }
                     }
                     continue;
                 };
@@ -1087,7 +1246,8 @@ impl Circuit {
                         | Kind::Transistor
                         | Kind::ControlledBuffer
                         | Kind::ResolvedNet
-                ) || n.storage.is_some())
+                ) || n.kind.is_plexer()
+                    || n.storage.is_some())
                     && c.feedback[i].is_some_and(|g| groups[g])
             })
         };
@@ -1116,9 +1276,13 @@ impl Circuit {
         let written_ram = HashMap::new();
         let mut old_cycles = HashMap::new();
         if old_groups.contains(&true) {
-            previous.visit_feedback_lanes(&old_bits, &written_ram, &|_, _, _| true, |cycle| {
-                old_cycles.extend(cycle.iter().map(|&lane| (lane, cycle[0])))
-            });
+            previous.visit_feedback_lanes(
+                &old_bits,
+                &written_ram,
+                &old_selects,
+                &|_, _, _| true,
+                |cycle| old_cycles.extend(cycle.iter().map(|&lane| (lane, cycle[0]))),
+            );
         }
         let old_lane = |slot: usize, bit| {
             let i = self.owners[slot];
@@ -1140,8 +1304,13 @@ impl Circuit {
                 };
                 let before = previous
                     .lane_inputs(prior_slot, prior_bit, false)
-                    .filter(|&(_, s, b)| {
-                        old_cycles.get(&(s, b)) == Some(group)
+                    .filter(|&(pin, s, b)| {
+                        previous.nodes[previous.owners[prior_slot]].routes_lane(
+                            &old_selects,
+                            prior_slot,
+                            pin,
+                            b,
+                        ) && old_cycles.get(&(s, b)) == Some(group)
                             && (!require_active_before
                                 || !previous.nodes[previous.owners[prior_slot]]
                                     .cancels_known_driver(s))
@@ -1151,7 +1320,10 @@ impl Circuit {
                     .map(|(pin, s, b)| (pin, Some((s, b))));
                 let after = self
                     .lane_inputs(slot, bit, false)
-                    .filter(|&(_, s, b)| active_input(self.owners[slot], s, b))
+                    .filter(|&(pin, s, b)| {
+                        self.nodes[self.owners[slot]].routes_lane(&new_selects, slot, pin, b)
+                            && active_input(self.owners[slot], s, b)
+                    })
                     .filter(|(_, s, b)| members.contains(&(*s, *b)))
                     .flat_map(|(pin, s, b)| self.physical_drivers(s).map(move |d| (pin, d, b)))
                     .filter(|&(_, s, b)| members.contains(&(s, b)))
@@ -1180,7 +1352,7 @@ impl Circuit {
             };
             let mut anchors = HashSet::new();
             let mut unstable_groups = HashSet::new();
-            self.visit_feedback_lanes(&new_bits, &written_ram, &active, |cycle| {
+            self.visit_feedback_lanes(&new_bits, &written_ram, &new_selects, &active, |cycle| {
                 if cycle_is_retained(cycle, &active, true) {
                     anchors.extend(cycle.iter().copied().filter(|&(s, b)| was_known(s, b)));
                 } else {
@@ -1216,7 +1388,7 @@ impl Circuit {
             }
         }
         let active = |sink, driver, bit| !canceled.contains(&(sink, driver, bit));
-        self.visit_feedback_lanes(&new_bits, &written_ram, &active, |cycle| {
+        self.visit_feedback_lanes(&new_bits, &written_ram, &new_selects, &active, |cycle| {
             if !cycle_is_retained(cycle, &active, false) {
                 for &(slot, bit) in cycle {
                     levels[slot].known &= !(1 << bit);
@@ -1235,6 +1407,20 @@ impl Circuit {
             }
         }
         bits
+    }
+
+    fn feedback_selects(&self, read: impl Fn(usize) -> Signal) -> HashMap<usize, Signal> {
+        self.nodes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, node)| {
+                if !node.kind.is_plexer() || self.feedback[i].is_none() {
+                    return None;
+                }
+                let control = read(node.inputs[node.select_pin()]?);
+                (control.known != 0).then_some((node.first, control))
+            })
+            .collect()
     }
 
     fn lane_inputs(
@@ -1259,15 +1445,26 @@ impl Circuit {
         pins.iter().enumerate().flat_map(move |(i, &input)| {
             let pin = first_pin + i;
             let lanes = match (node.kind, pin) {
+                (Kind::BitSelector, 0) => bit..usize::from(node.input_width),
+                (Kind::BitSelector, _) if bit >= usize::from(node.input_width) => 0..0,
+                _ if node.is_select_pin(pin) => 0..usize::from(node.select_bits),
                 (Kind::Ram | Kind::Rom, 0) => 0..usize::from(node.input_width),
                 (Kind::Transistor | Kind::ControlledBuffer, 1)
                 | (Kind::Register, 1..)
                 | (Kind::Ram, 2..) => 0..1,
                 _ => input_bit..input_bit + 1,
             };
-            input
-                .into_iter()
-                .flat_map(move |driver| lanes.clone().map(move |lane| (pin, driver, lane)))
+            let stride = if node.kind == Kind::BitSelector && pin == 0 {
+                usize::from(node.width)
+            } else {
+                1
+            };
+            input.into_iter().flat_map(move |driver| {
+                lanes
+                    .clone()
+                    .step_by(stride)
+                    .map(move |lane| (pin, driver, lane))
+            })
         })
     }
 
@@ -1430,6 +1627,7 @@ impl Circuit {
 
     pub(crate) fn oscillating_nodes(
         &self,
+        levels: &[Signal],
         changed_bits: &[u128],
         changed_known: &HashMap<usize, u128>,
         written_ram: &HashMap<usize, u128>,
@@ -1443,11 +1641,21 @@ impl Circuit {
                     .get(&driver)
                     .is_some_and(|mask| mask & (1 << bit) != 0)
         };
-        self.visit_feedback_lanes(changed_bits, written_ram, &active_input, |component| {
-            for &(slot, _) in component {
-                members[self.owners[slot]] = true;
-            }
+        let selects = self.feedback_selects(|s| Signal {
+            known: levels[s].known & !changed_bits[s],
+            bits: levels[s].bits,
         });
+        self.visit_feedback_lanes(
+            changed_bits,
+            written_ram,
+            &selects,
+            &active_input,
+            |component| {
+                for &(slot, _) in component {
+                    members[self.owners[slot]] = true;
+                }
+            },
+        );
         self.nodes
             .iter()
             .zip(members)
@@ -1462,6 +1670,7 @@ impl Circuit {
         &self,
         active_bits: &[u128],
         written_ram: &HashMap<usize, u128>,
+        selects: &HashMap<usize, Signal>,
         active_input: &impl Fn(usize, usize, usize) -> bool,
         mut visit: impl FnMut(&[(usize, usize)]),
     ) {
@@ -1492,7 +1701,10 @@ impl Circuit {
                     .get(&owner)
                     .is_some_and(|mask| mask & (1 << bit) != 0);
                 self.lane_inputs(slot, bit, was_written)
-                    .filter(move |&(_, s, b)| active_input(owner, s, b))
+                    .filter(move |&(pin, s, b)| {
+                        self.nodes[owner].routes_lane(selects, slot, pin, b)
+                            && active_input(owner, s, b)
+                    })
                     .filter_map(move |(_, s, b)| lane(s, b))
             },
             |i| {
@@ -1503,6 +1715,14 @@ impl Circuit {
                 sinks.flat_map(move |&(sink, pin)| {
                     let node = &self.nodes[sink];
                     let (out, bits) = match node.kind {
+                        Kind::BitSelector if pin == 0 => {
+                            let offset = bit % usize::from(node.width);
+                            (node.first, offset..offset + 1)
+                        }
+                        Kind::BitSelector => {
+                            (node.first, 0..usize::from(node.width.min(node.input_width)))
+                        }
+                        _ if node.is_select_pin(pin) => (node.first, 0..usize::from(node.width)),
                         Kind::Joiner => (node.first, pin..pin + 1),
                         Kind::Splitter => (node.first + bit, 0..1),
                         Kind::Transistor | Kind::ControlledBuffer if pin == 1 => {
@@ -1527,8 +1747,11 @@ impl Circuit {
                         }
                         _ => (node.first, bit..bit + 1),
                     };
-                    let outputs = if node.kind == Kind::FlipFlop {
-                        out..out + 2
+                    let outputs = if matches!(
+                        node.kind,
+                        Kind::FlipFlop | Kind::Demultiplexer | Kind::Decoder
+                    ) {
+                        out..out + node.outputs()
                     } else {
                         out..out + 1
                     };
@@ -1538,7 +1761,9 @@ impl Circuit {
                         u128::MAX
                     };
                     let bits = bits.filter(move |&b| mask & (1 << b) != 0);
-                    outputs.flat_map(move |s| bits.clone().filter_map(move |b| lane(s, b)))
+                    outputs
+                        .filter(move |&out| node.routes_lane(selects, out, pin, bit))
+                        .flat_map(move |s| bits.clone().filter_map(move |b| lane(s, b)))
                 })
             },
             |component| {

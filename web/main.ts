@@ -6,10 +6,10 @@ import { memoryDialog, openMemoryEditor, setMemoryEngineUnavailable } from './me
 import { exampleDocument } from './examples'
 import {
   BIT_EXTENDER_DEFAULTS, MEMORY_DEFAULTS, TRANSISTOR_DEFAULTS,
-  MAX_ADDRESS_BITS, MAX_DATA_BITS, MAX_GATE_INPUTS, MAX_SIZE_PERCENT, MIN_SIZE_PERCENT,
+  MAX_ADDRESS_BITS, MAX_DATA_BITS, MAX_GATE_INPUTS, MAX_SELECT_BITS, MAX_SIZE_PERCENT, MIN_SIZE_PERCENT,
   connectPins, defaultComponentProperties, emptyCircuit, extensionTypes, flipFlopTypes, kinds, moveComponents,
   normalizeValue, pinWidths, rebasePoint, resizeComponent, resizeMemory, rotateComponents,
-  setGateLocation, setTransistorType, supportsInputCount, terminalKey, topology, validateDocument,
+  setGateLocation, setSelectBits, setTransistorType, supportsInputCount, supportsSelectBits, terminalKey, topology, validateDocument,
 } from './model'
 import type { Component, CircuitDocument, Endpoint, Kind, Point } from './model'
 import { Simulation, type Result } from './simulation'
@@ -319,15 +319,17 @@ function insertComponents(create: () => Promise<ReadonlySet<string> | undefined>
 const groups: [string, Kind[]][] = [
   ['Inputs & outputs', ['Input', 'Output', 'Clock', 'Probe', 'LED']],
   ['Logic gates', ['AND', 'OR', 'Buffer', 'Controlled Buffer', 'NOT', 'NAND', 'NOR', 'XOR', 'XNOR']],
+  ['Plexers', ['Multiplexer', 'Demultiplexer', 'Decoder', 'Bit Selector']],
   ['Wiring & bus tools', ['Tunnel', 'Splitter', 'Joiner', 'Bit Extender', 'Transistor']],
   ['Memory', ['Flip-Flop', 'Register', 'RAM', 'ROM']],
 ]
+const paletteAliases: Partial<Record<Kind, string>> = { Multiplexer: 'mux', Demultiplexer: 'demux' }
 function renderPalette() {
   const query = el<HTMLInputElement>('search').value.toLowerCase().trim()
   const palette = el('palette')
   palette.replaceChildren()
   for (const [label, parts] of groups) {
-    const matches = parts.filter((p) => (p + ' ' + label).toLowerCase().includes(query))
+    const matches = parts.filter(p => (p + ' ' + label + ' ' + (paletteAliases[p] ?? '')).toLowerCase().includes(query))
     if (!matches.length) continue
     const group = document.createElement('section')
     group.className = 'palette-group'
@@ -337,7 +339,8 @@ function renderPalette() {
       button.className = 'part'
       button.dataset.kind = kind
       button.title = 'Place ' + kind
-      button.innerHTML = icon(kind, 30) + '<span>' + kind + '</span>'
+      const name = kind === 'Demultiplexer' ? 'Demulti<wbr>plexer' : kind
+      button.innerHTML = icon(kind, 30) + '<span>' + name + '</span>'
       button.classList.toggle('active', tool === kind)
       button.setAttribute('aria-pressed', String(tool === kind))
       button.onclick = () => chooseTool(kind)
@@ -372,7 +375,7 @@ function setComponentSize(id: string, percent: number, center?: Point) {
   })
 }
 
-function editPinConfiguration(id: string, property: 'width' | 'inputWidth' | 'inputCount' | 'addressBits', value: number) {
+function editPinConfiguration(id: string, property: 'width' | 'inputWidth' | 'inputCount' | 'addressBits' | 'outputBits', value: number) {
   void editCurrentDocument(async () => {
     const node = doc.nodes.find(item => item.id === id)
     if (!node) return
@@ -383,13 +386,14 @@ function editPinConfiguration(id: string, property: 'width' | 'inputWidth' | 'in
       const label = {
         addressBits: 'Address Bits',
         inputWidth: 'Input Bits',
+        outputBits: 'Output Bits',
         width: node.kind === 'Bit Extender' ? 'Output Bits' : 'Data Bits',
         inputCount: 'Number of Inputs',
       }[property]
       throw Error(`${label} must be an integer from ${minimum} to ${maximum}.`)
     }
-    const current = node[property] ?? (property === 'addressBits' ? MEMORY_DEFAULTS.addressBits :
-      property === 'inputWidth' ? BIT_EXTENDER_DEFAULTS.inputWidth : 2)
+    const defaults: Partial<Component> = defaultComponentProperties(node.kind)
+    const current = node[property] ?? defaults[property] ?? 2
     if (current === value) {
       renderProperties()
       return
@@ -419,10 +423,13 @@ function renderProperties() {
   const panel = el('properties')
   const n = selected.size === 1 ? doc.nodes.find((node) => selected.has(node.id)) : undefined
   const extender = n?.kind === 'Bit Extender'
+  const bitSelector = n?.kind === 'Bit Selector'
+  const hasSelectBits = n && supportsSelectBits(n.kind)
   const transistor = n?.kind === 'Transistor'
   const addressed = n?.kind === 'RAM' || n?.kind === 'ROM'
   const partIcon = transistor && n.transistorType === 'n' ? 'NMOS' : n?.kind
-  const showSignal = n && (addressed || n.kind === 'Flip-Flop' || n.kind === 'Register' || n.kind === 'Controlled Buffer' || extender || transistor || n.kind === 'LED' || (n.width > 32 &&
+  const showSignal = n && (addressed || extender || transistor || bitSelector || n.kind === 'Multiplexer' ||
+    n.kind === 'Flip-Flop' || n.kind === 'Register' || n.kind === 'Controlled Buffer' || n.kind === 'LED' || (n.width > 32 &&
     (supportsInputCount(n.kind) || n.kind === 'Buffer' || n.kind === 'NOT' || n.kind === 'Joiner' || n.kind === 'Tunnel')))
   const signal = el<HTMLOutputElement>('component-signal')
   el('selected-signal').hidden = !showSignal
@@ -431,7 +438,7 @@ function renderProperties() {
     const reading = wireSources.get(terminalKey(terminal, n.kind === 'LED' ? 'in' : 'out')) ?? terminal
     signal.dataset.node = reading.node
     signal.dataset.pin = String(reading.pin)
-    signal.value = values[reading.node]?.[reading.pin] ?? 'X'.repeat(n.width)
+    signal.value = values[reading.node]?.[reading.pin] ?? 'X'.repeat(bitSelector ? n.outputBits ?? 1 : n.width)
   } else signal.dataset.node = ''
   const signature = JSON.stringify(n ? [n.id, n.kind] : selected.size)
   if (signature === inspectedProperties) {
@@ -439,6 +446,8 @@ function renderProperties() {
       panel.querySelector('small')!.textContent = n.width + '-bit component'
       displayField('component-label', n.label)
       displayField('component-width', String(n.width))
+      if (hasSelectBits) displayField('component-select-bits', String(n.selectBits ?? 1))
+      if (bitSelector) displayField('component-output-bits', String(n.outputBits ?? 1))
       if (addressed) displayField('address-bits', String(n.addressBits ?? MEMORY_DEFAULTS.addressBits))
       if (n.kind === 'Flip-Flop') el<HTMLSelectElement>('flip-flop-type').value = n.flipFlopType ?? 'd'
       if (extender) {
@@ -487,6 +496,8 @@ function renderProperties() {
       : '>') +
     (extender ? `<label for="component-input-width">Input Bits</label><input id="component-input-width" type="number" min="1" max="${MAX_DATA_BITS}" step="1">` : '') +
     `<label for="component-width">${extender ? 'Output Bits' : 'Data Bits'}</label><input id="component-width" type="number" min="1" max="${MAX_DATA_BITS}" step="1">` +
+    (hasSelectBits ? `<label for="component-select-bits">Select Bits</label><input id="component-select-bits" type="number" min="1" max="${MAX_SELECT_BITS}" step="1">` : '') +
+    (bitSelector ? `<label for="component-output-bits">Output Bits</label><input id="component-output-bits" type="number" min="1" max="${MAX_DATA_BITS}" step="1">` : '') +
     (extender ? '<label for="component-extension-type">Extension Type</label><select id="component-extension-type"></select>' : '') +
     (n.kind === 'Flip-Flop' ? '<label for="flip-flop-type">Flip-Flop Type</label><select id="flip-flop-type"></select>' : '') +
     (addressed ? `<label for="address-bits">Address Bits</label><input id="address-bits" type="number" min="1" max="${MAX_ADDRESS_BITS}" step="1">` +
@@ -548,8 +559,25 @@ function renderProperties() {
     }, n.kind === 'Tunnel' ? 'topology' : 'layout')
   }
   displayField('component-width', String(n.width))
-  width.disabled = n.kind === 'Clock' || n.kind === 'Probe' || n.kind === 'LED' || n.kind === 'Flip-Flop'
+  width.disabled = n.kind === 'Clock' || n.kind === 'Probe' || n.kind === 'LED' || n.kind === 'Flip-Flop' || n.kind === 'Decoder'
   width.onchange = () => editPinConfiguration(n.id, 'width', width.valueAsNumber)
+  if (hasSelectBits) {
+    const field = el<HTMLInputElement>('component-select-bits')
+    displayField(field.id, String(n.selectBits ?? 1))
+    field.onchange = () => {
+      const value = field.valueAsNumber
+      void editCurrentDocument(async () => {
+        const next = setSelectBits(doc, n.id, value)
+        if (next !== doc) await loadTopology(next)
+        else renderProperties()
+      }, 'topology')
+    }
+  }
+  if (bitSelector) {
+    const field = el<HTMLInputElement>('component-output-bits')
+    displayField(field.id, String(n.outputBits ?? 1))
+    field.onchange = () => editPinConfiguration(n.id, 'outputBits', field.valueAsNumber)
+  }
   if (addressed) {
     const addressBits = el<HTMLInputElement>('address-bits')
     displayField('address-bits', String(n.addressBits ?? MEMORY_DEFAULTS.addressBits))
