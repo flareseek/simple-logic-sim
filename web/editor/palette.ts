@@ -1,20 +1,48 @@
 import { icon } from '../icons'
-import { arithmeticKinds, type Kind } from '../model'
+import { arithmeticKinds, type PartDefinition, type Kind } from '../model'
+import { deviceTools, isDeviceTool, type DeviceTool } from './runtime-ports'
 import { el, isImeKey } from './dom'
 
-const groups: [string, readonly Kind[]][] = [
+type PaletteChoice = Kind | DeviceTool
+const groups: [string, readonly PaletteChoice[]][] = [
   ['Inputs & outputs', ['Input', 'Output', 'Clock', 'Probe', 'LED']],
+  ['Runtime I/O', deviceTools],
   ['Logic gates', ['AND', 'OR', 'Buffer', 'Controlled Buffer', 'NOT', 'NAND', 'NOR', 'XOR', 'XNOR']],
   ['Plexers', ['Multiplexer', 'Demultiplexer', 'Decoder', 'Bit Selector']],
   ['Arithmetic', arithmeticKinds],
   ['Wiring & bus tools', ['Tunnel', 'Splitter', 'Joiner', 'Bit Extender', 'Transistor']],
   ['Memory', ['Flip-Flop', 'Register', 'RAM', 'ROM']],
 ]
-const paletteAliases: Partial<Record<Kind, string>> = { Multiplexer: 'mux', Demultiplexer: 'demux' }
-export function renderPalette(tool: string, chooseTool: (kind: Kind) => void) {
+const paletteAliases: Partial<Record<PaletteChoice, string>> = {
+  Multiplexer: 'mux', Demultiplexer: 'demux', 'Add display pins': 'screen raster pixel video',
+  'Add controller': 'keyboard gamepad input',
+}
+export function renderPalette(tool: string, chooseTool: (kind: PaletteChoice, part?: PartDefinition) => void,
+  parts: PartDefinition[] = [], selectedPart?: string) {
   const query = el<HTMLInputElement>('search').value.toLowerCase().trim()
   const palette = el('palette')
   palette.replaceChildren()
+  const matchingParts = parts.filter(p => (p.circuit.name + ' subcircuits').toLowerCase().includes(query))
+  if (matchingParts.length) {
+    const group = document.createElement('section')
+    group.className = 'palette-group'
+    group.innerHTML = '<h3>Subcircuits</h3><div class="palette-grid"></div>'
+    for (const part of matchingParts) {
+      const button = document.createElement('button')
+      button.className = 'part'
+      button.dataset.kind = 'Subcircuit'
+      button.dataset.partId = part.id
+      button.title = 'Place ' + part.circuit.name
+      button.innerHTML = icon('Subcircuit', 30) + '<span></span>'
+      button.lastElementChild!.textContent = part.circuit.name
+      const active = tool === 'Subcircuit' && part.id === selectedPart
+      button.classList.toggle('active', active)
+      button.setAttribute('aria-pressed', String(active))
+      button.onclick = () => chooseTool('Subcircuit', part)
+      group.lastElementChild!.append(button)
+    }
+    palette.append(group)
+  }
   for (const [label, parts] of groups) {
     const matches = parts.filter(p => (p + ' ' + label + ' ' + (paletteAliases[p] ?? '')).toLowerCase().includes(query))
     if (!matches.length) continue
@@ -24,10 +52,11 @@ export function renderPalette(tool: string, chooseTool: (kind: Kind) => void) {
     for (const kind of matches) {
       const button = document.createElement('button')
       button.className = 'part'
-      button.dataset.kind = kind
+      if (isDeviceTool(kind)) button.dataset.device = kind
+      else button.dataset.kind = kind
       button.title = 'Place ' + kind
       const name = kind === 'Demultiplexer' ? 'Demulti<wbr>plexer' : kind
-      button.innerHTML = icon(kind, 30) + '<span>' + name + '</span>'
+      button.innerHTML = icon(kind === 'Add display pins' ? 'display' : kind === 'Add controller' ? 'controller' : kind, 30) + '<span>' + name + '</span>'
       button.classList.toggle('active', tool === kind)
       button.setAttribute('aria-pressed', String(tool === kind))
       button.onclick = () => chooseTool(kind)

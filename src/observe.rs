@@ -1,0 +1,443 @@
+//! Sample selected committed pins once per settled edge or input change.
+//! Circuit IDs are resolved when armed. The hot path only reads signal slots.
+use crate::circuit::Circuit;
+use crate::signal::Signal;
+use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Pin {
+    node: String,
+    #[serde(default)]
+    pin: usize,
+}
+
+#[derive(Clone, Copy)]
+struct Channel {
+    slot: usize,
+    width: u8,
+}
+
+impl Pin {
+    fn resolve(&self, circuit: &Circuit) -> Result<Channel, String> {
+        let &index = circuit
+            .by_id
+            .get(&self.node)
+            .ok_or_else(|| format!("Unknown observed component '{}'", self.node))?;
+        let node = &circuit.nodes[index];
+        if self.pin >= node.output_count() {
+            return Err(format!("'{}' has no observed pin {}", self.node, self.pin));
+        }
+        let slot = if node.kind.is_observer() {
+            node.inputs[0].unwrap_or(node.first_output)
+        } else {
+            node.first_output + self.pin
+        };
+        Ok(Channel {
+            slot,
+            width: node.output_pin_width(self.pin),
+        })
+    }
+}
+
+impl Channel {
+    fn bit(self) -> Result<Self, String> {
+        if self.width == 1 {
+            Ok(self)
+        } else {
+            Err("A strobe, direction or edge trigger requires a one-bit signal".into())
+        }
+    }
+
+    fn known_pattern(self, bits: &str) -> Result<Signal, String> {
+        let pattern = Signal::parse(bits, self.width)?;
+        if pattern.known != Signal::width_mask(self.width) {
+            return Err("Breakpoint values must contain only 0 and 1".into());
+        }
+        Ok(pattern)
+    }
+}
+
+#[derive(Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Edge {
+    #[default]
+    Rising,
+    Falling,
+    Change,
+}
+
+struct Transition {
+    channel: Channel,
+    edge: Edge,
+    previous: Signal,
+}
+
+impl Transition {
+    fn new(pin: &Pin, edge: Edge, circuit: &Circuit, levels: &[Signal]) -> Result<Self, String> {
+        let channel = pin.resolve(circuit)?;
+        if !matches!(edge, Edge::Change) {
+            channel.bit()?;
+        }
+        Ok(Self {
+            channel,
+            edge,
+            previous: levels[channel.slot],
+        })
+    }
+
+    fn sample(&mut self, levels: &[Signal]) -> bool {
+        let next = levels[self.channel.slot];
+        let previous = std::mem::replace(&mut self.previous, next);
+        match self.edge {
+            Edge::Rising => previous == Signal::ZERO && next == Signal::ONE,
+            Edge::Falling => previous == Signal::ONE && next == Signal::ZERO,
+            Edge::Change => previous != next,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Config {
+    display: Option<DisplayConfig>,
+    bus: Option<BusConfig>,
+    trigger: Option<TriggerConfig>,
+    breakpoint: Option<BreakConfig>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TriggerConfig {
+    signal: Pin,
+    edge: Edge,
+    value: Option<String>,
+}
+
+struct Trigger {
+    transition: Transition,
+    value: Option<Signal>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BusConfig {
+    address: Pin,
+    data: Pin,
+    rw: Pin,
+    strobe: Option<Pin>,
+    #[serde(default)]
+    edge: Edge,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BreakConfig {
+    address: String,
+    data: Option<String>,
+    rw: Option<Direction>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Direction {
+    Read,
+    Write,
+}
+
+struct Breakpoint {
+    address: Signal,
+    data: Option<Signal>,
+    rw: Option<Signal>,
+}
+
+#[derive(Clone, Copy)]
+struct Transaction {
+    edge: u64,
+    address: Signal,
+    data: Signal,
+    rw: Signal,
+}
+
+impl Breakpoint {
+    fn matches(&self, row: Transaction) -> bool {
+        row.address == self.address
+            && row.rw.known == 1
+            && self.data.is_none_or(|d| row.data == d)
+            && self.rw.is_none_or(|r| row.rw == r)
+    }
+}
+
+struct Bus {
+    address: Channel,
+    data: Channel,
+    rw: Channel,
+    strobe: Option<Transition>,
+    breakpoint: Option<Breakpoint>,
+    history: VecDeque<Transaction>,
+}
+
+const TRACE_LIMIT: usize = 256;
+
+impl Bus {
+    fn new(
+        cfg: BusConfig,
+        bp: Option<BreakConfig>,
+        circuit: &Circuit,
+        levels: &[Signal],
+    ) -> Result<Self, String> {
+        let address = cfg.address.resolve(circuit)?;
+        let data = cfg.data.resolve(circuit)?;
+        let rw = cfg.rw.resolve(circuit)?.bit()?;
+        if matches!(cfg.edge, Edge::Change) {
+            return Err("Bus strobes use a rising or falling edge".into());
+        }
+        let strobe = cfg
+            .strobe
+            .map(|pin| Transition::new(&pin, cfg.edge, circuit, levels))
+            .transpose()?;
+        let breakpoint = bp
+            .map(|b| {
+                Ok::<_, String>(Breakpoint {
+                    address: address.known_pattern(&b.address)?,
+                    data: b
+                        .data
+                        .as_deref()
+                        .map(|s| data.known_pattern(s))
+                        .transpose()?,
+                    rw: b.rw.map(|rw| match rw {
+                        Direction::Read => Signal::ONE,
+                        Direction::Write => Signal::ZERO,
+                    }),
+                })
+            })
+            .transpose()?;
+        Ok(Self {
+            address,
+            data,
+            rw,
+            strobe,
+            breakpoint,
+            history: VecDeque::new(),
+        })
+    }
+
+    fn sample(&mut self, levels: &[Signal], edge: u64, clock_toggled: bool) -> bool {
+        if !self
+            .strobe
+            .as_mut()
+            .map_or(clock_toggled, |s| s.sample(levels))
+        {
+            return false;
+        }
+        let row = Transaction {
+            edge,
+            address: levels[self.address.slot],
+            data: levels[self.data.slot],
+            rw: levels[self.rw.slot],
+        };
+        if self.history.len() == TRACE_LIMIT {
+            self.history.pop_front();
+        }
+        self.history.push_back(row);
+        self.breakpoint.as_ref().is_some_and(|b| b.matches(row))
+    }
+
+    fn take_trace(&mut self) -> String {
+        #[derive(Serialize)]
+        struct Row {
+            edge: u64,
+            address: String,
+            data: String,
+            rw: String,
+        }
+        fn binary(signal: Signal, width: u8) -> String {
+            let mut digits = Vec::with_capacity(usize::from(width));
+            signal.write_binary(width, &mut digits);
+            String::from_utf8(digits).expect("ASCII digits")
+        }
+        let rows: Vec<_> = self
+            .history
+            .drain(..)
+            .map(|r| Row {
+                edge: r.edge,
+                address: binary(r.address, self.address.width),
+                data: binary(r.data, self.data.width),
+                rw: binary(r.rw, 1),
+            })
+            .collect();
+        serde_json::to_string(&rows).unwrap()
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DisplayConfig {
+    pixel: Pin,
+    strobe: Pin,
+    frame: Pin,
+}
+
+const PIXELS: usize = 256 * 240;
+
+struct Display {
+    pixel: Channel,
+    strobe: Transition,
+    frame: Transition,
+    scanning: Vec<u8>,
+    finished: Vec<u8>,
+    ready: bool,
+}
+
+impl Display {
+    fn new(cfg: DisplayConfig, circuit: &Circuit, levels: &[Signal]) -> Result<Self, String> {
+        let pixel = cfg.pixel.resolve(circuit)?;
+        if !matches!(pixel.width, 1..=8 | 16 | 24) {
+            return Err(
+                "Pixels require 1–8 bits (grayscale), 16 bits (RGB565) or 24 bits (RGB888)".into(),
+            );
+        }
+        Ok(Self {
+            pixel,
+            strobe: Transition::new(&cfg.strobe, Edge::Rising, circuit, levels)?,
+            frame: Transition::new(&cfg.frame, Edge::Rising, circuit, levels)?,
+            scanning: Vec::new(),
+            finished: Vec::new(),
+            ready: false,
+        })
+    }
+
+    fn color(&self, signal: Signal) -> [u8; 4] {
+        let mask = Signal::width_mask(self.pixel.width);
+        if signal.known != mask {
+            return [255, 0, 255, 255];
+        }
+        let bits = signal.bits as u32;
+        match self.pixel.width {
+            24 => [(bits >> 16) as u8, (bits >> 8) as u8, bits as u8, 255],
+            16 => [
+                ((bits >> 11) * 255 / 31) as u8,
+                (((bits >> 5) & 63) * 255 / 63) as u8,
+                ((bits & 31) * 255 / 31) as u8,
+                255,
+            ],
+            _ => {
+                let gray = (bits * 255 / mask as u32) as u8;
+                [gray, gray, gray, 255]
+            }
+        }
+    }
+
+    fn sample(&mut self, levels: &[Signal]) {
+        if self.frame.sample(levels) {
+            std::mem::swap(&mut self.scanning, &mut self.finished);
+            self.scanning.clear();
+            self.ready = true;
+        }
+        if self.strobe.sample(levels) && self.scanning.len() < PIXELS * 4 {
+            let color = self.color(levels[self.pixel.slot]);
+            self.scanning.extend_from_slice(&color);
+        }
+    }
+
+    fn take_frame(&mut self) -> Vec<u8> {
+        if !std::mem::take(&mut self.ready) {
+            return Vec::new();
+        }
+        let captured = self.finished.len();
+        let mut frame = std::mem::take(&mut self.finished);
+        frame.resize(PIXELS * 4, 0);
+        for pixel in frame[captured..].chunks_exact_mut(4) {
+            pixel[3] = 255;
+        }
+        frame
+    }
+}
+
+pub(crate) struct Observers {
+    display: Option<Display>,
+    bus: Option<Bus>,
+    trigger: Option<Trigger>,
+}
+
+impl Observers {
+    pub(crate) fn configure(
+        json: &str,
+        circuit: &Circuit,
+        levels: &[Signal],
+    ) -> Result<Option<Box<Self>>, String> {
+        let cfg: Config = serde_json::from_str(json).map_err(|e| e.to_string())?;
+        if cfg.breakpoint.is_some() && cfg.bus.is_none() {
+            return Err("A bus breakpoint requires a configured bus".into());
+        }
+        if cfg.display.is_none() && cfg.bus.is_none() && cfg.trigger.is_none() {
+            return Ok(None);
+        }
+        let display = cfg
+            .display
+            .map(|d| Display::new(d, circuit, levels))
+            .transpose()?;
+        let bus = cfg
+            .bus
+            .map(|b| Bus::new(b, cfg.breakpoint, circuit, levels))
+            .transpose()?;
+        let trigger = cfg
+            .trigger
+            .map(|t| {
+                let transition = Transition::new(&t.signal, t.edge, circuit, levels)?;
+                let value = t
+                    .value
+                    .map(|s| Signal::parse(&s, transition.channel.width))
+                    .transpose()?;
+                Ok::<_, String>(Trigger { transition, value })
+            })
+            .transpose()?;
+        Ok(Some(Box::new(Self {
+            display,
+            bus,
+            trigger,
+        })))
+    }
+
+    pub(crate) fn sample(
+        &mut self,
+        levels: &[Signal],
+        edge: u64,
+        clock_toggled: bool,
+    ) -> Option<&'static str> {
+        if let Some(d) = &mut self.display {
+            d.sample(levels);
+        }
+        let bus = self
+            .bus
+            .as_mut()
+            .is_some_and(|b| b.sample(levels, edge, clock_toggled));
+        let trigger = self.trigger.as_mut().is_some_and(|t| {
+            t.transition.sample(levels) && t.value.is_none_or(|v| v == t.transition.previous)
+        });
+        if bus {
+            Some("breakpoint")
+        } else if trigger {
+            Some("trigger")
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn take_trace(&mut self) -> String {
+        self.bus
+            .as_mut()
+            .map_or_else(|| "[]".to_owned(), Bus::take_trace)
+    }
+
+    pub(crate) fn frame_ready(&self) -> bool {
+        self.display.as_ref().is_some_and(|display| display.ready)
+    }
+
+    pub(crate) fn take_frame(&mut self) -> Vec<u8> {
+        self.display
+            .as_mut()
+            .map_or_else(Vec::new, Display::take_frame)
+    }
+}

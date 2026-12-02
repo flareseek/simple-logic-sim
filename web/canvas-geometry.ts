@@ -1,4 +1,4 @@
-import { componentScale, hasMemoryContents, isArithmetic, pinWidths, plexerChannelCount, propertyDefaults, supportsSelectBits, type Component, type Endpoint, type Point, type Rotation } from './model.ts'
+import { componentScale, hasMemoryContents, isArithmetic, partPorts, pinWidths, plexerChannelCount, propertyDefaults, supportsSelectBits, type Component, type Endpoint, type Point, type Rotation } from './model.ts'
 export { translatedWirePoints } from './model.ts'
 
 export const GRID = 12
@@ -6,6 +6,7 @@ export const LED_SIDE = 18
 export const PIN_SIDE = 7
 export const LED_PIN_SIDE = 4
 export const TRANSISTOR_PIN_OFFSET = 2 * GRID
+export const SUBCIRCUIT_HALF_WIDTH = 6 * GRID
 export const MEMORY_HALF_WIDTH = 4 * GRID
 export const ARITHMETIC_HALF_WIDTH = 3 * GRID
 const EXTENDER_FILL_OFFSET = 3 * GRID
@@ -71,6 +72,10 @@ export function fitViewport(bounds: Bounds, width: number, height: number) {
 }
 
 export function baseBodyHeight(node: Component): number {
+  if (node.kind === 'Subcircuit') {
+    const ports = node[partPorts]
+    return Math.max(2, ports?.in.length ?? 0, ports?.out.length ?? 0) * 2 * GRID
+  }
   if (node.kind === 'LED') return LED_SIDE
   if (node.kind === 'Transistor') return 32
   if (node.kind === 'Tunnel') return tunnelShape(node).halfHeight * 2
@@ -141,6 +146,7 @@ const symbolEdges = {
 } as const
 
 export function symbolFootprint(node: Component): Bounds {
+  if (node.kind === 'Subcircuit') return componentBounds(node, SUBCIRCUIT_HALF_WIDTH + 1, baseBodyHeight(node) / 2 + 1)
   if (isArithmetic(node.kind)) return componentBounds(node, ARITHMETIC_HALF_WIDTH + 1, baseBodyHeight(node) / 2 + 1)
   if (isMemory(node.kind)) return componentBounds(node, MEMORY_HALF_WIDTH + 1, baseBodyHeight(node) / 2 + 1)
   if (isPlexer(node.kind)) return componentBounds(node, 33, baseBodyHeight(node) / 2 + 1)
@@ -174,6 +180,7 @@ export function selectionHalfHeight(node: Component): number {
 }
 
 export function selectionHalfWidth(node: Component): number {
+  if (node.kind === 'Subcircuit') return SUBCIRCUIT_HALF_WIDTH + GRID + SELECTION_VERTICAL_PADDING
   if (isArithmetic(node.kind)) return ARITHMETIC_HALF_WIDTH + GRID + SELECTION_VERTICAL_PADDING
   if (isMemory(node.kind)) return MEMORY_HALF_WIDTH + GRID + SELECTION_VERTICAL_PADDING
   if (node.kind === 'LED') return GRID
@@ -183,6 +190,7 @@ export function selectionHalfWidth(node: Component): number {
 
 /** Pin center in unscaled, unrotated symbol coordinates. */
 export function pinOffsetX(node: Component, side: Side): number {
+  if (node.kind === 'Subcircuit') return (side === 'in' ? -1 : 1) * (SUBCIRCUIT_HALF_WIDTH + GRID)
   if (isArithmetic(node.kind)) return (side === 'in' ? -1 : 1) * (ARITHMETIC_HALF_WIDTH + GRID)
   if (isMemory(node.kind)) return (side === 'in' ? -1 : 1) * (MEMORY_HALF_WIDTH + GRID)
   if (node.kind === 'LED') return -10

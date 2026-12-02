@@ -2,7 +2,7 @@ import { componentScale, isArithmetic, samePin, terminalKey, translatedWirePoint
 import type { CircuitDocument, Component, Endpoint, Point, Wire } from './model.ts'
 import {
   GRID, compileBranches, componentBounds, flipLabelSide, hasArithmeticAuxPins,
-  isMemory, isPlexer, pinOffsetX, pins, pinWidthLabel, route, selectionBounds, symbolFootprint,
+  isMemory, isPlexer, pinOffsetX, pins, pinWidthLabel, route, selectionBounds, symbolFootprint, selectionHalfWidth,
   tunnelShape, verticalPins, type Bounds, type Junction, type Pin,
 } from './canvas-geometry.ts'
 import { autoRoute, crossesBody, reattachWire, WireBodyIndex, type RoutingBounds } from './wire-routing.ts'
@@ -40,7 +40,7 @@ export function lineBounds(path: readonly Point[]): Bounds {
 }
 
 export function bodyBounds(node: Component, halfWidth: number): Bounds {
-  if (node.kind === 'LED' || isMemory(node.kind) || isPlexer(node.kind) || isArithmetic(node.kind))
+  if (node.kind === 'LED' || node.kind === 'Subcircuit' || isMemory(node.kind) || isPlexer(node.kind) || isArithmetic(node.kind))
     return symbolFootprint(node)
   if (node.kind === 'Tunnel') {
     const { halfLength, halfHeight } = tunnelShape(node)
@@ -92,7 +92,7 @@ export function routingBounds(node: Component): RoutingBounds {
 
 function symbolBounds(node: Component): Bounds {
   if (node.kind === 'Tunnel' || node.kind === 'LED') return selectionBounds(node)
-  const bounds = componentBounds(node, 60), scale = componentScale(node)
+  const bounds = componentBounds(node, node.kind === 'Subcircuit' ? selectionHalfWidth(node) : 60), scale = componentScale(node)
   if (hasArithmeticAuxPins(node.kind)) {
     // Four-sided symbols have an offset caption and a value at either output.
     const caption = Math.min(155, (node.label || node.kind).length * 12)

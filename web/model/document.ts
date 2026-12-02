@@ -1,9 +1,11 @@
+import { readRuntime } from './runtime.ts'
 import {
   BIT_EXTENDER_DEFAULTS, extensionTypes, flipFlopTypes, hasMemoryContents, kinds, MAX_DATA_BITS,
   MAX_GATE_INPUTS, MEMORY_DEFAULTS, propertyDefaults, shiftTypes, supportsInputCount, supportsSelectBits,
-  TRANSISTOR_DEFAULTS, type CircuitDocument, type Component, type Endpoint,
+  TRANSISTOR_DEFAULTS, type CircuitDocument, type Component, type Endpoint, type PartDefinition, partPorts,
 } from './components.ts'
 import { checkedContents } from './memory.ts'
+import { interfacePorts } from './subcircuits.ts'
 import { compileTopology } from './topology.ts'
 import {
   checkAddressBits, checkDataWidth, checkGateLocation, checkSelectBits, checkSizePercent,
@@ -11,7 +13,7 @@ import {
 } from './validation.ts'
 import { checkWires, parseWire } from './wiring.ts'
 
-function readComponent(raw: unknown, existingNodes: ReadonlyMap<string, Component>): Component {
+function readComponent(raw: unknown, existingNodes: ReadonlyMap<string, Component>, parts: Map<string, PartDefinition>): Component {
   if (!isRecord(raw) || typeof raw.id !== 'string' || !raw.id.trim() || existingNodes.has(raw.id))
     throw Error('Component IDs must be unique, nonempty strings.')
   if (!isOneOf(kinds, raw.kind) || typeof raw.label !== 'string')
@@ -22,6 +24,12 @@ function readComponent(raw: unknown, existingNodes: ReadonlyMap<string, Componen
     throw Error(`${kind} has a fixed width of 1 bit.`)
   const { x, y } = readPoint(raw)
   const node: Component = { id: raw.id, kind, width, label: raw.label, x, y }
+  if (kind === 'Subcircuit') {
+    const part = typeof raw.partId === 'string' && parts.get(raw.partId)
+    if (!part) throw Error('A subcircuit references a missing part definition.')
+    node.partId = part.id
+    node[partPorts] = interfacePorts(part.circuit)
+  } else if (raw.partId !== undefined) throw Error('Only a subcircuit instance can reference a part.')
   if (kind === 'Comparator') {
     const { numericType = propertyDefaults.numericType } = raw
     if (numericType !== 'unsigned' && numericType !== 'signed') throw Error('Numeric Type must be Unsigned or Signed.')
@@ -110,14 +118,26 @@ function readComponent(raw: unknown, existingNodes: ReadonlyMap<string, Componen
   return node
 }
 
-function readDocument(data: unknown) {
+function readDocument(data: unknown, depth = 0, disconnectPorts = false) {
+  if (depth > 64) throw Error('Subcircuits may nest up to 64 levels deep.')
   if (!isRecord(data) || data.version !== 1)
     throw Error('Unsupported circuit file version. Expected version 1.')
   if (typeof data.name !== 'string' || !Array.isArray(data.nodes) || !Array.isArray(data.wires))
     throw Error('The file must contain a circuit name, components, and wires.')
+  const parts = new Map<string, PartDefinition>()
+  if (data.parts !== undefined) {
+    if (!Array.isArray(data.parts)) throw Error('The subcircuit library must be an array.')
+    for (const entry of data.parts) {
+      if (!isRecord(entry) || typeof entry.id !== 'string' || !entry.id.trim() || parts.has(entry.id))
+        throw Error('Subcircuit definitions need unique, nonempty IDs.')
+      const circuit: CircuitDocument = readDocument(entry.circuit, depth + 1).document
+      interfacePorts(circuit)
+      parts.set(entry.id, { id: entry.id, circuit })
+    }
+  }
   const nodes = new Map<string, Component>()
   for (const raw of data.nodes) {
-    const node = readComponent(raw, nodes)
+    const node = readComponent(raw, nodes, parts)
     nodes.set(node.id, node)
   }
   const wires = data.wires.map((raw) => {
@@ -126,6 +146,9 @@ function readDocument(data: unknown) {
   })
   const wiring = checkWires(nodes, wires, true)
   const document: CircuitDocument = { version: 1, name: data.name, nodes: [...nodes.values()], wires }
+  if (parts.size) document.parts = [...parts.values()]
+  const runtime = readRuntime(data.runtime, nodes, disconnectPorts)
+  if (runtime) document.runtime = runtime
   return { document, wiring }
 }
 
@@ -134,9 +157,9 @@ export function validateDocument(data: unknown): CircuitDocument {
 }
 
 /** Validate and compile a single document revision using the same inferred net widths. */
-export function prepareDocument(data: unknown) {
-  const { document, wiring } = readDocument(data)
+export function prepareDocument(data: unknown, disconnectPorts = false) {
+  const { document, wiring } = readDocument(data, 0, disconnectPorts)
   const wireSources = new Map<string, Endpoint>()
-  const circuit = compileTopology(document, wireSources, wiring)
+  const circuit = compileTopology(document, wireSources, wiring ?? null)
   return { document, wireSources, circuit }
 }

@@ -107,6 +107,7 @@ export class CircuitCanvas {
   private selectedWire: number | null = null
   private showPinWidths = true
   private tool: Tool = 'select'
+  private placementTemplates?: Component[]
   private scale = 1
   private origin: Point = { x: 0, y: 0 }
   private width = 0
@@ -296,7 +297,8 @@ export class CircuitCanvas {
     this.callbacks.select(ids)
   }
 
-  setTool(tool: Tool) {
+  setTool(tool: Tool, templates?: Component[]) {
+    this.placementTemplates = templates
     if (this.gesture || this.pendingTouchSelection) this.cancelGesture()
     this.tool = tool
     this.draft = null
@@ -1022,6 +1024,9 @@ export class CircuitCanvas {
   }
 
   private placement(kind: Kind, pos: Point): Placement {
+    const first = this.placementTemplates?.[0]
+    if (first?.kind === kind)
+      return { node: { ...first, x: snap(pos.x), y: snap(pos.y) } }
     if (this.tapPreview?.placement.node.kind === kind && same(pos, this.tapPreview.pos))
       return this.tapPreview.placement
     const node: Component = {
@@ -1199,7 +1204,7 @@ export class CircuitCanvas {
       const { x, y } = this.viewportPoint(node)
       return [Math.round(x - side / 2), Math.round(y - side / 2), side, side]
     }
-    const box = isMemory(node.kind) || isArithmetic(node.kind) ? symbolFootprint(node) : componentBounds(node, 40)
+    const box = node.kind === 'Subcircuit' || isMemory(node.kind) || isArithmetic(node.kind) ? symbolFootprint(node) : componentBounds(node, 40)
     return [this.origin.x + box.left * this.scale, this.origin.y + box.top * this.scale,
       Math.max(1, (box.right - box.left) * this.scale), Math.max(1, (box.bottom - box.top) * this.scale)]
   }
@@ -1432,10 +1437,15 @@ export class CircuitCanvas {
         values = [this.pinValue(start) ?? 'X'.repeat(start.width)]
         this.drawWirePreview(branch.path, values[0], branch.draft.trunk ? branch.draft.path.at(-1) : undefined)
       } else if (node.value !== undefined) values = [node.value]
-      if (this.overview) {
-        ctx.fillStyle = node.kind === 'LED' ? ledColor(values?.[0]) : OVERVIEW_NODE_COLOR
-        ctx.fillRect(...this.overviewNodeRect(node))
-      } else drawNode(ctx, node, pins(node), values, false, false, null, values, this.showPinWidths)
+      const preview = (part: Component, signals?: string[]) => {
+        if (this.overview) {
+          ctx.fillStyle = part.kind === 'LED' ? ledColor(signals?.[0]) : OVERVIEW_NODE_COLOR
+          ctx.fillRect(...this.overviewNodeRect(part))
+        } else drawNode(ctx, part, pins(part), signals, false, false, null, signals, this.showPinWidths)
+      }
+      preview(node, values)
+      for (const template of this.placementTemplates?.slice(1) ?? [])
+        preview({ ...template, x: node.x + template.x, y: node.y + template.y })
       ctx.restore()
     }
   }

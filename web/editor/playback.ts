@@ -10,6 +10,7 @@ import type { ComponentInspector } from './inspector'
 export class Playback {
   result?: Result
   error?: string
+  private nextFrame = 0
   private edges = 0
   private running = false
   private timer?: number
@@ -19,7 +20,7 @@ export class Playback {
   constructor(
     private commands: DocumentCommands,
     private getDocument: () => CircuitDocument,
-    private step: (count?: number) => Promise<number>,
+    private step: (count?: number | 'fast' | 'sync') => Promise<number>,
     private notice: (message: string, error?: boolean) => void,
   ) {}
 
@@ -34,7 +35,8 @@ export class Playback {
     this.error = undefined
     this.result = result
     this.edges += result.edgesAdvanced
-    if (result.status === 'oscillating') this.stop()
+    if (result.status === 'oscillating' || result.stopReason) this.stop()
+    if (result.stopReason) this.notice('Paused on ' + result.stopReason + ' at edge ' + this.edges + '.')
   }
 
   refreshOscillationDescription() {
@@ -97,6 +99,10 @@ export class Playback {
     el('edge-count').textContent = 'Edge ' + this.edges
   }
 
+  get fastRunning() {
+    return this.running && el<HTMLSelectElement>('speed').value === 'fast'
+  }
+
   private stop() {
     this.running = false
     this.runGeneration++
@@ -105,6 +111,26 @@ export class Playback {
 
   private schedule(generation: number, nextAt?: number) {
     if (!this.running || generation !== this.runGeneration) return
+    if (this.fastRunning) {
+      this.timer = window.setTimeout(() => {
+        void this.commands.inCurrentDocument(async () => {
+          if (!this.running || generation !== this.runGeneration) return
+          try {
+            await this.step('fast')
+            const now = performance.now()
+            // A short slice may finish in the middle of a video frame. Run
+            // that continuation immediately. Pace completed NTSC frames only.
+            if (this.result?.frame) this.nextFrame = Math.max(now, this.nextFrame + 1000 / 60.0988)
+            this.schedule(generation, this.result?.frame ? this.nextFrame : undefined)
+          } catch (error) {
+            this.stop()
+            this.render()
+            throw error
+          }
+        })
+      }, Math.max(0, (nextAt ?? 0) - performance.now()))
+      return
+    }
     const rate = Number(el<HTMLSelectElement>('speed').value)
     const period = 1000 / rate
     // Refresh roughly once per display frame. An odd batch lets a plain clock
@@ -135,6 +161,7 @@ export class Playback {
   private start() {
     if (this.running || this.error !== undefined || this.result?.status !== 'stable') return
     this.running = true
+    this.nextFrame = performance.now()
     this.schedule(++this.runGeneration)
     this.render()
   }
@@ -165,7 +192,9 @@ export class Playback {
     }
     inspector.onToolbarAction(el('run'), drafts => {
       if (this.running) {
+        const sync = this.fastRunning
         this.stop()
+        if (sync) void this.commands.inCurrentDocument(async () => { await this.step('sync') })
         this.render()
       } else if (!drafts.length) this.start()
       else {
@@ -183,6 +212,8 @@ export class Playback {
     el('speed').onchange = () => {
       if (this.running) {
         clearTimeout(this.timer)
+        this.nextFrame = performance.now()
+        if (!this.fastRunning) void this.commands.inCurrentDocument(async () => { await this.step('sync') })
         this.schedule(++this.runGeneration)
       }
     }

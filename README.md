@@ -36,10 +36,34 @@ Open the local URL printed by Vite. The build script installs the Rust WASM targ
 - Choose **Bit Extender** under **Wiring & bus tools** to convert between two bus widths. Set **Input Bits** and **Output Bits** independently from 1 to 128. The default sign-extends 8 bits to 16. **Zero** and **One** fill the high bits with a constant, **Sign** repeats the most significant input bit, and **Input** uses the extra 1-bit pin at the top. A narrower output keeps the low bits. For example, sign-extending `10X1` to 8 bits gives `111110X1`.
 - Choose **Transistor** under **Wiring & bus tools**. With the symbol facing right, wire the source on the left, the drain on the right, and the 1-bit gate above or below. **P-type** (the default, marked by a bubble) passes the source when the gate is `0`. **N-type** passes it when the gate is `1`. The other gate level leaves the drain at high impedance (`Z`). **Data Bits** sets the source and drain width from 1 to 128.
 - On a shared wire, drivers that agree produce their common value. A released driver (`Z`) yields to other drivers. A bit reads `Z` when every driver releases it or there are no drivers. Competing `0` and `1` drives or an unknown drive produce `X` on that bit. Open **Examples → CMOS inverter** and toggle **A** to see two transistors take turns driving **Q**. [Logisim transistor reference](https://www.cburch.com/logisim/docs/2.7/en/html/libs/wiring/transist.html)
-- **Step** settles the current inputs, toggles all clocks together, and settles the circuit again. **Run** targets 1–4096 clock edges per second (default 2). Two edges make one full clock cycle, so the highest setting targets 2048 cycles per second. At high speeds the display shows the state after each group of edges. The simulator settles every edge in order, so complex circuits can run below the selected rate. A repeating feedback state pauses execution and highlights the affected gates.
+- **Step** settles the current inputs, toggles all clocks together, and settles the circuit again. The numeric **Run** settings target 1–4096 edges per second (default 2). Two edges make one full clock cycle. Choose **Fast** for continuous execution in Rust. With a raster connected, Fast paces completed frames up to approximately 60 per second. **Pause** brings the schematic and signal monitor up to the current edge. The simulator settles every edge in order, so complex circuits can run below the selected rate. A repeating feedback state pauses execution and highlights the affected gates.
 - If the engine fails to start, **Retry** loads it again. If it stops during use, **Restart** keeps your circuit, current inputs and undo history, and resets the clock and stored signals.
 - Scroll with two fingers to pan in any direction. Pinch to zoom around the pointer. With a mouse, use Ctrl+wheel to zoom or Shift+wheel to scroll horizontally. Space-drag also pans, and F fits the whole circuit. V selects, W wires, and H pans.
 - **Save** downloads a versioned `.logic.json` file containing the layout, input settings and routed connections. **Open** validates the file, starts clocks low and recomputes from unknown internal signals. Moving a component preserves its live signals. Renaming a tunnel updates its connections immediately.
+
+### Place display and controller ports
+
+In the component library under **Runtime I/O**, choose **Add display pins** and click the grid. Wire a 24-bit RGB value to **Pixel**, a one-bit rising sampling edge to **Pixel strobe**, and a one-bit frame boundary to **Frame sync**. The 256×240 display appears in the inspector. Choose **Add controller** and click the grid to place its 8-bit input. Wire that output to the circuit and select **Focus controller** to drive it from a keyboard or standard gamepad.
+
+Each action adds its ports and connects the device in one undoable edit. The project saves those connections. To bind devices to signals already in the circuit, or to change a binding, use **Configure** in the inspector’s **Runtime I/O** section.
+
+For an existing pixel bus, **Configure → Pixel display** also accepts 1–8 bits of grayscale, RGB565 or RGB888. Pixels scan left to right, top to bottom. A rising frame sync presents the previous frame and starts a new one. A simultaneous pixel strobe writes the first pixel of the new frame. Unwritten pixels appear black and an unknown pixel appears magenta.
+
+Controller bits 0–7 correspond to A, B, Select, Start, Up, Down, Left and Right. Use X, Z, Shift, Enter and the arrows while the controller or display has focus. Losing focus releases the buttons. Live button presses affect the simulation independently of the saved input value and Undo history.
+
+### Trace a bus or stop on a signal
+
+Choose **Runtime I/O → Configure → Bus trace** and select the address, data and read/write signals. A high direction bit means read. Choose a strobe and rising or falling edge to capture each transaction, or leave it at **Every clock edge**. The table shows the latest 256 samples, including unknown and floating values. **Pause on bus access** accepts an address plus an optional access direction and data value. For example, enter `0x2000` and choose **Write** to inspect the first CPU write to that PPU register.
+
+For instruction stepping, connect the CPU's instruction-start output under **Pause on signal** and select **Rising edge**. Run again to stop on the next instruction. The same control supports falling edges and changes to a multi-bit value. Step, regular Run and Fast all sample the same settled signals. Changing observer settings starts a fresh capture and preserves the machine's clock and memory. The circuit file saves the connections and break conditions.
+
+## Reusable subcircuits
+
+1. Build and name a circuit. Its top-level **Input** and **Output** components become ports. Give each input a unique label, do the same for the outputs, and set each port’s **Data Bits**. The pins appear in component creation order on each side. Save the circuit.
+2. In the parent circuit, choose **Import subcircuit**, select the saved `.logic.json`, and click the grid. Choose its name under **Subcircuits** to place another instance. Each instance has independent registers, RAM and tunnel labels. Saving the parent embeds the definitions so it can travel as a single file or serve as a larger part.
+3. To edit a definition, select an instance and choose **Save part source**. Open that file in the editor, edit and save it, then choose **Update all instances** in the parent. Renaming or reordering the original port components preserves their connections. Disconnect a port before removing it or changing its width. Undo restores the previous definition and wiring.
+
+The compiler connects each port directly to its driving signal, preserving four-state values and clock timing across nesting. Hierarchies support up to 64 levels and a combined one million components and wires after expansion.
 
 ## Buffer examples
 
@@ -87,6 +111,20 @@ The top input of an Adder, Subtractor, Multiplier or Divider defaults to zero wh
 
 Open **Examples → ROM to RAM** and click **Step**. The first rising edge copies `0x2A` from ROM into RAM at address zero. Change **Address** to `01` to read a different word and advance to the next rising edge to write it.
 
+### Import a binary or NES cartridge
+
+Select a ROM or a subcircuit on the board, then choose **Import ROM image** in the inspector. The memory pickers include placed subcircuit definitions at every nesting level. For example, **Cartridge slot › Memory board › Program** selects the Program ROM inside the shared Memory board definition of Cartridge slot. All instances that use this definition receive its initial image. Each instance keeps its own writable RAM while the simulation runs.
+
+A raw binary loads one byte per address into the chosen 8-bit ROM starting at zero. Set **Address Bits** to provide enough capacity. Import clears the remaining words. **Save** embeds the bytes in the circuit file.
+
+For a mapper 0 iNES 1.0 `.nes` cartridge, select the PRG and CHR targets in the dialog. Both need 8 data bits. A 32 KiB PRG ROM uses CPU A0–A14. A 16 KiB PRG ROM can use CPU A0–A13, or A0–A14 with the imported bank repeated across both halves. Select this PRG output when the CPU accesses $8000–$FFFF. CHR uses PPU A0–A12 and a separate 8 KiB ROM, or RAM when the header declares zero CHR banks. The dialog reports the nametable mirroring for wiring the PPU. It skips any 512-byte trainer. PRG and CHR are replaced together and a single **Undo** restores both images. [iNES file format](https://www.nesdev.org/wiki/INES) · [NROM address map](https://www.nesdev.org/wiki/NROM)
+
+### Raster and controller example
+
+Open **Examples → Raster & controller**, select **Fast** under simulation speed, and click **Run**. The Runtime I/O display in the inspector shows eight vertical color bars. Click **Focus controller** and hold **X** (controller A) to reverse the colors. Releasing X restores the original order. A standard gamepad’s A button drives the same bit.
+
+The **Raster timing** subcircuit advances a 16-bit address on the falling edge of the pixel clock. Addresses `0000`–`EFFF` supply 256 pixels on each of 240 visible rows. The next 16 rows form the blanking interval. **Color bars** combines address bits 5–7 with controller A to select a word from its RGB565 palette ROM. **CPU enable ÷3** rises once every three pixel clocks, sampling the scan address and palette word in the bus trace. [Example circuit](examples/raster-controller.logic.json)
+
 ## Gate-built storage examples
 
 To try the latch, open **Examples → NAND latch**. Its active-low set input initially holds Q high. Toggle set to 1, then reset to 0 and back to 1. Q holds low after reset is released.
@@ -105,6 +143,7 @@ The browser-independent Rust crate represents each bus with two 128-bit masks th
 cargo test
 npm test
 npm run bench -- results.json
+npm run bench:runtime
 ```
 
 The browser tests and benchmarks use headless Chromium. Set `CHROME_PATH` to a Chrome or Chromium executable if it is outside the detected locations. The browser suite draws all 48 connections of a four-stage adder, saves and reopens it, and checks all 512 input combinations. It also covers latch retention, clock steps, oscillation recovery, long propagation chains, mixed unknown bits, and invalid imports.

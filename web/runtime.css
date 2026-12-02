@@ -1,0 +1,85 @@
+#runtime-panel {
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+.runtime-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.runtime-heading h3 { font-size: 13px; }
+.runtime-link { color: var(--green); padding: 4px 0 4px 6px; font-size: 11px; }
+.runtime-link:hover { text-decoration: underline; }
+#runtime-display {
+  display: block;
+  width: 100%;
+  aspect-ratio: 256 / 240;
+  height: auto;
+  margin-top: 10px;
+  border: 1px solid #b6c5b7;
+  background: black;
+  image-rendering: pixelated;
+}
+#runtime-controller { margin-top: 10px; }
+#controller-input { height: 28px; padding: 0 7px; font-size: 11px; }
+#controller-byte { margin-left: 3px; font: 10px var(--mono); }
+#controller-keys, .runtime-hint {
+  margin-top: 5px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.45;
+}
+#runtime-stop-reason { margin-top: 8px; font-size: 12px; color: #85461b; }
+#runtime-bus { margin-top: 12px; }
+#runtime-bus h4 { font-size: 12px; font-weight: 600; margin: 0 0 6px; }
+.trace-scroll {
+  max-height: 180px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  scrollbar-width: thin;
+}
+.trace-scroll table { width: 100%; border-collapse: collapse; text-align: left; }
+.trace-scroll th { position: sticky; top: 0; background: #edf2ec; }
+.trace-scroll td, .trace-scroll th { padding: 3px 5px; font: 10px var(--mono); white-space: nowrap; }
+.trace-scroll th { font-weight: 600; }
+.trace-scroll tr:nth-child(even) td { background: #f2f5f0; }
+#runtime-dialog { width: min(470px, 94vw); max-height: 90dvh; overflow: auto; }
+.runtime-group { border-bottom: 1px solid var(--line); padding: 12px 0; }
+#runtime-dialog label.runtime-switch {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  color: var(--ink);
+  font-size: 13px;
+}
+#runtime-dialog .runtime-switch input {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--green);
+}
+.runtime-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: 12px;
+}
+.runtime-fields select, #controller-binding {
+  width: 100%;
+  height: 33px;
+  padding: 0 5px;
+  background: white;
+  border: 1px solid #cfd9ce;
+  border-radius: 4px;
+  color: var(--ink);
+  font: 12px Geist, system-ui, sans-serif;
+}
+.runtime-fields select:disabled { opacity: .55; }
+.runtime-fields select, .runtime-fields input { display: block; margin-top: 4px; }
+.runtime-fields .runtime-hint, .runtime-wide { grid-column: 1 / -1; }
+#runtime-dialog .runtime-wide.runtime-switch { margin: 10px 0 0; }
+#runtime-dialog .runtime-controller-label { margin-top: 14px; font-size: 13px; color: var(--ink); }
+#runtime-error { margin-top: 8px; font-size: 12px; color: #833d26; }

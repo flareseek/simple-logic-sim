@@ -3,9 +3,9 @@ export {
   arithmeticKinds, BIT_EXTENDER_DEFAULTS, componentScale, defaultComponentProperties, emptyCircuit,
   extensionTypes, flipFlopTypes, hasMemoryContents, isArithmetic, kinds, MAX_ADDRESS_BITS, MAX_DATA_BITS, MAX_GATE_INPUTS,
   MAX_SELECT_BITS, MAX_SIZE_PERCENT, MEMORY_DEFAULTS, MIN_SIZE_PERCENT, pinWidths, plexerChannelCount,
-  propertyDefaults, shiftTypes, supportsInputCount, supportsSelectBits, TRANSISTOR_DEFAULTS,
+  partPorts, propertyDefaults, shiftTypes, supportsInputCount, supportsSelectBits, TRANSISTOR_DEFAULTS,
   type ArithmeticKind, type CircuitDocument, type Component, type Endpoint, type ExtensionType,
-  type FlipFlopType, type GateLocation, type Kind, type MemoryContents, type NumericType, type Point,
+  type FlipFlopType, type GateLocation, type Kind, type MemoryContents, type NumericType, type Point, type PartDefinition, type PartPorts,
   type Rotation, type ShiftType, type TransistorType, type Wire, type WireSource, type WireTarget,
 } from './model/components.ts'
 export { configureExtension, configureFlipFlop, configurePins, replaceComponent, type PinProperty } from './model/component-properties.ts'
@@ -18,3 +18,4 @@ export { formatMemoryImage, parseMemoryImage, resizeMemory } from './model/memor
 export { topology } from './model/topology.ts'
 export { normalizeValue } from './model/values.ts'
 export { connectPins, createWire, samePin, sameWireEndpoints, terminalKey } from './model/wiring.ts'
+export { interfacePorts, instantiatePart, replacePartDefinition, visibleLoopNodes } from './model/subcircuits.ts'

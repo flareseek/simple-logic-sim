@@ -1,0 +1,115 @@
+{
+  "version": 1,
+  "name": "Raster & controller",
+  "nodes": [
+    {"id": "master", "kind": "Clock", "label": "Pixel clock", "width": 1, "x": 96, "y": 144},
+    {"id": "step", "kind": "Input", "label": "Pixel step", "width": 16, "x": 96, "y": 240, "value": "0000000000000001"},
+    {"id": "blank-start", "kind": "Input", "label": "Blanking starts", "width": 16, "x": 96, "y": 336, "value": "1111000000000000"},
+    {"id": "scan", "kind": "Subcircuit", "label": "Raster timing", "width": 1, "x": 372, "y": 240, "partId": "timing"},
+    {"id": "pad", "kind": "Input", "label": "Controller", "width": 8, "x": 372, "y": 48, "value": "00000000"},
+    {"id": "colors", "kind": "Subcircuit", "label": "Color bars", "width": 1, "x": 672, "y": 96, "partId": "color-bars"},
+    {"id": "pixel", "kind": "Probe", "label": "RGB565", "width": 16, "x": 948, "y": 96},
+    {"id": "strobe", "kind": "Probe", "label": "Pixel strobe", "width": 1, "x": 696, "y": 216},
+    {"id": "sync", "kind": "Probe", "label": "Frame sync", "width": 1, "x": 696, "y": 336},
+    {"id": "cpu", "kind": "Probe", "label": "CPU enable ÷3", "width": 1, "x": 696, "y": 456},
+    {"id": "read", "kind": "Input", "label": "Bus read", "width": 1, "x": 372, "y": 456, "value": "1"}
+  ],
+  "wires": [
+    {"from": {"node": "master", "pin": 0}, "to": {"node": "scan", "pin": 0}, "points": []},
+    {"from": {"node": "step", "pin": 0}, "to": {"node": "scan", "pin": 1}, "points": []},
+    {"from": {"node": "blank-start", "pin": 0}, "to": {"node": "scan", "pin": 2}, "points": []},
+    {"from": {"node": "scan", "pin": 0}, "to": {"node": "colors", "pin": 0}, "points": [{"x": 516, "y": 204}, {"x": 516, "y": 84}]},
+    {"from": {"node": "pad", "pin": 0}, "to": {"node": "colors", "pin": 1}, "points": [{"x": 564, "y": 48}, {"x": 564, "y": 108}]},
+    {"from": {"node": "colors", "pin": 0}, "to": {"node": "pixel", "pin": 0}, "points": []},
+    {"from": {"node": "scan", "pin": 1}, "to": {"node": "strobe", "pin": 0}, "points": []},
+    {"from": {"node": "scan", "pin": 2}, "to": {"node": "sync", "pin": 0}, "points": []},
+    {"from": {"node": "scan", "pin": 3}, "to": {"node": "cpu", "pin": 0}, "points": []}
+  ],
+  "parts": [
+    {
+      "id": "timing",
+      "circuit": {
+        "version": 1,
+        "name": "Raster timing",
+        "nodes": [
+          {"id": "clock", "kind": "Input", "label": "Pixel clock", "width": 1, "x": 72, "y": 324, "value": "0"},
+          {"id": "step", "kind": "Input", "label": "Pixel step", "width": 16, "x": 72, "y": 72, "value": "0000000000000001"},
+          {"id": "limit", "kind": "Input", "label": "Blanking starts", "width": 16, "x": 528, "y": 168, "value": "1111000000000000"},
+          {"id": "increment", "kind": "Adder", "label": "Next pixel", "width": 16, "x": 300, "y": 108},
+          {"id": "fall", "kind": "NOT", "label": "Falling phase", "width": 1, "x": 300, "y": 324},
+          {"id": "count", "kind": "Register", "label": "Pixel address", "width": 16, "x": 528, "y": 72},
+          {"id": "cmp", "kind": "Comparator", "label": "Address vs. blanking", "width": 16, "x": 744, "y": 168},
+          {"id": "valid", "kind": "AND", "label": "Active pixel", "width": 1, "x": 1008, "y": 300},
+          {"id": "vsync", "kind": "NOT", "label": "Blanking", "width": 1, "x": 1008, "y": 168},
+          {"id": "phase-next", "kind": "ROM", "label": "Next phase", "width": 2, "x": 300, "y": 516, "addressBits": 2, "contents": {"0": "01", "1": "10"}},
+          {"id": "phase", "kind": "Register", "label": "Divide by three", "width": 2, "x": 528, "y": 516},
+          {"id": "decode", "kind": "ROM", "label": "Enable at phase 2", "width": 1, "x": 744, "y": 516, "addressBits": 2, "contents": {"2": "1"}},
+          {"id": "address", "kind": "Output", "label": "Scan address", "width": 16, "x": 1284, "y": 72},
+          {"id": "strobe", "kind": "Output", "label": "Pixel strobe", "width": 1, "x": 1284, "y": 300},
+          {"id": "frame", "kind": "Output", "label": "Frame sync", "width": 1, "x": 1284, "y": 168},
+          {"id": "cpu", "kind": "Output", "label": "CPU enable", "width": 1, "x": 1284, "y": 516}
+        ],
+        "wires": [
+          {"from": {"node": "count", "pin": 0}, "to": {"node": "increment", "pin": 0}, "points": [{"x": 624, "y": 72}, {"x": 624, "y": 12}, {"x": 192, "y": 12}, {"x": 192, "y": 96}]},
+          {"from": {"node": "step", "pin": 0}, "to": {"node": "increment", "pin": 1}, "points": []},
+          {"from": {"node": "increment", "pin": 0}, "to": {"node": "count", "pin": 0}, "points": []},
+          {"from": {"node": "clock", "pin": 0}, "to": {"node": "fall", "pin": 0}, "points": []},
+          {"from": {"node": "fall", "pin": 0}, "to": {"node": "count", "pin": 1}, "points": []},
+          {"from": {"node": "count", "pin": 0}, "to": {"node": "cmp", "pin": 0}, "points": []},
+          {"from": {"node": "limit", "pin": 0}, "to": {"node": "cmp", "pin": 1}, "points": []},
+          {"from": {"node": "cmp", "pin": 2}, "to": {"node": "vsync", "pin": 0}, "points": []},
+          {"from": {"node": "cmp", "pin": 2}, "to": {"node": "valid", "pin": 0}, "points": []},
+          {"from": {"node": "clock", "pin": 0}, "to": {"node": "valid", "pin": 1}, "points": [{"x": 168, "y": 324}, {"x": 168, "y": 408}, {"x": 912, "y": 408}, {"x": 912, "y": 312}]},
+          {"from": {"node": "phase-next", "pin": 0}, "to": {"node": "phase", "pin": 0}, "points": []},
+          {"from": {"node": "fall", "pin": 0}, "to": {"node": "phase", "pin": 1}, "points": []},
+          {"from": {"node": "phase", "pin": 0}, "to": {"node": "phase-next", "pin": 0}, "points": [{"x": 624, "y": 516}, {"x": 624, "y": 636}, {"x": 204, "y": 636}, {"x": 204, "y": 516}]},
+          {"from": {"node": "phase", "pin": 0}, "to": {"node": "decode", "pin": 0}, "points": []},
+          {"from": {"node": "decode", "pin": 0}, "to": {"node": "cpu", "pin": 0}, "points": []},
+          {"from": {"node": "count", "pin": 0}, "to": {"node": "address", "pin": 0}, "points": []},
+          {"from": {"node": "valid", "pin": 0}, "to": {"node": "strobe", "pin": 0}, "points": []},
+          {"from": {"node": "vsync", "pin": 0}, "to": {"node": "frame", "pin": 0}, "points": []}
+        ]
+      }
+    },
+    {
+      "id": "color-bars",
+      "circuit": {
+        "version": 1,
+        "name": "Color bars",
+        "nodes": [
+          {"id": "address", "kind": "Input", "label": "Scan address", "width": 16, "x": 96, "y": 216, "value": "0000000000000000"},
+          {"id": "controller", "kind": "Input", "label": "Controller", "width": 8, "x": 96, "y": 540, "value": "00000000"},
+          {"id": "bits", "kind": "Splitter", "label": "Scan address bits", "width": 16, "x": 324, "y": 252},
+          {"id": "a", "kind": "Bit Extender", "label": "A button", "width": 1, "x": 324, "y": 540, "inputWidth": 8, "extensionType": "zero"},
+          {"id": "index", "kind": "Joiner", "label": "Palette index", "width": 4, "x": 588, "y": 288},
+          {"id": "palette", "kind": "ROM", "label": "RGB565 palette", "width": 16, "x": 804, "y": 288, "addressBits": 4, "contents": {"1": "0000000000011111", "2": "0000011111111111", "3": "0000011111100000", "4": "1111111111100000", "5": "1111100000000000", "6": "1111100000011111", "7": "1111111111111111", "8": "1111111111111111", "9": "1111100000011111", "10": "1111100000000000", "11": "1111111111100000", "12": "0000011111100000", "13": "0000011111111111", "14": "0000000000011111"}},
+          {"id": "rgb", "kind": "Output", "label": "RGB565", "width": 16, "x": 1056, "y": 288}
+        ],
+        "wires": [
+          {"from": {"node": "address", "pin": 0}, "to": {"node": "bits", "pin": 0}, "points": []},
+          {"from": {"node": "controller", "pin": 0}, "to": {"node": "a", "pin": 0}, "points": []},
+          {"from": {"node": "bits", "pin": 5}, "to": {"node": "index", "pin": 0}, "points": []},
+          {"from": {"node": "bits", "pin": 6}, "to": {"node": "index", "pin": 1}, "points": []},
+          {"from": {"node": "bits", "pin": 7}, "to": {"node": "index", "pin": 2}, "points": []},
+          {"from": {"node": "a", "pin": 0}, "to": {"node": "index", "pin": 3}, "points": []},
+          {"from": {"node": "index", "pin": 0}, "to": {"node": "palette", "pin": 0}, "points": []},
+          {"from": {"node": "palette", "pin": 0}, "to": {"node": "rgb", "pin": 0}, "points": []}
+        ]
+      }
+    }
+  ],
+  "runtime": {
+    "display": {
+      "pixel": {"node": "pixel", "pin": 0},
+      "strobe": {"node": "strobe", "pin": 0},
+      "frame": {"node": "sync", "pin": 0}
+    },
+    "controller": "pad",
+    "bus": {
+      "address": {"node": "scan", "pin": 0},
+      "data": {"node": "pixel", "pin": 0},
+      "rw": {"node": "read", "pin": 0},
+      "strobe": {"node": "cpu", "pin": 0}
+    }
+  }
+}

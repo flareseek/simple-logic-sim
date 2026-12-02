@@ -1,18 +1,27 @@
+import type { RuntimeBindings } from './model/runtime'
 import type { topology } from './model'
 
 export type Netlist = ReturnType<typeof topology>
 export const MAX_STEP_EDGES = 64
+type BoardSetup = { observers?: Omit<RuntimeBindings, 'controller'>; liveInput?: { node: string; value: string } }
+
+export interface Transaction { edge: number; address: string; data: string; rw: string }
 export type Operation =
-  | { op: 'load' | 'edit'; circuit: Netlist }
-  | { op: 'input'; node: string; value: string }
+  | ({ op: 'load' | 'edit'; circuit: Netlist } & BoardSetup)
+  | { op: 'input'; node: string; value: string; quiet?: boolean }
+  | { op: 'observe'; observers: NonNullable<BoardSetup['observers']> }
+  | { op: 'fast' | 'sync' }
   | { op: 'step'; edges?: number }
 export type Request = { id: number } & (
-  | { op: 'load' | 'edit'; circuitJson: string }
+  | ({ op: 'load' | 'edit'; circuitJson: string } & BoardSetup)
   | Exclude<Operation, { circuit: Netlist }>
 )
 
 export function encodeRequest(id: number, operation: Operation): Request {
-  if ('circuit' in operation) return { id, op: operation.op, circuitJson: JSON.stringify(operation.circuit) }
+  if ('circuit' in operation) {
+    const { circuit, ...rest } = operation
+    return { id, ...rest, circuitJson: JSON.stringify(circuit) }
+  }
   return { id, ...operation }
 }
 
@@ -24,6 +33,9 @@ export interface Result {
   evaluated: number
   computeMs: number
   edgesAdvanced: number
+  trace?: Transaction[]
+  frame?: Uint8Array
+  stopReason?: 'breakpoint' | 'trigger'
   edgeAdvanced?: boolean
   error?: string
 }

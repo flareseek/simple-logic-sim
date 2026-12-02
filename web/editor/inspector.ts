@@ -1,7 +1,7 @@
 import { icon } from '../icons'
 import {
   BIT_EXTENDER_DEFAULTS, configureExtension, configureFlipFlop, configurePins, extensionTypes, flipFlopTypes, hasMemoryContents, MAX_ADDRESS_BITS, MAX_DATA_BITS, MAX_GATE_INPUTS,
-  MAX_SELECT_BITS, MAX_SIZE_PERCENT, MEMORY_DEFAULTS, MIN_SIZE_PERCENT, propertyDefaults, replaceComponent, setSelectBits, setTransistorType,
+  MAX_SELECT_BITS, MAX_SIZE_PERCENT, MEMORY_DEFAULTS, MIN_SIZE_PERCENT, partPorts, propertyDefaults, replaceComponent, setSelectBits, setTransistorType,
   shiftTypes, supportsInputCount, supportsSelectBits, TRANSISTOR_DEFAULTS,
   type CircuitDocument, type Component, type GateLocation,
 } from '../model'
@@ -25,6 +25,9 @@ interface InspectorActions {
   resize(id: string, percent: number): void
   input(id: string, value: string): void
   editMemory(id: string): void
+  savePart(id: string): void
+  updatePart(id: string): void
+  importRom(id: string): void
   moveGate(id: string, side: GateLocation): void
   editTopology(id: string, update: (doc: CircuitDocument, node: Component) => CircuitDocument): void
 }
@@ -153,7 +156,9 @@ function mountComponentFields(
   panel.innerHTML = '<div class="selection-title"><i>' + partIcon(node) +
     '</i><div><h3>' + kind + '</h3><small></small></div></div>'
   const detail = panel.querySelector('small')!
-  refresh.push(n => { detail.textContent = n.width + '-bit component' })
+  refresh.push(n => { detail.textContent = kind === 'Subcircuit'
+    ? actions.getDocument().parts?.find(p => p.id === n.partId)?.circuit.name ?? ''
+    : n.width + '-bit component' })
   if (kind === 'Transistor') {
     const symbol = panel.querySelector('.selection-title > i')!
     refresh.push(n => { symbol.innerHTML = partIcon(n) })
@@ -222,9 +227,37 @@ function mountComponentFields(
     numberField('component-input-width', 'Input Bits', 1, MAX_DATA_BITS,
       n => n.inputWidth ?? BIT_EXTENDER_DEFAULTS.inputWidth, value => edit((doc, n) => configurePins(doc, n, 'inputWidth', value)))
   }
-  const width = numberField('component-width', kind === 'Bit Extender' ? 'Output Bits' : 'Data Bits', 1, MAX_DATA_BITS,
-    n => n.width, value => edit((doc, n) => configurePins(doc, n, 'width', value)))
-  width.disabled = ['Clock', 'Probe', 'LED', 'Flip-Flop', 'Decoder'].includes(kind)
+  if (kind === 'Subcircuit') {
+    const list = document.createElement('ul')
+    list.className = 'part-ports'
+    panel.append(list)
+    let previous: Component[typeof partPorts]
+    refresh.push(n => {
+      const ports = n[partPorts]
+      if (ports === previous || !ports) return
+      previous = ports
+      list.replaceChildren()
+      for (const side of ['in', 'out'] as const) for (const port of ports[side]) {
+        const row = document.createElement('li')
+        row.textContent = `${side === 'in' ? 'Input' : 'Output'} · ${port.label} · ${port.width}b`
+        list.append(row)
+      }
+    })
+    const buttons = document.createElement('div')
+    buttons.className = 'part-actions'
+    for (const [label, action] of [['Save part source', actions.savePart], ['Update all instances', actions.updatePart]] as const) {
+      const button = document.createElement('button')
+      button.className = 'outline'
+      button.textContent = label
+      button.onclick = () => action(node.partId!)
+      buttons.append(button)
+    }
+    panel.append(buttons)
+  } else {
+    const width = numberField('component-width', kind === 'Bit Extender' ? 'Output Bits' : 'Data Bits', 1, MAX_DATA_BITS,
+      n => n.width, value => edit((doc, n) => configurePins(doc, n, 'width', value)))
+    width.disabled = ['Clock', 'Probe', 'LED', 'Flip-Flop', 'Decoder'].includes(kind)
+  }
   if (supportsSelectBits(kind)) {
     numberField('component-select-bits', 'Select Bits', 1, MAX_SELECT_BITS,
       n => n.selectBits ?? propertyDefaults.selectBits, value => edit(doc => setSelectBits(doc, id, value)))
@@ -259,6 +292,13 @@ function mountComponentFields(
     memory.innerHTML = icon('edit') + (kind === 'RAM' ? 'Edit initial contents' : 'Edit contents')
     memory.onclick = () => actions.editMemory(id)
     panel.append(memory)
+  }
+  if (kind === 'ROM' || kind === 'Subcircuit') {
+    const load = document.createElement('button')
+    load.className = 'outline import-rom'
+    load.innerHTML = icon('open') + 'Import ROM image'
+    load.onclick = () => actions.importRom(id)
+    panel.append(load)
   }
   if (kind === 'Transistor') {
     choice('component-transistor-type', 'Type', ['p', 'n'] as const,

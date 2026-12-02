@@ -2,12 +2,13 @@ import {
   BIT_EXTENDER_DEFAULTS, hasMemoryContents, MEMORY_DEFAULTS, nodesById, propertyDefaults, supportsSelectBits, TRANSISTOR_DEFAULTS,
   type CircuitDocument, type Component, type Endpoint, type Kind, type Point,
 } from './components.ts'
+import { collapseBoundaries, expandSubcircuits } from './subcircuits.ts'
 import { electricalNets, needsElectricalNets, terminalKey, type SharedWiring } from './wiring.ts'
 
 type EngineNode = Omit<Component, keyof Point | 'kind' | 'label' | 'sizePercent' | 'rotation' | 'gateLocation'> & {
-  kind: Exclude<Kind, 'Tunnel'> | 'Resolved Net'
+  kind: Exclude<Kind, 'Tunnel' | 'Subcircuit'> | 'Resolved Net'
 }
-interface EngineCircuit {
+export interface EngineCircuit {
   nodes: EngineNode[]
   wires: { from: Endpoint; to: Endpoint }[]
 }
@@ -15,14 +16,12 @@ interface EngineCircuit {
 /** Map connected physical terminals to the engine output whose value appears on the wire. */
 export function topology(doc: CircuitDocument, wireSources?: Map<string, Endpoint>): EngineCircuit {
   wireSources?.clear()
-  const wiring = needsElectricalNets(doc.nodes, doc.wires)
-    ? electricalNets(nodesById(doc.nodes), doc.wires)
-    : undefined
-  return compileTopology(doc, wireSources, wiring)
+  return compileTopology(doc, wireSources)
 }
 
 function engineNode(node: Component): EngineNode {
   const { id, kind, width } = node
+  if (kind === 'Subcircuit') throw Error('A subcircuit must be expanded before loading the engine.')
   const compiled: EngineNode = { id, kind: kind === 'Tunnel' ? 'Probe' : kind, width }
   if (node.inputCount !== undefined) compiled.inputCount = node.inputCount
 
@@ -61,8 +60,22 @@ function engineNode(node: Component): EngineNode {
 }
 
 export function compileTopology(
-  doc: CircuitDocument, wireSources: Map<string, Endpoint> | undefined, wiring?: SharedWiring,
+  doc: CircuitDocument, wireSources: Map<string, Endpoint> | undefined, validatedWiring?: SharedWiring | null,
 ): EngineCircuit {
+  if (doc.parts?.length && doc.nodes.some(n => n.kind === 'Subcircuit')) {
+    const flat = expandSubcircuits(doc)
+    const { circuit, sourceOf } = collapseBoundaries(topology(flat.document, wireSources), flat.boundaries)
+    if (wireSources) {
+      for (const [key, source] of wireSources) wireSources.set(key, sourceOf(source))
+      for (const { contact, flat: port, side } of flat.aliases) {
+        const source = wireSources.get(terminalKey(port, side)) ?? (side === 'out' ? sourceOf(port) : undefined)
+        if (source) wireSources.set(terminalKey(contact, side), source)
+      }
+    }
+    return circuit
+  }
+  const wiring = validatedWiring === undefined && needsElectricalNets(doc.nodes, doc.wires)
+    ? electricalNets(nodesById(doc.nodes), doc.wires) : validatedWiring
   const nodes = doc.nodes.map(engineNode)
   if (!wiring) {
     const wires = doc.wires.map(({ from, to }) => {

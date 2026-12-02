@@ -16,7 +16,7 @@ sequenceDiagram
     E->>W: Simulation.send({ op: 'input', node, value })
     W->>R: set_input(id, value)
     loop 안정 또는 발진 판정까지
-        W->>R: advance(budget)
+        W->>R: run_edges(0, budget)
         R-->>W: 진행 상태
     end
     W->>R: take_changes()
@@ -30,7 +30,7 @@ sequenceDiagram
 
 | 표현 | 담고 있는 정보 | 읽어볼 코드 |
 | --- | --- | --- |
-| 저장 문서 `CircuitDocument` | 버전 1의 `.logic.json`. 부품 ID, 종류, 설정, 좌표, 회전, 배선 끝점과 경유점, 메모리 초기 이미지를 담는다. | [타입과 부품 정의](../web/model/components.ts) · [파일 검증](../web/model/document.ts) |
+| 저장 문서 `CircuitDocument` | 버전 1의 `.logic.json`. 부품 ID, 종류, 설정, 좌표, 회전, 배선 끝점과 경유점, 메모리 초기 이미지를 담는다. 선택적 `parts`는 재사용 회로의 정의를, `runtime`은 디스플레이·컨트롤러·버스 관찰 연결을 저장한다. | [타입과 부품 정의](../web/model/components.ts) · [파일 검증](../web/model/document.ts) |
 | 엔진 입력 `EngineCircuit` | 핀 사이에 신호가 어떻게 흐르는지 나타내는 방향성 연결 목록이다. 같은 이름의 터널과 여러 드라이버가 연결된 버스를 여기서 해석한다. | [연결과 폭 검사](../web/model/wiring.ts) · [토폴로지 변환](../web/model/topology.ts) |
 | 실행 중인 `Circuit`와 `Engine` | 문자열 ID와 핀을 배열 인덱스로 바꾼다. `Fanout`은 목적지 입력들을 출력 슬롯별로 묶어 하나의 배열에 저장한다. 출력값이 바뀌면 엔진은 해당 슬롯의 구간만 읽어 다음에 계산할 부품을 찾는다. | [Rust 회로 컴파일](../src/circuit.rs) · [전파 엔진](../src/engine.rs) |
 
@@ -51,11 +51,19 @@ sequenceDiagram
 
 **캔버스.** `CircuitCanvas`는 포인터·터치·키보드 입력과 그리기를 담당한다. `CanvasLayout`은 회로 좌표계의 핀, 부품 경계, 개별 배선 경로와 접점을 계산한다. 한 배선이 다른 배선과 일부 경로를 공유해도 각각 선택할 수 있어야 하므로, 선택에 쓰는 개별 경로(`lines`)와 실제로 칠하는 선(`traces`)을 따로 유지한다. 드래그 중에는 배치를 미리 보여 주고, 놓을 때 편집 콜백으로 문서를 갱신한다. [배치](../web/canvas-layout.ts) · [핀과 도형 치수](../web/canvas-geometry.ts) · [배선 경로 탐색](../web/wire-routing.ts) · [기호 그리기](../web/canvas-symbols.ts)
 
-**Worker.** `Simulation.send`는 요청 ID로 응답을 연결한다. Worker는 요청을 도착 순서대로 실행하고, 오래 걸리는 전파 계산은 여러 번의 `advance`로 나누어 처리한다. `step`은 현재 입력을 먼저 안정시킨 다음 모든 클록을 함께 토글하고 다시 계산한다. 응답의 `edgesAdvanced`는 실제 진행한 에지 수다. 회로를 열거나 편집할 때는 후보 시뮬레이터의 계산이 끝나야 기존 인스턴스를 교체한다. [메시지 규약과 클라이언트](../web/simulation.ts) · [Worker 처리 루프](../web/worker.ts) · [WASM 진입점](../src/lib.rs)
+**Worker.** `Simulation.send`는 요청 ID로 응답을 연결한다. Worker는 요청을 도착 순서대로 실행하고, Rust의 `run_edges`에 작업량 한도를 넘겨 한 번의 호출에서 여러 에지를 실행한다. 한도에 도달하면 다음 호출에서 같은 전파 라운드를 이어간다. `step`은 현재 입력을 먼저 안정시킨 다음 모든 클록을 함께 토글하고 다시 계산한다. 응답의 `edgesAdvanced`는 실제 진행한 에지 수다. 회로를 열거나 편집할 때는 후보 시뮬레이터의 계산이 끝나야 기존 인스턴스를 교체한다. [메시지 규약과 클라이언트](../web/simulation.ts) · [Worker 처리 루프](../web/worker.ts) · [WASM 진입점](../src/lib.rs)
 
 **Rust.** `Signal`은 두 개의 `u128` 마스크로 최대 128비트의 각 자리에 `0`, `1`, `X`, `Z`를 표현한다. 한 전파 라운드에서 각 부품은 직전에 확정된 신호를 읽고 결과를 임시 보관한다. 라운드 전체가 끝나면 결과를 함께 반영하므로 계산 도중에 작업량 한도에 도달해도 일부 부품의 새 값만 먼저 노출되지 않는다. 부품 한 개의 평가 규칙은 `Node::evaluate`에서, 반복 상태 탐지와 다음 라운드 예약은 `Engine`에서 읽을 수 있다. [신호 표현](../src/signal.rs) · [부품 평가](../src/circuit/node.rs) · [전파 라운드](../src/engine.rs)
 
 클록을 분배할 때는 배선의 전파 순서도 중요하다. 예를 들어 Splitter의 0번 비트를 같은 버스의 1번 비트로 복사하면 그림에는 고리가 생기지만 신호는 0번에서 1번으로만 흐른다. 컴파일러는 비트별 경로를 확인해, 같은 버스의 2번 비트에 실제 피드백이 있어도 그 지연은 2번 비트에만 적용한다. 엔진이 클록을 먼저 안정시키므로, 같은 상승 에지에서 첫 번째 레지스터는 새 입력을 받고 두 번째 레지스터는 첫 번째의 직전 출력을 받는다. [피드백 경로 판정](../src/circuit/feedback.rs) · [클록 회귀 테스트](../tests/simulator.rs)
+
+## 하위 회로에서 프레임이 나오기까지
+
+**회로 경계.** 각 하위 회로의 Input과 Output이 이름과 폭을 가진 포트가 된다. 컴파일러는 인스턴스 경로를 사용해 내부 부품 ID와 터널 이름을 구분한다. 포트를 실제 드라이버로 연결한 뒤 임시 경계 노드를 제거하므로, 회로를 중첩해도 레지스터가 클록을 받는 순서는 같다. 화면의 포트를 Rust에서 관찰할 때도 같은 `wireSources`를 사용한다. [하위 회로 확장](../web/model/subcircuits.ts) · [핀 연결 변환](../web/model/topology.ts) · [포트별 런타임 설정](../web/model/runtime.ts)
+
+**실행과 관찰.** Fast를 선택하면 편집기는 한 번에 하나의 실행 요청을 보낸다. Rust는 각 클록 에지의 전파가 끝날 때 픽셀, 프레임 동기, 버스 스트로브, 중단 조건을 검사한다. 프레임 경계나 중단 조건에 도달하면 즉시 반환하고, 긴 계산 중에는 짧은 작업 단위로 Worker에 제어권을 돌려준다. Worker는 완성된 RGBA 버퍼를 브라우저로 전송하고, Pause 시 누적된 변경 신호를 캔버스에 반영한다. 버스의 최근 256개 접근은 Rust에서 기록한다. 중단 조건만 재설정하는 `observe` 요청은 같은 엔진에서 새 캡처를 시작한다. [관찰과 캡처](../src/observe.rs) · [Worker](../web/worker.ts) · [재생 제어](../web/editor/playback.ts)
+
+**외부 입출력.** 포커스를 받은 컨트롤러가 만든 8비트 값은 일반 Input을 통해 회로에 전달한다. 회로 파일에는 대상 핀과 중단 조건이 저장된다. 키 입력, 현재 프레임, 버스 기록은 실행 세션에 속한다. 카트리지 가져오기는 별도의 문서 편집으로 처리한다. PRG·CHR 파일 내용을 한 번에 메모리 초기 이미지로 옮기며, 주소 디코딩과 CPU·PPU의 동작은 사용자가 배선한 회로가 결정한다. [입출력 패널](../web/editor/runtime-panel.ts) · [카트리지 모델](../web/model/cartridge.ts) · [전체 프레임 검증](../tests/browser-raster-example.mjs)
 
 ## 변경하려는 기능별 출발점
 

@@ -162,3 +162,10 @@ The fixture connected each pin of 256 pairs of 128-bit splitters and joiners, fo
 | Control circuit with 8,192 one-bit NOT gates in a chain | 1.59 → 1.72 | 4.26 → 4.26 |
 
 Each comparison checked the validated document, compiled engine circuit and wire-source map for equality.
+
+
+## Fast raster playback
+
+Run `npm run bench:runtime` to measure the built-in Raster & controller circuit through the production WASM engine and the editor's display canvas in headless Chromium. The benchmark opens the bus trace, selects Fast, and times 12 frame intervals after warm-up. Each regular frame advances 131,072 master-clock edges, including blanking. The result reports RGBA updates delivered to the canvas, elapsed time per frame and simulated edges per second. The test suite checks both complete pixel images and controller-driven palette changes. [Measurement script](runtime.mjs) · [Circuit](../examples/raster-controller.logic.json) · [Pixel checks](../tests/browser-raster-example.mjs)
+
+On an Apple M3 Pro with Chrome 149.0.7827.55, one run produced 11.10 frames per second, a median interval of 89.75 ms and 1,455,547 simulated edges per second. This circuit exercises raster timing, a palette ROM and a divide-by-three enable. Measuring a complete NES requires a circuit with its CPU, PPU and cartridge logic.

@@ -141,6 +141,21 @@ await withBrowser(async (page, _version, origin) => {
       }
       await load(clocks); pin('c1', '0');
 
+      // Re-arm a running circuit without replacing its state or losing the old
+      // breakpoint if a proposed pin is invalid.
+      const clockPin = { node: 'c1', pin: 0 };
+      const bus = { address: clockPin, data: clockPin, rw: clockPin };
+      await send({ op: 'observe', observers: { bus, breakpoint: { address: '1', rw: 'read' } } });
+      const firstHit = await send({ op: 'fast' });
+      equal(firstHit.edgesAdvanced, 1, 'stop on first matching access');
+      equal(firstHit.stopReason, 'breakpoint', 'breakpoint visible to the worker client');
+      const rejected = await sim.request({ op: 'observe', observers: { bus: { ...bus, data: { node: 'gone' } } } });
+      equal(rejected.status, 'error', 'a missing probe rejects new observation settings');
+      const secondHit = await send({ op: 'fast' });
+      equal(secondHit.edgesAdvanced, 2, 'invalid settings keep armed breakpoint and clock phase');
+      equal(secondHit.trace.at(-1).edge, 3, 'trace keeps cumulative edge count');
+      await send({ op: 'observe', observers: {} });
+
       // The register samples the toggle flip-flop's previous Q on every rising edge.
       const toggleChain = {
         nodes: [node('clk', 'Clock'), node('one', 'Input', 1, '1'),

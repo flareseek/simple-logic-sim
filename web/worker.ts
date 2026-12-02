@@ -1,94 +1,117 @@
 import init, { Simulator } from './pkg/logic_engine'
 import { MAX_STEP_EDGES, type Request, type WorkerResult } from './simulation'
 
-type Progress = { status: 'running' | 'stable' | 'oscillating'; loopNodes: string[]; evaluated: number }
+type Progress = Pick<WorkerResult, 'evaluated' | 'edgesAdvanced' | 'loopNodes' | 'stopReason'> & {
+  status: 'running' | 'stable' | 'oscillating'
+  frameReady: boolean
+}
 let engine: Simulator | undefined
+let observers: { display?: unknown; bus?: unknown } = {}
 const yieldWorker = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
-const STEP_BUDGET_MS = 8
+const SLICE_MS = 8
+const TRACE_INTERVAL_MS = 100
+let nextTraceAt = 0
+const WORK_UNITS = 8192
+const FAST_EDGES = 1_048_576
 
-// Retain each simultaneous propagation wave across chunks. Yield only between
-// chunks; the FIFO below prevents another operation from interleaving an edge.
-async function settle(sim: Simulator, metrics: { evaluated: number; computeMs: number }) {
+// Release the command queue at a settled edge. A slow propagation wave can
+// span several WASM calls; resuming it must precede any input or clock change.
+async function execute(sim: Simulator, edges: number, frameBoundary: boolean) {
+  const deadline = performance.now() + SLICE_MS
+  let yieldAt = deadline, edgesAdvanced = 0, evaluated = 0, computeMs = 0
   let progress: Progress
-  let yieldAt = performance.now() + STEP_BUDGET_MS
   do {
-    const started = performance.now()
-    progress = JSON.parse(sim.advance(8192))
-    const finished = performance.now()
-    metrics.computeMs += finished - started
-    metrics.evaluated += progress.evaluated
-    if (progress.status === 'running' && finished >= yieldAt) {
-      await yieldWorker()
-      yieldAt = performance.now() + STEP_BUDGET_MS
+    const start = performance.now()
+    const remaining = start >= deadline && edgesAdvanced > 0 ? 0 : edges - edgesAdvanced
+    const report = frameBoundary
+      ? sim.run_to_frame(remaining, WORK_UNITS)
+      : sim.run_edges(remaining, WORK_UNITS)
+    progress = JSON.parse(report)
+    const now = performance.now()
+    computeMs += now - start
+    edgesAdvanced += progress.edgesAdvanced
+    evaluated += progress.evaluated
+    if (progress.status === 'oscillating' || progress.stopReason) break
+    if (progress.status === 'stable') {
+      if (frameBoundary && progress.frameReady) break
+      if (edgesAdvanced >= edges || (now >= deadline && edgesAdvanced)) break
     }
-  } while (progress.status === 'running')
-  return progress
+    // Most budget expirations land partway through one ordinary edge. Drain
+    // it directly before yielding. Large individual edges still yield slices.
+    if (now >= yieldAt && (remaining === 0 || edgesAdvanced === 0)) {
+      await yieldWorker()
+      yieldAt = performance.now() + SLICE_MS
+    }
+  } while (true)
+  return { status: progress.status as WorkerResult['status'], loopNodes: progress.loopNodes,
+    stopReason: progress.stopReason, evaluated, edgesAdvanced, computeMs }
 }
 
 async function handle(request: Request): Promise<WorkerResult> {
-  const requested = request.op === 'step' ? (request.edges === undefined ? 1 : request.edges) : 0
-  if (request.op === 'step' && (!Number.isInteger(requested) || requested < 1 || requested > MAX_STEP_EDGES))
+  const fast = request.op === 'fast'
+  const edges = fast ? FAST_EDGES : request.op === 'step' ? (request.edges === undefined ? 1 : request.edges) : 0
+  if (request.op === 'step' && (!Number.isInteger(edges) || edges < 1 || edges > MAX_STEP_EDGES))
     throw Error(`Clock edges must be an integer from 1 to ${MAX_STEP_EDGES}.`)
-  // Initialization can be retried by the next load after a failed WASM fetch.
   if (!engine) await init()
-  const metrics = { evaluated: 0, computeMs: 0 }
   let candidate: Simulator | undefined
-  let edgesAdvanced = 0
   try {
-    let start = performance.now()
+    const start = performance.now()
+    const replacing = request.op === 'load' || request.op === 'edit'
     if (request.op === 'load') candidate = new Simulator(request.circuitJson)
     if (request.op === 'edit' && engine) candidate = engine.edited(request.circuitJson)
     const sim = candidate ?? engine
     if (!sim) throw Error('Load a circuit first.')
-    if (request.op === 'input') sim.set_input(request.node, request.value)
-    metrics.computeMs += performance.now() - start
-    const deadline = performance.now() + STEP_BUDGET_MS
-    let progress = await settle(sim, metrics)
-    while (edgesAdvanced < requested && progress.status === 'stable') {
-      start = performance.now()
-      sim.toggle_clocks()
-      metrics.computeMs += performance.now() - start
-      edgesAdvanced++
-      progress = await settle(sim, metrics)
-      if (performance.now() >= deadline) break
+    if (request.op === 'observe') {
+      // A new breakpoint can be armed on the currently settled machine.
+      // Rust validates the candidate bindings before replacing the capture.
+      sim.configure_observers(JSON.stringify(request.observers))
+      observers = request.observers
+      nextTraceAt = 0
     }
-    start = performance.now()
-    const changesJson = sim.take_changes()
-    metrics.computeMs += performance.now() - start
-    if (candidate) {
+    if (request.op === 'input') sim.set_input(request.node, request.value)
+    if (replacing && request.liveInput) sim.set_input(request.liveInput.node, request.liveInput.value)
+    const prepareMs = performance.now() - start
+    const result = await execute(sim, edges, fast && !!observers.display)
+    const finish = performance.now()
+    if (replacing && candidate) {
+      const bindings = request.observers ?? {}
+      sim.configure_observers(JSON.stringify(bindings))
       engine?.free()
       engine = candidate
       candidate = undefined
+      observers = bindings
+      nextTraceAt = 0
     }
+    const quiet = (fast || (request.op === 'input' && request.quiet)) &&
+      !result.stopReason && result.status === 'stable'
+    const changesJson = quiet ? '{}' : sim.take_changes()
+    const frame = observers.display ? sim.take_frame() : undefined
+    // Rust continuously records into a 256-transaction ring, including during
+    // quiet slices. Sample it at 10 Hz while running. Step, Pause and
+    // breakpoint hits always drain the latest samples immediately.
+    const traceDue = !quiet || finish >= nextTraceAt
+    const trace = observers.bus && traceDue ? JSON.parse(sim.take_trace()) : undefined
+    if (observers.bus && traceDue) nextTraceAt = quiet ? finish + TRACE_INTERVAL_MS : 0
     return {
-      id: request.id,
-      status: progress.status as WorkerResult['status'],
-      changesJson,
-      loopNodes: progress.loopNodes,
-      ...metrics,
-      edgesAdvanced,
-      edgeAdvanced: edgesAdvanced > 0,
+      ...result, id: request.id, changesJson, edgeAdvanced: result.edgesAdvanced > 0,
+      computeMs: prepareMs + result.computeMs + performance.now() - finish,
+      ...(frame?.length && { frame }), ...(trace?.length && { trace }),
     }
   } finally {
     candidate?.free()
   }
 }
+
 let queue = Promise.resolve()
 self.onmessage = ({ data }: MessageEvent<Request>) => {
   queue = queue.then(async () => {
     try {
-      self.postMessage(await handle(data))
+      const reply = await handle(data)
+      self.postMessage(reply, { transfer: reply.frame ? [reply.frame.buffer as ArrayBuffer] : [] })
     } catch (error) {
-      self.postMessage({
-        id: data.id,
-        status: 'error',
-        changesJson: '{}',
-        loopNodes: [],
-        evaluated: 0,
-        computeMs: 0,
-        edgesAdvanced: 0,
-        error: error instanceof Error ? error.message : String(error),
-      } satisfies WorkerResult)
+      self.postMessage({ id: data.id, status: 'error', changesJson: '{}', loopNodes: [],
+        evaluated: 0, computeMs: 0, edgesAdvanced: 0, edgeAdvanced: false,
+        error: error instanceof Error ? error.message : String(error) } satisfies WorkerResult)
     }
   })
 }

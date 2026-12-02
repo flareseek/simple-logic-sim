@@ -1,0 +1,173 @@
+import assert from 'node:assert/strict';
+import { withBrowser } from './browser-session.mjs';
+import { workbench } from './workbench.mjs';
+
+await withBrowser(async (page, _version, origin) => {
+  page.setDefaultTimeout(4000);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const { click, save, uploadCircuit } = workbench(page);
+  const node = (id, kind, x, y, width, extra = {}) => ({ id, kind, x, y, width, label: id, ...extra });
+  const wire = (from, to, output = 0, input = 0) => ({ from: { node: from, pin: output }, to: { node: to, pin: input }, points: [] });
+  const fixture = { version: 1, name: 'Cartridge socket', nodes: [
+    node('CPU', 'Input', 96, 120, 15, { value: '100000000000000' }),
+    node('PPU', 'Input', 96, 288, 13, { value: '1111111111111' }),
+    node('Program', 'ROM', 324, 120, 8, { addressBits: 15 }),
+    node('Patterns', 'ROM', 324, 288, 8, { addressBits: 13 }),
+    node('PRG data', 'Probe', 564, 120, 8), node('CHR data', 'Probe', 564, 288, 8),
+  ], wires: [wire('CPU','Program'), wire('PPU','Patterns'), wire('Program','PRG data'), wire('Patterns','CHR data')] };
+  await page.goto(origin);
+  await uploadCircuit(fixture, 'socket.logic.json');
+  await page.locator('#project-title').getByText(fixture.name).waitFor();
+  const signal = (id, word) => page.locator(`[data-signal="${id}"]`).getByText(word, { exact: true }).waitFor();
+  const dialog = page.getByRole('dialog', { name: 'Import ROM image' });
+  const importButton = dialog.getByRole('button', { name: 'Import', exact: true });
+  const file = (name, buffer) => dialog.getByLabel('Image file').setInputFiles({ name, mimeType: 'application/octet-stream', buffer });
+  async function begin() {
+    await click(324, 120);
+    await page.getByRole('button', { name: 'Import ROM image' }).click();
+    await dialog.waitFor();
+  }
+
+  const nes = Buffer.alloc(16 + 512 + 16384 + 8192);
+  nes.set([0x4e, 0x45, 0x53, 0x1a, 1, 1, 5]);
+  nes.fill(0xee, 16, 528);
+  for (let i = 528; i < nes.length; i++) nes[i] = (i * 17) & 255;
+  nes[528] = 0x42;
+  nes[nes.length - 1] = 0x8f;
+  await begin();
+  await file('fixture.nes', nes);
+  await dialog.getByText(/vertical nametable mirroring/i).waitFor();
+  await dialog.getByLabel('PRG ROM').selectOption(JSON.stringify(['Program']));
+  await dialog.getByLabel('CHR ROM').selectOption(JSON.stringify(['Program']));
+  await importButton.click();
+  await dialog.getByRole('alert').getByText(/different/i).waitFor();
+  await signal('PRG data', '00000000');
+  await signal('CHR data', '00000000');
+  await dialog.getByLabel('CHR ROM').selectOption(JSON.stringify(['Patterns']));
+  await importButton.click();
+  await dialog.waitFor({ state: 'hidden' });
+  await signal('PRG data', '01000010');
+  await signal('CHR data', '10001111');
+  await page.locator('#undo').click();
+  await signal('PRG data', '00000000');
+  await signal('CHR data', '00000000');
+  await page.locator('#redo').click();
+  await signal('PRG data', '01000010');
+  await signal('CHR data', '10001111');
+  const saved = await save();
+  assert.deepEqual(saved.wires, fixture.wires);
+  await uploadCircuit({ ...saved, name: 'Restored socket' }, 'restored.logic.json');
+  await page.locator('#project-title').getByText('Restored socket').waitFor();
+  await signal('PRG data', '01000010');
+  await signal('CHR data', '10001111');
+
+  await begin();
+  await file('broken.nes', nes.subarray(0, -1));
+  await dialog.getByRole('alert').getByText(/truncated/i).waitFor();
+  assert(await importButton.isDisabled());
+  await file('raw.bin', Buffer.from([0x80, 0x2a]));
+  await importButton.click();
+  await dialog.waitFor({ state: 'hidden' });
+  await signal('PRG data', '00000000');
+  await signal('CHR data', '10001111');
+  assert.deepEqual((await save()).nodes.find(n => n.id === 'Program').contents, { 0: '10000000', 1: '00101010' });
+
+  const writable = {
+    ...fixture, name: 'Writable patterns',
+    nodes: [...fixture.nodes.map(n => n.id === 'Patterns'
+      ? { ...n, kind: 'RAM', contents: { 8191: '11111111' } } : n),
+      node('Clock', 'Clock', 96, 420, 1),
+      node('Data', 'Input', 96, 504, 8, { value: '00110011' }),
+      node('Write', 'Input', 96, 576, 1, { value: '1' }),
+    ],
+    wires: [...fixture.wires, ...['Data', 'Clock', 'Write'].map((from, i) =>
+      ({ from: { node: from, pin: 0 }, to: { node: 'Patterns', pin: i + 1 }, points: [] }))],
+  };
+  await uploadCircuit(writable, 'ram.logic.json');
+  await page.locator('#project-title').getByText(writable.name).waitFor();
+  await signal('CHR data', '11111111');
+  await begin();
+  const chrRam = nes.subarray(0, nes.length - 8192);
+  chrRam[5] = 0;
+  await file('chr-ram.nes', chrRam);
+  await dialog.getByLabel('CHR RAM').selectOption(JSON.stringify(['Patterns']));
+  await importButton.click();
+  await dialog.waitFor({ state: 'hidden' });
+  await signal('CHR data', '00000000');
+  await page.locator('#step').click();
+  await signal('CHR data', '00110011');
+  await save();
+
+  // The two sockets share a nested part definition. Read opposite halves of a
+  // 16 KiB bank through a 15-bit PRG bus and write distinct words to the same
+  // CHR RAM address on the same rising edge.
+  const input = (id, x, y, width, value) => node(id, 'Input', x, y, width, { value });
+  const instance = (id, x, y, partId) => node(id, 'Subcircuit', x, y, 1, { partId });
+  const bank = { ...writable, name: 'Memory bank', nodes: writable.nodes.map(n => {
+    if (n.kind === 'Probe') return { ...n, kind: 'Output' };
+    if (n.kind === 'Clock') return { ...n, kind: 'Input', value: '0' };
+    return n;
+  }) };
+  const ports = bank.nodes.filter(n => n.kind === 'Input' || n.kind === 'Output');
+  const wrapper = { version: 1, name: 'Cartridge wrapper', nodes: [...ports, instance('storage', 324, 216, 'memories')],
+    wires: [
+      ...ports.filter(n => n.kind === 'Input').map((n, pin) => wire(n.id, 'storage', 0, pin)),
+      ...ports.filter(n => n.kind === 'Output').map((n, pin) => wire('storage', n.id, pin)),
+    ], parts: [{ id: 'memories', circuit: bank }] };
+  const board = { version: 1, name: 'Dual cartridge', nodes: [
+    input('Lower', 84, 72, 15, '0'.repeat(15)), input('Upper', 84, 336, 15, '1' + '0'.repeat(14)),
+    input('CHR address', 84, 192, 13, '1'.repeat(13)), node('Clock', 'Clock', 84, 456, 1),
+    input('Write', 84, 576, 1, '1'), input('D1', 288, 72, 8, '00111100'), input('D2', 288, 456, 8, '10100101'),
+    instance('left', 528, 168, 'socket'), instance('right', 528, 384, 'socket'),
+    node('Left PRG', 'Probe', 804, 120, 8), node('Right PRG', 'Probe', 804, 336, 8),
+    node('Left CHR', 'Probe', 804, 216, 8), node('Right CHR', 'Probe', 804, 432, 8),
+  ], wires: [
+    ...['Lower', 'CHR address', 'Clock', 'D1', 'Write'].map((source, pin) => wire(source, 'left', 0, pin)),
+    ...['Upper', 'CHR address', 'Clock', 'D2', 'Write'].map((source, pin) => wire(source, 'right', 0, pin)),
+    wire('left', 'Left PRG'), wire('left', 'Left CHR', 1), wire('right', 'Right PRG'), wire('right', 'Right CHR', 1),
+  ], parts: [{ id: 'socket', circuit: wrapper }] };
+  await uploadCircuit(board, 'socket-pair.logic.json');
+  await page.locator('#project-title').getByText(board.name).waitFor();
+  async function words(prg, left, right = left) {
+    await signal('Left PRG', prg);
+    await signal('Right PRG', prg);
+    await signal('Left CHR', left);
+    await signal('Right CHR', right);
+  }
+  await words('00000000', '11111111');
+  await click(528, 168);
+  await page.getByRole('button', { name: 'Import ROM image' }).click();
+  await file('nested.nes', chrRam);
+  await dialog.getByText(/all instances/i).first().waitFor();
+  async function chooseNested(label, target) {
+    const select = dialog.getByLabel(label);
+    const option = select.locator('option').filter({ hasText: new RegExp('Cartridge wrapper.*Memory bank.*' + target, 'i') });
+    assert.equal(await option.count(), 1);
+    await select.selectOption({ label: await option.textContent() });
+  }
+  await chooseNested('PRG ROM', 'Program');
+  await chooseNested('CHR RAM', 'Patterns');
+  await importButton.click();
+  await dialog.waitFor({ state: 'hidden' });
+  await words('01000010', '00000000');
+  await page.locator('#undo').click();
+  await words('00000000', '11111111');
+  await page.locator('#redo').click();
+  await words('01000010', '00000000');
+  await page.locator('#step').click();
+  await words('01000010', '00111100', '10100101');
+  const pair = await save();
+  assert.equal(pair.parts.length, 1);
+  assert.deepEqual(pair.wires, board.wires);
+  const memories = pair.parts[0].circuit.parts[0].circuit;
+  const bankContents = memories.nodes.find(n => n.id === 'Program').contents;
+  assert.equal(bankContents[0], '01000010');
+  assert.equal(bankContents[16384], '01000010');
+  assert.equal(memories.nodes.find(n => n.id === 'Patterns').contents, undefined);
+  await uploadCircuit({ ...pair, name: 'Restored pair' }, 'restored-pair.logic.json');
+  await page.locator('#project-title').getByText('Restored pair').waitFor();
+  await words('01000010', '00000000');
+  await page.locator('#step').click();
+  await words('01000010', '00111100', '10100101');
+  console.log('Cartridge and raw ROM imports verified through top-level and nested wired reads, independent RAM, undo/redo and save/reopen.');
+});

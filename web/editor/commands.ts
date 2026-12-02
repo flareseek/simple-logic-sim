@@ -1,7 +1,7 @@
 import type { CircuitDocument } from '../model'
 
 type Command = () => void | Promise<void>
-type EditEffect = 'layout' | 'topology' | { input: string }
+type EditEffect = 'layout' | 'topology' | 'runtime' | { input: string }
 type Revision = { doc: CircuitDocument; selection: ReadonlySet<string> }
 type Edit = { before: Revision; after: Revision; effect: EditEffect }
 type HistoryAction = 'edit' | -1 | 1

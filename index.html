@@ -41,6 +41,9 @@
         <button data-example="rom-to-ram">
           <strong>ROM to RAM</strong><small>Copy an addressed word on a clock edge</small>
         </button>
+        <button data-example="raster-controller">
+          <strong>Raster &amp; controller</strong><small>Run a 256 × 240 color-bar generator</small>
+        </button>
         <button data-example="latch">
           <strong>NAND latch</strong><small>Feedback and stored state</small>
         </button>
@@ -81,7 +84,8 @@
             <option value="512">512 Hz</option>
             <option value="1024">1024 Hz</option>
             <option value="2048">2048 Hz</option>
-            <option value="4096">4096 Hz</option></select
+            <option value="4096">4096 Hz</option>
+            <option value="fast">Fast</option></select
           ><i data-icon="down"></i
         ></label>
         <button id="step" class="outline"><i data-icon="step"></i>Step</button
@@ -108,6 +112,10 @@
             aria-label="Find a component"
           /><kbd>/</kbd></label
         >
+        <button id="import-part" class="outline" title="Import a saved circuit. Its named Inputs and Outputs become the part’s pins.">
+          <i data-icon="Subcircuit"></i>Import subcircuit
+        </button>
+        <input id="part-file" type="file" accept=".json,application/json" hidden />
         <div id="palette"></div>
       </aside>
       <section class="sheet" aria-label="Circuit workspace">
@@ -213,6 +221,7 @@
           </div>
           <div id="signals" aria-live="off"></div>
         </section>
+        <section id="runtime-panel" aria-label="Runtime I/O"></section>
         <section class="signal-key">
           <h3>Signal key</h3>
           <div>
@@ -257,6 +266,30 @@
           <button type="button" class="outline">Cancel</button>
           <button type="submit" value="apply" class="primary">Apply</button>
           <button type="submit" value="restart" class="primary" aria-describedby="memory-restart-note" hidden>Restart and apply</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="cartridge-dialog" aria-labelledby="cartridge-title">
+      <form>
+        <h2 id="cartridge-title">Import ROM image</h2>
+        <label for="cartridge-file">Image file</label>
+        <input id="cartridge-file" type="file" aria-describedby="cartridge-format" />
+        <p id="cartridge-format" class="field-note">Choose a raw binary or an iNES 1.0 mapper 0 cartridge (.nes).</p>
+        <p id="cartridge-summary" role="status"></p>
+        <div id="cartridge-targets" hidden>
+          <label id="cartridge-prg-label" for="cartridge-prg">Destination ROM</label>
+          <select id="cartridge-prg"></select>
+          <div id="cartridge-chr-field" hidden>
+            <label id="cartridge-chr-label" for="cartridge-chr">CHR ROM</label>
+            <select id="cartridge-chr"></select>
+          </div>
+          <p class="field-note">Import replaces the initial contents of the selected memories.</p>
+          <p id="cartridge-shared" class="field-note" hidden>Nested targets show their definition path. Importing into a definition changes the initial image for all instances that use it.</p>
+        </div>
+        <p id="cartridge-error" role="alert" hidden></p>
+        <div class="dialog-actions">
+          <button id="cartridge-cancel" type="button" class="outline">Cancel</button>
+          <button id="cartridge-apply" type="submit" class="primary" disabled>Import</button>
         </div>
       </form>
     </dialog>

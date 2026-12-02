@@ -1,6 +1,7 @@
 //! Schedule and commit simultaneous propagation waves, within each requested work budget.
 use crate::circuit::{Circuit, ExtensionType, Kind, WiringTiming};
 use crate::memory::{Sampling, StorageUpdate};
+use crate::observe::Observers;
 use crate::signal::Signal;
 use serde::Serialize;
 use std::borrow::Cow;
@@ -125,6 +126,10 @@ pub(crate) struct Report<'a> {
     status: &'static str,
     evaluated: u32,
     loop_nodes: &'a [String],
+    edges_advanced: u32,
+    frame_ready: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stop_reason: Option<&'static str>,
 }
 
 struct Waves {
@@ -168,6 +173,9 @@ impl Waves {
 pub(crate) struct Engine {
     circuit: Circuit,
     clock: Signal,
+    edge_count: u64,
+    edge_pending: bool,
+    observers: Option<Box<Observers>>,
     levels: Vec<Signal>,
     waves: Waves,
     cursor: usize,
@@ -231,6 +239,9 @@ impl Engine {
             levels: vec![Signal::X; circuit.owners.len()],
             circuit,
             clock: Signal::ZERO,
+            edge_count: 0,
+            edge_pending: false,
+            observers: None,
             waves,
             cursor: 0,
             staged: Vec::new(),
@@ -246,6 +257,7 @@ impl Engine {
     pub(crate) fn edited(&self, circuit: Circuit) -> Self {
         let mut next = Self::new(circuit);
         next.clock = self.clock;
+        next.edge_count = self.edge_count;
         for &i in &next.circuit.clocks {
             next.circuit.nodes[i].source = self.clock;
         }
@@ -312,6 +324,7 @@ impl Engine {
 
     pub(crate) fn toggle_clocks(&mut self) {
         self.clock = self.clock.invert();
+        self.edge_pending = true;
         if self.circuit.clocks.is_empty() {
             return;
         }
@@ -323,7 +336,9 @@ impl Engine {
         }
     }
 
-    pub(crate) fn advance(&mut self, budget: u32) -> Report<'_> {
+    // Charge every node visit, including sources and zero-delay wiring.
+    fn propagate(&mut self, budget: u32) -> (u32, u32) {
+        let mut visited = 0;
         let mut evaluated = 0;
         for _ in 0..budget {
             let wave = if self.waves.wiring.is_empty() {
@@ -334,6 +349,7 @@ impl Engine {
             if wave.is_empty() || !self.loop_nodes.is_empty() {
                 break;
             }
+            visited += 1;
             let i = wave[self.cursor];
             let node = &self.circuit.nodes[i];
             let update = node.evaluate(
@@ -354,18 +370,86 @@ impl Engine {
                 self.commit_wave();
             }
         }
-        let status = if !self.loop_nodes.is_empty() {
+        (visited, evaluated)
+    }
+
+    fn status(&self) -> &'static str {
+        if !self.loop_nodes.is_empty() {
             "oscillating"
         } else if self.waves.frontier.is_empty() && self.waves.wiring.is_empty() {
             "stable"
         } else {
             "running"
-        };
+        }
+    }
+
+    pub(crate) fn run_edges(
+        &mut self,
+        max_edges: u32,
+        mut budget: u32,
+        until_frame: bool,
+    ) -> Report<'_> {
+        let mut edges_advanced = 0;
+        let mut evaluated = 0;
+        let mut stop_reason = None;
+        loop {
+            let (visits, gates) = self.propagate(budget);
+            budget -= visits;
+            evaluated += gates;
+            let status = self.status();
+            if status == "running" {
+                break;
+            }
+            let edge = std::mem::take(&mut self.edge_pending);
+            if edge {
+                self.edge_count += 1;
+                edges_advanced += 1;
+            }
+            if status == "oscillating" {
+                break;
+            }
+            if (edge || visits > 0)
+                && let Some(observers) = &mut self.observers
+            {
+                stop_reason = observers.sample(&self.levels, self.edge_count, edge);
+            }
+            if stop_reason.is_some()
+                || edges_advanced >= max_edges
+                || budget == 0
+                || (until_frame && self.observers.as_ref().is_some_and(|o| o.frame_ready()))
+            {
+                break;
+            }
+            // Even an empty circuit consumes a unit. This bounds slices when
+            // the clock has no fanout and there are zero nodes to evaluate.
+            self.toggle_clocks();
+            budget -= 1;
+        }
         Report {
-            status,
+            status: self.status(),
             evaluated,
             loop_nodes: &self.loop_nodes,
+            edges_advanced,
+            frame_ready: self.observers.as_ref().is_some_and(|o| o.frame_ready()),
+            stop_reason,
         }
+    }
+
+    pub(crate) fn configure_observers(&mut self, json: &str) -> Result<(), String> {
+        self.observers = Observers::configure(json, &self.circuit, &self.levels)?;
+        Ok(())
+    }
+
+    pub(crate) fn take_trace(&mut self) -> String {
+        self.observers
+            .as_mut()
+            .map_or_else(|| "[]".to_owned(), |o| o.take_trace())
+    }
+
+    pub(crate) fn take_frame(&mut self) -> Vec<u8> {
+        self.observers
+            .as_mut()
+            .map_or_else(Vec::new, |o| o.take_frame())
     }
 
     fn commit_wave(&mut self) {

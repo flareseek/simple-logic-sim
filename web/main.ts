@@ -5,18 +5,23 @@ import { icon } from './icons'
 import { memoryDialog, openMemoryEditor } from './memory-editor'
 import { exampleDocument } from './examples'
 import {
-  createWire, defaultComponentProperties, emptyCircuit, kinds, moveComponents, normalizeValue, pinWidths, prepareDocument,
-  rebasePoint, replaceComponent, resizeComponent, rotateComponents, sameWireEndpoints, setGateLocation, topology,
+  createWire, defaultComponentProperties, emptyCircuit, instantiatePart, kinds, moveComponents, normalizeValue, pinWidths, prepareDocument,
+  rebasePoint, replaceComponent, replacePartDefinition, resizeComponent, rotateComponents, sameWireEndpoints, setGateLocation, topology, visibleLoopNodes,
 } from './model'
-import type { Component, CircuitDocument, Endpoint, Kind, Point } from './model'
+import type { Component, CircuitDocument, Endpoint, Kind, PartDefinition, Point } from './model'
 import { Simulation, type Result } from './simulation'
 
 import { DocumentCommands } from './editor/commands'
+import { cartridgeDialog, openRomImporter } from './editor/cartridge'
 import { el, isDeleteShortcut } from './editor/dom'
 import { bindFileControls, downloadCircuit } from './editor/files'
 import { ComponentInspector } from './editor/inspector'
 import { bindDrawers, renderPalette, setDrawer } from './editor/palette'
 import { Playback } from './editor/playback'
+import { RuntimePanel } from './editor/runtime-panel'
+import { observerBindings, readRuntime } from './model/runtime'
+import { bindPartFiles, importCopiedParts, readPartFile } from './editor/subcircuits'
+import { deviceTools, isDeviceTool, portTemplates, type DeviceTool } from './editor/runtime-ports'
 import { SignalMonitor } from './editor/signals'
 
 document.querySelectorAll<HTMLElement>('[data-icon]').forEach((i) => {
@@ -28,10 +33,12 @@ let selected: ReadonlySet<string> = new Set()
 // their position in the command queue, even while a Worker reply is pending.
 let commandSelection = selected
 let selectionVersion = 0
-type ComponentCopy = Pick<CircuitDocument, 'nodes' | 'wires'> & { origin: Point; lastPaste: Point }
+type ComponentCopy = Pick<CircuitDocument, 'nodes' | 'wires' | 'parts'> & { origin: Point; lastPaste: Point }
 let clipboard: ComponentCopy | undefined
 let pendingCopy: Promise<boolean> | undefined
-let tool: 'select' | 'wire' | 'pan' | Kind = 'select'
+let tool: 'select' | 'wire' | 'pan' | Kind | DeviceTool = 'select'
+let selectedPart: PartDefinition | undefined
+let displayedParts: PartDefinition[] | undefined
 let wireSources = new Map<string, Endpoint>()
 const monitor = new SignalMonitor(id => selectNodes(new Set([id])))
 let pendingOpen: CircuitDocument | undefined
@@ -47,6 +54,22 @@ const commands = new DocumentCommands(
 )
 const simulation = new Simulation(error => playback.unavailable(error))
 const playback = new Playback(commands, () => doc, step, notice)
+let controllerBits = '00000000'
+const runtime = new RuntimePanel(() => doc, bindings => commands.edit(async () => {
+  const checked = readRuntime(bindings, new Map(doc.nodes.map(node => [node.id, node])))
+  if (JSON.stringify(checked) === JSON.stringify(doc.runtime)) return
+  const next = { ...doc }
+  if (checked) next.runtime = checked
+  else delete next.runtime
+  await installBindings(next)
+}, 'runtime'), (node, value) => {
+  void commands.inCurrentDocument(async () => {
+    if (doc.runtime?.controller !== node || controllerBits === value) return
+    const result = await simulation.send({ op: 'input', node, value, quiet: playback.fastRunning })
+    controllerBits = value
+    applyResult(result)
+  })
+})
 
 const inspector = new ComponentInspector({
   getDocument: () => doc,
@@ -57,6 +80,22 @@ const inspector = new ComponentInspector({
   resize: setComponentSize,
   rename: renameComponent,
   editMemory,
+  savePart(id) {
+    const part = doc.parts?.find(part => part.id === id)
+    if (part) downloadCircuit(part.circuit)
+  },
+  updatePart(id) { choosePartFile(id) },
+  importRom(id) {
+    void commands.inCurrentDocument(() => {
+      const target = doc.nodes.find(node => node.id === id)
+      if (!target || (target.kind !== 'ROM' && target.kind !== 'Subcircuit') || !selected.has(id)) return
+      const original = doc
+      openRomImporter(original, target, next => commands.edit(async () => {
+        if (doc !== original) throw Error('The circuit changed. Reopen the importer to choose the current targets.')
+        await loadTopology(next)
+      }, 'topology'))
+    })
+  },
   moveGate(id, side) {
     void commands.edit(() => {
       doc = setGateLocation(doc, id, side)
@@ -111,10 +150,12 @@ function travelHistory(direction: -1 | 1, drafts = inspector.captureEdits()) {
     try {
       if (effect === 'topology') {
         await installCircuit(target.doc, 'edit')
+      } else if (effect === 'runtime') {
+        await installBindings(target.doc)
       } else if (typeof effect === 'object') {
         const id = effect.input
         const input = target.doc.nodes.find(n => n.id === id)!
-        const result = await simulation.send({ op: 'input', node: id, value: input.value! })
+        const result = await simulation.send({ op: 'input', node: id, value: doc.runtime?.controller === id ? controllerBits : input.value! })
         // Input history changes the stored value and live signals. Its pins,
         // wire paths and signal monitor rows are already in place.
         doc = target.doc
@@ -163,12 +204,18 @@ const view = new CircuitCanvas(el<HTMLCanvasElement>('schematic'), {
   contextMenu: showCanvasActions,
   resize: setComponentSize,
   place(x, y, kind, tap) {
+    if (isDeviceTool(tool)) {
+      placeRuntimePorts(tool, { x, y })
+      return
+    }
     const type = kind ?? (kinds.includes(tool as Kind) ? (tool as Kind) : undefined)
     if (!type) return
-    const id = newComponentId()
+    const id = newComponentId(), partId = selectedPart?.id
     insertComponents(async () => {
-      const label = type === 'Tunnel' ? '' : availableLabel(type, existingLabels())
-      const n: Component = {
+      const part = type === 'Subcircuit' ? doc.parts?.find(p => p.id === partId) : undefined
+      if (type === 'Subcircuit' && !part) throw Error('Choose a subcircuit from the current library.')
+      const label = type === 'Tunnel' ? '' : availableLabel(part?.circuit.name ?? type, existingLabels())
+      const n: Component = part ? instantiatePart(part, id, { x, y }, label) : {
         id,
         kind: type,
         ...defaultComponentProperties(type),
@@ -232,19 +279,42 @@ const view = new CircuitCanvas(el<HTMLCanvasElement>('schematic'), {
   },
 })
 
-function chooseTool(next: typeof tool) {
+function placeRuntimePorts(device: DeviceTool, point: Point) {
+  insertComponents(async () => {
+    const key = device === 'Add controller' ? 'controller' : 'display'
+    if (doc.runtime?.[key]) throw Error('This device is already connected. Use Runtime I/O to change its signals.')
+    const labels = existingLabels()
+    const nodes = portTemplates(device).map(template => ({ ...template, id: newComponentId(),
+      label: availableLabel(template.label, labels), x: point.x + template.x, y: point.y + template.y,
+    }))
+    const [first, strobe, frame] = nodes
+    const pin = (node: Component) => ({ node: node.id, pin: 0 })
+    const binding = key === 'controller' ? { controller: first.id }
+      : { display: { pixel: pin(first), strobe: pin(strobe), frame: pin(frame) } }
+    await loadTopology({ ...doc, nodes: [...doc.nodes, ...nodes], runtime: { ...doc.runtime, ...binding } })
+    return new Set(nodes.map(n => n.id))
+  })
+}
+
+function chooseTool(next: typeof tool, part?: PartDefinition) {
   tool = next
-  view.setTool(next)
-  document.querySelectorAll<HTMLElement>('[data-tool],[data-kind]').forEach((button) => {
-    const active = (button.dataset.tool ?? button.dataset.kind) === next
+  selectedPart = part
+  if (isDeviceTool(next)) {
+    const templates = portTemplates(next)
+    view.setTool(templates[0].kind, templates)
+  } else view.setTool(next, part && [instantiatePart(part, '', { x: 0, y: 0 })])
+  document.querySelectorAll<HTMLElement>('[data-tool],[data-kind],[data-device]').forEach((button) => {
+    const active = (button.dataset.tool ?? button.dataset.kind ?? button.dataset.device) === next && button.dataset.partId === part?.id
     button.classList.toggle('active', active)
     button.setAttribute('aria-pressed', String(active))
   })
   el('empty').hidden = !!doc.nodes.length || tool !== 'select'
-  if (kinds.includes(next as Kind)) {
-    if (next === 'Tunnel') notice('Click a wire to attach a tunnel, or click the grid to place one.')
+  if (isDeviceTool(next) || kinds.includes(next as Kind)) {
+    if (isDeviceTool(next)) notice(next === 'Add display pins'
+      ? 'Click the grid to place the pixel, pixel strobe and frame sync pins.' : 'Click the grid to place the controller input.')
+    else if (next === 'Tunnel') notice('Click a wire to attach a tunnel, or click the grid to place one.')
     else if (next === 'Probe') notice('Click a wire or output pin to read its signal, or click the grid to place a probe.')
-    else notice('Click the grid to place ' + next + '.')
+    else notice('Click the grid to place ' + (part?.circuit.name ?? next) + '.')
     if (el('library').classList.contains('drawer')) {
       setDrawer(null)
       el('schematic').focus({ preventScroll: true })
@@ -362,6 +432,9 @@ function applyResult(result: Result) {
 }
 
 function displaySimulation(result: Result, redraw = true) {
+  if (result.loopNodes.length && doc.parts?.length)
+    result = { ...result, loopNodes: visibleLoopNodes(doc, result.loopNodes) }
+  runtime.accept(result)
   playback.accept(result)
   if (redraw) view.setValues(monitor.values, result.loopNodes)
   playback.render()
@@ -370,7 +443,7 @@ function displaySimulation(result: Result, redraw = true) {
 
 async function changeValue(n: Component, value: string) {
   if (n.value !== value) {
-    const reply = await simulation.send({ op: 'input', node: n.id, value })
+    const reply = await simulation.send({ op: 'input', node: n.id, value: doc.runtime?.controller === n.id ? controllerBits : value })
     doc = replaceComponent(doc, n, { ...n, value })
     applyResult(reply)
   }
@@ -380,13 +453,28 @@ async function changeValue(n: Component, value: string) {
 // Commit the editor document only after the Worker has prepared and settled
 // its candidate. The old document and simulator survive malformed imports.
 function loadTopology(next: CircuitDocument, mode: 'edit' | 'restart' = 'edit') {
-  const prepared = prepareDocument(next)
+  const prepared = prepareDocument(next, true)
   const checked = prepared.document
   // Internal edits already contain validated positions and routes. Share their
   // records across history and keep the validator's inferred Probe widths.
   checked.nodes = next.nodes.map((node, i) => node.width === checked.nodes[i].width ? node : checked.nodes[i])
+  if (next.parts) checked.parts = next.parts
   checked.wires = next.wires
   return installPreparedCircuit(prepared, mode)
+}
+
+async function installBindings(next: CircuitDocument) {
+  // Changing the controller also restores the released Input's configured value.
+  // Observing different output pins only changes Rust's capture settings.
+  if (doc.runtime?.controller !== next.runtime?.controller || playback.error !== undefined) {
+    await installCircuit(next, 'edit')
+    return
+  }
+  const reply = await simulation.send({ op: 'observe', observers: observerBindings(next.runtime, wireSources) })
+  doc = next
+  runtime.bindDocument(doc)
+  updateDeviceButtons()
+  applyResult(reply)
 }
 
 function installCircuit(document: CircuitDocument, mode: 'initial' | 'edit' | 'restart') {
@@ -398,16 +486,24 @@ async function installPreparedCircuit(
   { document: checked, wireSources: nextWireSources, circuit }: ReturnType<typeof prepareDocument>,
   mode: 'initial' | 'open' | 'edit' | 'restart',
 ) {
+  const controller = checked.runtime?.controller
+  const liveValue = mode === 'edit' && controller === doc.runtime?.controller ? controllerBits : '00000000'
   let result: Result
   try {
-    result = await simulation.send({ op: mode === 'edit' && playback.result ? 'edit' : 'load', circuit })
+    result = await simulation.send({ op: mode === 'edit' && playback.result ? 'edit' : 'load', circuit,
+      observers: observerBindings(checked.runtime, nextWireSources),
+      ...(controller && { liveInput: { node: controller, value: liveValue } }) })
   } catch (error) {
     if (!playback.result && mode === 'open') pendingOpen = checked
     if (!playback.result || mode === 'restart') playback.unavailable(error)
     throw error
   }
   pendingOpen = undefined
-  if (mode !== 'edit') playback.reset()
+  if (mode !== 'edit') {
+    playback.reset()
+    runtime.reset()
+  }
+  controllerBits = liveValue
   if (mode === 'open') {
     commands.generation.closed = { doc, selection: commandSelection }
     monitor.clearRows()
@@ -416,8 +512,10 @@ async function installPreparedCircuit(
     closeCanvasMenu()
     if (fileControls.renameDialog.open) fileControls.renameDialog.close('cancel')
     if (memoryDialog.open) memoryDialog.close()
+    if (cartridgeDialog.open) cartridgeDialog.close()
   }
   doc = checked
+  runtime.bindDocument(doc)
   wireSources = nextWireSources
   // A newly installed simulator reports every output. Render the rows with their settled values.
   monitor.replaceValues(result.changes)
@@ -434,6 +532,15 @@ async function installPreparedCircuit(
 }
 
 function displayDocument(preserveInteraction: boolean) {
+  if (doc.parts !== displayedParts) {
+    displayedParts = doc.parts
+    if (selectedPart) {
+      const part = doc.parts?.find(p => p.id === selectedPart!.id)
+      chooseTool(part ? 'Subcircuit' : 'select', part)
+    }
+    refreshPalette()
+  }
+  updateDeviceButtons()
   view.setCircuit(doc, preserveInteraction, wireSources)
   view.setSelection(selected)
   el('empty').hidden = !!doc.nodes.length || tool !== 'select'
@@ -463,8 +570,8 @@ async function deleteComponents(removing: ReadonlySet<string>) {
   setSelection(new Set([...selected].filter((id) => !removing.has(id))))
 }
 
-async function step(count = 1) {
-  const result = await simulation.send({ op: 'step', edges: count })
+async function step(count: number | 'fast' | 'sync' = 1) {
+  const result = await simulation.send(typeof count === 'number' ? { op: 'step', edges: count } : { op: count })
   applyResult(result)
   return result.edgesAdvanced
 }
@@ -518,7 +625,37 @@ const fileControls = bindFileControls(inspector, {
     })
   },
 })
-el('search').oninput = () => renderPalette(tool, chooseTool)
+const choosePartFile = bindPartFiles((file, replaceId) => {
+  inspector.commitDraft()
+  void commands.edit(async () => {
+    const circuit = await readPartFile(file)
+    if (replaceId) {
+      await loadTopology(replacePartDefinition(doc, replaceId, circuit))
+      notice('Subcircuit definition updated.')
+    } else {
+      const names = new Set(doc.parts?.map(part => part.circuit.name))
+      const part = { id: newComponentId(), circuit: { ...circuit, name: availableLabel(circuit.name.trim() || 'Untitled part', names) } }
+      doc = { ...doc, parts: [...doc.parts ?? [], part] }
+      displayDocument(true)
+      chooseTool('Subcircuit', part)
+    }
+  }, replaceId ? 'topology' : 'layout')
+})
+function updateDeviceButtons() {
+  for (const button of el('palette').querySelectorAll<HTMLButtonElement>('[data-device]')) {
+    const isController = button.dataset.device === 'Add controller'
+    button.disabled = Boolean(isController ? doc.runtime?.controller : doc.runtime?.display)
+    button.title = button.disabled ? 'Already connected. Configure signals in Runtime I/O.'
+      : isController ? 'Place an 8-bit controller input' : 'Place pixel, pixel strobe and frame sync output pins'
+  }
+}
+
+function refreshPalette() {
+  el('component-count').textContent = String(kinds.length - 1 + deviceTools.length + (doc.parts?.length ?? 0))
+  renderPalette(tool, chooseTool, doc.parts, selectedPart?.id)
+  updateDeviceButtons()
+}
+el('search').oninput = refreshPalette
 el('place-input').onclick = () => chooseTool('Input')
 document.querySelectorAll<HTMLElement>('[data-tool]').forEach((button) => {
   button.onclick = () => chooseTool(button.dataset.tool as typeof tool)
@@ -540,7 +677,7 @@ showPinWidths.onchange = () => {
 }
 bindDrawers()
 window.addEventListener('keydown', (event) => {
-  if (event.defaultPrevented || fileControls.renameDialog.open || memoryDialog.open || event.altKey) return
+  if (event.defaultPrevented || document.querySelector('dialog[open]') || event.altKey) return
   const target = event.target as HTMLElement
   if (target.closest('input:not([type="checkbox"]),textarea,[contenteditable="true"]')) return
   // Prefer the printed shortcut on Latin layouts (e.g. QWERTZ). An IME
@@ -652,7 +789,8 @@ function copySelection() {
       origin.x = Math.min(origin.x, n.x)
       origin.y = Math.min(origin.y, n.y)
     }
-    clipboard = { nodes, wires, origin, lastPaste: origin }
+    const usedParts = new Set(nodes.map(n => n.partId))
+    clipboard = { nodes, wires, parts: source.parts?.filter(p => usedParts.has(p.id)), origin, lastPaste: origin }
     notice(nodes.length === 1 ? 'Component copied.' : nodes.length + ' components copied.')
   })
   pendingCopy = request
@@ -677,7 +815,8 @@ function pasteSelection(at?: Point) {
       from: { ...w.from, node: copies.get(w.from.node)! }, to: { ...w.to, node: copies.get(w.to.node)! },
       points: w.points.map(place),
     }))
-    await loadTopology({ ...doc, nodes: [...doc.nodes, ...nodes], wires: [...doc.wires, ...wires] })
+    const shared = importCopiedParts(doc, nodes, contents.parts ?? [], newComponentId)
+    await loadTopology({ ...shared.doc, nodes: [...doc.nodes, ...shared.nodes], wires: [...doc.wires, ...wires] })
     contents.lastPaste = target
     return new Set(copies.values())
   })
@@ -726,8 +865,7 @@ el('undo').title = 'Undo (' + modKey + 'Z)'
 el('redo').title = 'Redo (' + modKey + 'Shift+Z)'
 el('rotate').onclick = event => rotateSelection(event.shiftKey ? -90 : 90)
 updateEditControls()
-el('component-count').textContent = String(kinds.length)
-renderPalette(tool, chooseTool)
+refreshPalette()
 playback.render()
 renderProperties()
 monitor.render(doc)

@@ -1,0 +1,71 @@
+<div class="runtime-heading">
+  <h3>Runtime I/O</h3>
+  <button type="button" id="runtime-setup" class="runtime-link">Configure</button>
+</div>
+<div id="runtime-surface" hidden>
+  <canvas id="runtime-display" width="256" height="240" aria-label="256 by 240 pixel output" hidden></canvas>
+  <div id="runtime-controller" hidden>
+    <button type="button" id="controller-input" class="outline" aria-describedby="controller-keys">Focus controller</button>
+    <output id="controller-byte" aria-label="Controller input bits">00000000</output>
+    <p id="controller-keys">X = A · Z = B · Shift = Select · Enter = Start · Arrows = D-pad</p>
+  </div>
+</div>
+<p id="runtime-stop-reason" role="status" hidden></p>
+<div id="runtime-bus" hidden>
+  <h4>Bus trace</h4>
+  <div class="trace-scroll" tabindex="0" aria-label="Recent bus transactions">
+    <table><thead><tr><th>Edge</th><th>Address</th><th>Data</th><th>R/W</th></tr></thead><tbody id="bus-trace"></tbody></table>
+  </div>
+</div>
+<dialog id="runtime-dialog" aria-labelledby="runtime-title">
+  <form>
+    <h2 id="runtime-title">Runtime I/O</h2>
+    <label id="runtime-filter-label" hidden>Find signals
+      <input id="runtime-filter" type="search" placeholder="Component label or ID" autocomplete="off" aria-describedby="runtime-filter-count">
+      <span id="runtime-filter-count" class="runtime-hint"></span>
+    </label>
+    <div class="runtime-group">
+      <label class="runtime-switch"><input type="checkbox" id="display-enabled">Pixel display</label>
+      <div id="display-fields" class="runtime-fields" hidden>
+        <label>Pixel data<select id="display-pixel"></select></label>
+        <label>Pixel strobe ↑<select id="display-strobe"></select></label>
+        <label>Frame sync ↑<select id="display-frame"></select></label>
+        <p class="runtime-hint">256 × 240, row by row. Frame sync presents the previous frame.</p>
+      </div>
+    </div>
+    <div class="runtime-group">
+      <label class="runtime-switch"><input type="checkbox" id="bus-enabled">Bus trace</label>
+      <div id="bus-fields" class="runtime-fields" hidden>
+        <label>Address bus<select id="bus-address"></select></label>
+        <label>Data bus<select id="bus-data"></select></label>
+        <label>Read / write<select id="bus-rw"></select></label>
+        <label>Sample strobe<select id="bus-strobe"></select></label>
+        <label>Strobe edge<select id="bus-edge"><option value="rising">Rising</option><option value="falling">Falling</option></select></label>
+        <p class="runtime-hint">High selects a read. Low selects a write. The trace keeps the latest 256 transactions.</p>
+        <label class="runtime-switch runtime-wide"><input type="checkbox" id="break-enabled">Pause on bus access</label>
+        <div id="break-fields" class="runtime-fields runtime-wide" hidden>
+          <label>Break address<input id="break-address" placeholder="0x8000" autocomplete="off" spellcheck="false"></label>
+          <label>Access<select id="break-rw"><option value="">Read or write</option><option value="read">Read</option><option value="write">Write</option></select></label>
+          <label>Data match (optional)<input id="break-data" placeholder="Any value" autocomplete="off" spellcheck="false"></label>
+        </div>
+      </div>
+    </div>
+    <div class="runtime-group">
+      <label class="runtime-switch"><input type="checkbox" id="trigger-enabled">Pause on signal</label>
+      <div id="trigger-fields" class="runtime-fields" hidden>
+        <label>Trigger signal<select id="trigger-signal"></select></label>
+        <label>Transition<select id="trigger-edge"><option value="rising">Rising edge</option><option value="falling">Falling edge</option><option value="change">Any change</option></select></label>
+        <label>New value (optional)<input id="trigger-value" placeholder="Any value" autocomplete="off" spellcheck="false"></label>
+        <p class="runtime-hint">A value matches the settled signal exactly, including X and Z.</p>
+      </div>
+    </div>
+    <label for="controller-binding" class="runtime-controller-label">Controller input</label>
+    <select id="controller-binding" aria-describedby="controller-help"></select>
+    <p id="controller-help" class="runtime-hint">Choose an 8-bit Input for keyboard or standard gamepad controls.</p>
+    <p id="runtime-error" role="alert" hidden></p>
+    <div class="dialog-actions">
+      <button type="button" id="runtime-cancel" class="outline">Cancel</button>
+      <button type="submit" id="runtime-apply" class="primary">Apply</button>
+    </div>
+  </form>
+</dialog>

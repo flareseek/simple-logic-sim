@@ -5,6 +5,7 @@ mod arithmetic;
 mod circuit;
 mod engine;
 mod memory;
+mod observe;
 mod signal;
 
 use circuit::Circuit;
@@ -47,7 +48,37 @@ impl Simulator {
 
     /// Returns status, logic-gate evaluations in this slice, and loop member IDs.
     pub fn advance(&mut self, budget: u32) -> String {
-        serde_json::to_string(&self.engine.advance(budget)).unwrap()
+        self.run_edges(0, budget)
+    }
+
+    /// Settle pending inputs or a previously started edge, then toggle at most
+    /// max_edges in total. Each node visit and each new edge costs one work
+    /// unit. A slice may return mid-wave and resumes on the next call. Passing
+    /// zero edges drains the current work without starting another edge.
+    pub fn run_edges(&mut self, max_edges: u32, work_budget: u32) -> String {
+        serde_json::to_string(&self.engine.run_edges(max_edges, work_budget, false)).unwrap()
+    }
+
+    /// Also return at the first completed raster frame so the host can pace playback.
+    pub fn run_to_frame(&mut self, max_edges: u32, work_budget: u32) -> String {
+        serde_json::to_string(&self.engine.run_edges(max_edges, work_budget, true)).unwrap()
+    }
+
+    /// Compile signal references against this topology and baseline their
+    /// current levels. Replacing a configuration starts a fresh capture.
+    pub fn configure_observers(&mut self, configuration: &str) -> Result<(), String> {
+        self.engine.configure_observers(configuration)
+    }
+
+    /// Drain up to 256 transactions, oldest first. All bus values are binary
+    /// strings so unknowns, floating bits and wide addresses survive transport.
+    pub fn take_trace(&mut self) -> String {
+        self.engine.take_trace()
+    }
+
+    /// Latest completed 256×240 RGBA frame, or an empty buffer.
+    pub fn take_frame(&mut self) -> Vec<u8> {
+        self.engine.take_frame()
     }
 
     /// Returns the latest output pin values of every node changed since the

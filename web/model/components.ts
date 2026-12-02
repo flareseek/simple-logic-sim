@@ -1,3 +1,4 @@
+import type { RuntimeBindings } from './runtime.ts'
 export const arithmeticKinds = ['Adder', 'Subtractor', 'Multiplier', 'Divider', 'Negator', 'Comparator', 'Shifter', 'Absolute'] as const
 export type ArithmeticKind = (typeof arithmeticKinds)[number]
 export const kinds = [
@@ -29,6 +30,7 @@ export const kinds = [
   'Register',
   'RAM',
   'ROM',
+  'Subcircuit',
 ] as const
 export type Kind = (typeof kinds)[number]
 
@@ -63,7 +65,19 @@ export type PinSide = 'in' | 'out'
 export type WireSource = Endpoint & { side?: 'in' }
 export type WireTarget = Endpoint & { side?: 'out' }
 
+export interface PartDefinition {
+  id: string
+  circuit: CircuitDocument
+}
+
+export type PartPorts = Record<PinSide, Pick<Component, 'id' | 'label' | 'width'>[]>
+// Derived from the embedded definition. Object spreads preserve the binding in edits,
+// while JSON stores only the part ID and one copy of the circuit in the library.
+export const partPorts = Symbol('subcircuit ports')
+
 export interface Component extends Point {
+  partId?: string
+  [partPorts]?: PartPorts
   id: string
   kind: Kind
   width: number
@@ -92,10 +106,12 @@ export interface Wire {
 }
 
 export interface CircuitDocument {
+  runtime?: RuntimeBindings
   version: 1
   name: string
   nodes: Component[]
   wires: Wire[]
+  parts?: PartDefinition[]
 }
 
 export const MIN_SIZE_PERCENT = 50
@@ -174,6 +190,7 @@ export function hasBusBitPins(kind: Kind, side: 'from' | 'to'): boolean {
 
 export function pinWidths(node: Component, side: 'from' | 'to'): number[] {
   const { kind, width } = node
+  if (kind === 'Subcircuit') return (node[partPorts]?.[side === 'from' ? 'out' : 'in'] ?? []).map(port => port.width)
   if (hasBusBitPins(kind, side)) return Array(width).fill(1)
   switch (kind) {
     case 'Adder':

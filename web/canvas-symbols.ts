@@ -1,6 +1,6 @@
-import { BIT_EXTENDER_DEFAULTS, componentScale, isArithmetic, plexerChannelCount, propertyDefaults, type ArithmeticKind, type Component, type Point, type Rotation } from './model'
+import { BIT_EXTENDER_DEFAULTS, componentScale, partPorts, isArithmetic, plexerChannelCount, propertyDefaults, type ArithmeticKind, type Component, type Point, type Rotation } from './model'
 import {
-  ARITHMETIC_HALF_WIDTH, baseBodyHeight, flipLabelSide, hasArithmeticAuxPins, isMemory, isPlexer, LED_PIN_SIDE, LED_SIDE, MEMORY_HALF_WIDTH, PIN_SIDE, pinOffsetX, pinWidthLabel, rotateOffset, selectionHalfHeight, selectionHalfWidth, TRANSISTOR_PIN_OFFSET, tunnelLabel, tunnelShape, verticalPins, type Pin,
+  ARITHMETIC_HALF_WIDTH, SUBCIRCUIT_HALF_WIDTH, baseBodyHeight, flipLabelSide, hasArithmeticAuxPins, isMemory, isPlexer, LED_PIN_SIDE, LED_SIDE, MEMORY_HALF_WIDTH, PIN_SIDE, pinOffsetX, pinWidthLabel, rotateOffset, selectionHalfHeight, selectionHalfWidth, TRANSISTOR_PIN_OFFSET, tunnelLabel, tunnelShape, verticalPins, type Pin,
 } from './canvas-geometry'
 
 const INK = '#2c4241',
@@ -362,6 +362,25 @@ function memory(ctx: CanvasRenderingContext2D, node: Component, nodePins: Pin[])
   }
 }
 
+function subcircuit(ctx: CanvasRenderingContext2D, node: Component, pins: Pin[]) {
+  const half = SUBCIRCUIT_HALF_WIDTH, height = baseBodyHeight(node)
+  ctx.fillStyle = '#edf4f1'
+  ctx.fillRect(-half, -height / 2, 2 * half, height)
+  ctx.strokeRect(-half, -height / 2, 2 * half, height)
+  if (node.rotation) ctx.rotate(-node.rotation * Math.PI / 180)
+  ctx.font = '500 10px ' + MONO
+  ctx.fillStyle = INK
+  ctx.textBaseline = 'middle'
+  const scale = componentScale(node)
+  for (const pin of pins) {
+    const inward = rotateOffset({ x: pin.side === 'in' ? 1 : -1, y: 0 }, node.rotation)
+    ctx.textAlign = inward.x > 0 ? 'left' : inward.x < 0 ? 'right' : 'center'
+    ctx.fillText(node[partPorts]?.[pin.side][pin.pin].label ?? '',
+      (pin.x - node.x) / scale + inward.x * 18, (pin.y - node.y) / scale + inward.y * 21,
+      inward.x ? half - 9 : 21)
+  }
+}
+
 function wideBusText(bits: string): string {
   const digits: string[] = []
   for (let end = bits.length; end > 0; end -= 4) {
@@ -579,6 +598,7 @@ export function drawNode(
   const isTerminal = node.kind === 'Input' || node.kind === 'Output' || node.kind === 'Clock' || node.kind === 'Probe'
   const isBus = node.kind === 'Splitter' || node.kind === 'Joiner'
   if (isTerminal) terminal(ctx, node)
+  else if (node.kind === 'Subcircuit') subcircuit(ctx, node, nodePins)
   else if (isBus) bus(ctx, node)
   else if (node.kind === 'Transistor') transistor(ctx, node)
   else if (node.kind === 'Bit Extender') bitExtender(ctx, node)
@@ -634,7 +654,7 @@ export function drawNode(
     if (pin.side === 'out' && node.kind !== 'Input' && node.kind !== 'Clock') {
       const left = pin.rotation === 180
       const y = pin.rotation === 90 ? py + 8 : py - 8
-      readout(ctx, val, px + (left ? -5 : 5), y, left ? 'right' : 'left', pin.rotation, caption, node.kind === 'Demultiplexer' || auxiliary)
+      readout(ctx, val, px + (left ? -5 : 5), y, left ? 'right' : 'left', pin.rotation, caption, node.kind === 'Demultiplexer' || node.kind === 'Subcircuit' || auxiliary)
     }
   }
   ctx.restore()
