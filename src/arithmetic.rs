@@ -67,7 +67,7 @@ pub(crate) fn add_with_carries(
     carry: Signal,
     width: u8,
 ) -> (Signal, Signal, u128) {
-    let mask = Signal::zero(width).known;
+    let mask = Signal::width_mask(width);
     let sum = |a: u128, b: u128, c: u128| {
         let (ab, carry1) = a.overflowing_add(b);
         let (abc, carry2) = ab.overflowing_add(c);
@@ -118,7 +118,7 @@ fn absolute(a: Signal, width: u8) -> Signal {
 }
 
 fn multiply(a: Signal, b: Signal, carry: Signal, width: u8) -> (Signal, Signal) {
-    let mask = Signal::zero(width).known;
+    let mask = Signal::width_mask(width);
     if a.known == mask && b.known == mask && carry.known == mask {
         let (low, high) = a.bits.carrying_mul(b.bits, carry.bits);
         let upper = if width == 128 {
@@ -143,7 +143,7 @@ fn multiply(a: Signal, b: Signal, carry: Signal, width: u8) -> (Signal, Signal) 
 }
 
 fn partial_product(a: Signal, b: Signal, carry: Signal, width: u8) -> (Signal, Signal) {
-    let mask = Signal::zero(width).known;
+    let mask = Signal::width_mask(width);
     // Add only the partial products that can be nonzero. With an unknown
     // multiplier bit, a zero in the shifted multiplicand is still known zero.
     let mut total = carry.logic_value();
@@ -217,18 +217,44 @@ fn divide(low: Signal, divisor: Signal, upper: Signal, width: u8) -> (Signal, Si
         let varying = u128::BITS - (min ^ max).leading_zeros();
         word(min, mask & u128::MAX.checked_shl(varying).unwrap_or(0))
     };
-    let possible_remainders = range(0, max_d - 1);
+    // R = N - Q*D shares N's low bits wherever every divisor is divisible by
+    // the same power of two. A possible zero divisor also permits R = 0.
+    let low_mask = (1u128 << max_d.trailing_zeros()) - 1;
+    let known_low = low_mask
+        & if divisor.ones() == 0 {
+            low.zeros()
+        } else {
+            low.known
+        };
+    let remainder_range = |min, max| {
+        let bounds = range(min, max);
+        word(
+            bounds.bits | (low.bits & known_low),
+            bounds.known | known_low,
+        )
+    };
+    let possible_remainders = remainder_range(0, max_d - 1);
+    let unknown_bits = [low, divisor, upper]
+        .iter()
+        .map(|s| (mask & !s.known).count_ones())
+        .sum::<u32>();
     // These are the upper quotient words at the two extremes. A change can
     // wrap the low quotient word through zero, destroying its common prefix.
-    if min_upper / max_d != max_upper / min_d {
+    if unknown_bits > 1 && min_upper / max_d != max_upper / min_d {
         return (Signal::X, possible_remainders);
     }
     let (min_q, min_r) = divide_words(low.ones(), max_d, min_upper, width);
     let (max_q, max_r) = divide_words(max_low, min_d, max_upper, width);
+    // With a single uncertain bit these endpoints are the only two results,
+    // even when the low quotient word wraps between them.
+    if unknown_bits == 1 {
+        let agreement = |a, b| word(a, mask).consensus(word(b, mask));
+        return (agreement(min_q, max_q), agreement(min_r, max_r));
+    }
     // When the full quotient is fixed, N - Q*D increases with the dividend
     // and decreases with the divisor. The same endpoints bound the remainder.
     let remainder = if min_q == max_q {
-        range(min_r, max_r)
+        remainder_range(min_r, max_r)
     } else {
         possible_remainders
     };
@@ -255,7 +281,7 @@ fn divide_words(low: u128, d: u128, upper: u128, width: u8) -> (u128, u128) {
 }
 
 fn compare(a: Signal, b: Signal, width: u8, signed: bool) -> [Signal; 3] {
-    let mask = Signal::zero(width).known;
+    let mask = Signal::width_mask(width);
     // Flipping the sign bit maps two's-complement order to unsigned order.
     let sign = if signed { 1u128 << (width - 1) } else { 0 };
     let bounds = |s: Signal| {
@@ -281,7 +307,7 @@ pub(crate) fn distance_width(width: u8) -> u8 {
 }
 
 pub(crate) fn shift(a: Signal, distance: Signal, width: u8, mode: ShiftType) -> Signal {
-    let mask = Signal::zero(width).known;
+    let mask = Signal::width_mask(width);
     let source = a.logic_value();
     let result = |distance: u32| {
         let rotate = distance % u32::from(width);
@@ -305,7 +331,7 @@ pub(crate) fn shift(a: Signal, distance: Signal, width: u8, mode: ShiftType) -> 
         word(low, mask & !(low ^ high))
     };
     // The distance bus has at most seven bits for a 128-bit data input.
-    let distance_mask = Signal::zero(distance_width(width)).known;
+    let distance_mask = Signal::width_mask(distance_width(width));
     let missing = (distance_mask & !distance.known) as u32;
     let base = (distance_mask & distance.ones()) as u32;
     let mut out = result(base);
@@ -414,7 +440,7 @@ mod tests {
             parse("1")
         );
         for width in [1, 7, 63, 64, 65, 100, 127, 128] {
-            let max = Signal::zero(width).known;
+            let max = Signal::width_mask(width);
             let x = bits(max - 1, width);
             let y = bits(max, width);
             let carry = bits(1, width);
@@ -456,6 +482,26 @@ mod tests {
     }
 
     #[test]
+    fn even_divisors_preserve_low_dividend_bits_in_the_remainder() {
+        for (low, divisor, upper, remainder) in [
+            // The possible odd dividends leave remainders 1, 3 or 5.
+            ("XXX1", "0110", "0000", "0XX1"),
+            // Both 17 and 21 have quotient 1 and leave 5 or 9.
+            ("0X01", "1100", "0001", "XX01"),
+            // Both 8 and 12 are multiples of four, even when the quotient wraps.
+            ("XX01", "1Z00", "XXXX", "XX01"),
+            // Zero is treated as one, so a possible zero divisor can give remainder 0.
+            ("XX01", "0X00", "XXXX", "000X"),
+        ] {
+            assert_eq!(
+                divide(parse(low), parse(divisor), parse(upper), 4).1,
+                parse(remainder),
+                "{upper}:{low} / {divisor}"
+            );
+        }
+    }
+
+    #[test]
     fn division_preserves_bits_independent_of_unknown_inputs() {
         assert_eq!(
             divide(parse("1010XXZZ"), parse("00010000"), parse("XXXXZ101"), 8),
@@ -474,6 +520,39 @@ mod tests {
             divide(low, bits(1 << 127, 128), bits(1, 128), 128),
             (word(2, u128::MAX ^ 1), word(0, (1 << 127) | 1))
         );
+    }
+
+    #[test]
+    fn division_with_one_uncertain_bit_keeps_every_agreeing_output_bit() {
+        // Dividing 15 by either zero (treated as one) or eight gives 15 or 1.
+        assert_eq!(
+            divide(parse("1111"), parse("Z000"), parse("0000"), 4),
+            (parse("XXX1"), parse("0XXX"))
+        );
+        // Enumerate the two concrete outcomes independently for each possible
+        // uncertain bit in the lower word, divisor, or upper word.
+        for operands in 0u32..512 {
+            let result = |v: u32| {
+                let numerator = ((v >> 6) << 3) | (v & 7);
+                let divisor = ((v >> 3) & 7).max(1);
+                [numerator / divisor, numerator % divisor].map(|x| bits(x.into(), 3))
+            };
+            for bit in 0..9 {
+                if operands & (1 << bit) != 0 {
+                    continue;
+                }
+                let [mut low, mut divisor, mut upper] =
+                    [operands, operands >> 3, operands >> 6].map(|v| bits(v.into(), 3));
+                [&mut low, &mut divisor, &mut upper][bit / 3].known &= !(1 << (bit % 3));
+                let first = result(operands);
+                let second = result(operands | (1 << bit));
+                assert_eq!(
+                    divide(low, divisor, upper, 3),
+                    (first[0].consensus(second[0]), first[1].consensus(second[1])),
+                    "operands {operands:09b}, unknown bit {bit}"
+                );
+            }
+        }
     }
 
     #[test]

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { pinPosition, withBrowser } from './browser-session.mjs';
+import { workbench } from './workbench.mjs';
 import latch from '../examples/d-latch.logic.json' with { type: 'json' };
 
 const probe = { id: 'probe', kind: 'Output', label: 'Extra probe', width: 1, x: 516, y: 564 };
@@ -7,6 +8,7 @@ const legacy = { ...latch, nodes: [...latch.nodes, probe] };
 const findProbe = doc => doc.nodes.find(n => n.id === probe.id);
 
 await withBrowser(async (page, _version, origin) => {
+  const { save, screenPoint: screen, uploadCircuit } = workbench(page);
   page.setDefaultTimeout(5000);
   await page.setViewportSize({ width: 1800, height: 1080 });
   await page.goto(origin);
@@ -14,24 +16,9 @@ await withBrowser(async (page, _version, origin) => {
   const signal = (id, value) => page.locator('[data-signal="' + id + '"]').getByText(value, { exact: true }).waitFor();
   const tool = name => page.locator('[data-tool="' + name + '"]').click();
   async function open(doc) {
-    await page.locator('#file').setInputFiles({
-      name: 'latch.logic.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(doc)),
-    });
+    await uploadCircuit(doc, 'latch.logic.json');
     await page.locator('#counts').getByText(doc.nodes.length + ' components · ' + doc.wires.length + ' wires',
       { exact: true }).waitFor();
-  }
-  async function save() {
-    const [download] = await Promise.all([page.waitForEvent('download'), page.locator('#save').click()]);
-    const chunks = [];
-    for await (const chunk of await download.createReadStream()) chunks.push(chunk);
-    return JSON.parse(Buffer.concat(chunks));
-  }
-  async function screen(x, y) {
-    return page.locator('#schematic').evaluate((canvas, point) => {
-      const pixel = canvas.getContext('2d').getTransform().transformPoint(point);
-      const bounds = canvas.getBoundingClientRect();
-      return [bounds.left + pixel.x * bounds.width / canvas.width, bounds.top + pixel.y * bounds.height / canvas.height];
-    }, { x, y });
   }
   const click = async (x, y) => page.mouse.click(...await screen(x, y));
   async function held() {

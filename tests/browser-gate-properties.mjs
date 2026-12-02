@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { withBrowser } from './browser-session.mjs';
+import { pinPosition, withBrowser } from './browser-session.mjs';
+import { workbench } from './workbench.mjs';
 
 // Version 1 files written before configurable gates omit inputCount.
 const gate = { id: 'gate', kind: 'AND', label: 'AND', width: 1, x: 384, y: 240 };
@@ -11,12 +12,12 @@ const sources = ['1101', '1011', 'X111', '0111'].map((value, i) => ({
 const legacy = { version: 1, name: 'Gate properties', nodes: [...sources, gate, probe], wires: [] };
 
 await withBrowser(async (page, _version, origin) => {
+  const { canvas, click, save, uploadCircuit } = workbench(page);
   page.setDefaultTimeout(5000);
   await page.setViewportSize({ width: 1600, height: 960 });
   await page.goto(origin);
   const bits = page.getByLabel('Data Bits', { exact: true });
   const inputs = page.getByLabel('Number of Inputs', { exact: true });
-  const canvas = page.locator('#schematic');
   const output = value => page.locator('[data-signal="q"]').getByText(value, { exact: true }).waitFor();
   const tool = name => page.locator('[data-tool="' + name + '"]').click();
 
@@ -32,32 +33,17 @@ await withBrowser(async (page, _version, origin) => {
   }
 
   async function open(doc) {
-    await page.locator('#file').setInputFiles({
-      name: 'gate.logic.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(doc)),
-    });
+    await uploadCircuit(doc, 'gate.logic.json');
     await page.locator('#project-title').getByText(doc.name, { exact: true }).waitFor();
     await page.locator('#counts').getByText(doc.nodes.length + ' components · ' + doc.wires.length + ' wires', { exact: true }).waitFor();
-  }
-  async function save() {
-    const [download] = await Promise.all([page.waitForEvent('download'), page.locator('#save').click()]);
-    const chunks = [];
-    for await (const chunk of await download.createReadStream()) chunks.push(chunk);
-    return JSON.parse(Buffer.concat(chunks));
   }
   async function edit(field, value) {
     await field.fill(String(value));
     await field.press('Enter');
   }
   async function clickNode(node, side, pin) {
-    const position = await canvas.evaluate(async (canvas, { node, side, pin }) => {
-      const { pins } = await import('/web/canvas-geometry.ts');
-      const point = side ? pins(node).find(p => p.side === side && p.pin === pin) : node;
-      if (!point) throw Error(node.label + ' has no ' + side + ' pin ' + pin);
-      const pixel = canvas.getContext('2d').getTransform().transformPoint(point);
-      const bounds = canvas.getBoundingClientRect();
-      return { x: pixel.x * bounds.width / canvas.width, y: pixel.y * bounds.height / canvas.height };
-    }, { node, side, pin });
-    await canvas.click({ position });
+    const point = side ? pinPosition(node, side, pin) : [node.x, node.y];
+    await click(...point);
   }
   async function selectGate() {
     await tool('select');

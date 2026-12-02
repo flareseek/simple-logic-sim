@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { pinPosition, withBrowser } from './browser-session.mjs';
+import { workbench } from './workbench.mjs';
 
 const node = (id, kind, x, y, width = 1, props = {}) => ({ id, kind, label: id, width, x, y, ...props });
 const address = node('Address', 'Input', 96, 120, 2, { value: '00' });
@@ -9,6 +10,7 @@ const read = node('Read', 'Probe', 816, 216);
 const documentWith = (name, nodes) => ({ version: 1, name, nodes, wires: [] });
 
 await withBrowser(async (page, _version, origin) => {
+  const { click, save, uploadCircuit } = workbench(page);
   await page.setViewportSize({ width: 1600, height: 960 });
   page.setDefaultTimeout(5000);
   await page.goto(origin);
@@ -18,31 +20,17 @@ await withBrowser(async (page, _version, origin) => {
   const field = name => page.getByLabel(name, { exact: true });
   const signal = (id, value) => page.locator('[data-signal="' + id + '"]').getByText(value, { exact: true }).waitFor();
   const step = () => page.locator('#step').click();
-  const canvas = page.locator('#schematic');
   let componentCount = 0, wireCount = 0;
   function counts() {
     return page.locator('#counts').getByText(componentCount + ' components · ' + wireCount +
       (wireCount === 1 ? ' wire' : ' wires'), { exact: true }).waitFor();
   }
   async function open(doc) {
-    await page.locator('#file').setInputFiles({ name: 'memory.logic.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(doc)) });
+    await uploadCircuit(doc, 'memory.logic.json');
     componentCount = doc.nodes.length;
     wireCount = doc.wires.length;
     await page.locator('#project-title').getByText(doc.name, { exact: true }).waitFor();
     await counts();
-  }
-  async function save() {
-    const [dl] = await Promise.all([page.waitForEvent('download'), page.locator('#save').click()]);
-    const chunks = [];
-    for await (const chunk of await dl.createReadStream()) chunks.push(chunk);
-    return JSON.parse(Buffer.concat(chunks));
-  }
-  async function click(x, y) {
-    const position = await canvas.evaluate((c, p) => {
-      const px = c.getContext('2d').getTransform().transformPoint(p), box = c.getBoundingClientRect();
-      return { x: px.x * box.width / c.width, y: px.y * box.height / c.height };
-    }, { x, y });
-    await canvas.click({ position });
   }
   async function place(kind, x, y) {
     await memory.getByRole('button', { name: kind, exact: true }).click();

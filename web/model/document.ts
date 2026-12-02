@@ -1,0 +1,142 @@
+import {
+  BIT_EXTENDER_DEFAULTS, extensionTypes, flipFlopTypes, hasMemoryContents, kinds, MAX_DATA_BITS,
+  MAX_GATE_INPUTS, MEMORY_DEFAULTS, propertyDefaults, shiftTypes, supportsInputCount, supportsSelectBits,
+  TRANSISTOR_DEFAULTS, type CircuitDocument, type Component, type Endpoint,
+} from './components.ts'
+import { checkedContents } from './memory.ts'
+import { compileTopology } from './topology.ts'
+import {
+  checkAddressBits, checkDataWidth, checkGateLocation, checkSelectBits, checkSizePercent,
+  checkTransistorType, integerInRange, isOneOf, isRecord, readPoint,
+} from './validation.ts'
+import { checkWires, parseWire } from './wiring.ts'
+
+function readComponent(raw: unknown, existingNodes: ReadonlyMap<string, Component>): Component {
+  if (!isRecord(raw) || typeof raw.id !== 'string' || !raw.id.trim() || existingNodes.has(raw.id))
+    throw Error('Component IDs must be unique, nonempty strings.')
+  if (!isOneOf(kinds, raw.kind) || typeof raw.label !== 'string')
+    throw Error('Invalid component kind or label.')
+  const { kind, width } = raw
+  checkDataWidth(width)
+  if ((kind === 'Clock' || kind === 'LED' || kind === 'Flip-Flop' || kind === 'Decoder') && width !== 1)
+    throw Error(`${kind} has a fixed width of 1 bit.`)
+  const { x, y } = readPoint(raw)
+  const node: Component = { id: raw.id, kind, width, label: raw.label, x, y }
+  if (kind === 'Comparator') {
+    const { numericType = propertyDefaults.numericType } = raw
+    if (numericType !== 'unsigned' && numericType !== 'signed') throw Error('Numeric Type must be Unsigned or Signed.')
+    node.numericType = numericType
+  } else if (raw.numericType !== undefined) {
+    throw Error('Numeric Type applies only to a Comparator.')
+  }
+  if (kind === 'Shifter') {
+    const { shiftType = propertyDefaults.shiftType } = raw
+    if (!isOneOf(shiftTypes, shiftType)) throw Error('Invalid Shift Type.')
+    node.shiftType = shiftType
+  } else if (raw.shiftType !== undefined) {
+    throw Error('Shift Type applies only to a Shifter.')
+  }
+  if (supportsSelectBits(kind)) {
+    const { selectBits = propertyDefaults.selectBits } = raw
+    checkSelectBits(selectBits)
+    node.selectBits = selectBits
+  } else if (raw.selectBits !== undefined) {
+    throw Error('Select Bits can be set on a Multiplexer, Demultiplexer or Decoder.')
+  }
+  if (kind === 'Bit Selector') {
+    const { outputBits = propertyDefaults.outputBits } = raw
+    checkDataWidth(outputBits)
+    node.outputBits = outputBits
+  } else if (raw.outputBits !== undefined) {
+    throw Error(`Unexpected Output Bits property on ${kind}.`)
+  }
+  if (kind === 'Bit Extender') {
+    const { inputWidth = BIT_EXTENDER_DEFAULTS.inputWidth, extensionType = BIT_EXTENDER_DEFAULTS.extensionType } = raw
+    if (!integerInRange(inputWidth, 1, MAX_DATA_BITS))
+      throw Error(`Input Bits must be an integer from 1 to ${MAX_DATA_BITS}.`)
+    if (!isOneOf(extensionTypes, extensionType))
+      throw Error('Invalid Bit Extender extension type. Choose Zero, One, Sign, or Input.')
+    node.inputWidth = inputWidth
+    node.extensionType = extensionType
+  } else if (raw.inputWidth !== undefined || raw.extensionType !== undefined) {
+    throw Error('Input Bits and Extension Type apply only to a Bit Extender.')
+  }
+  if (kind === 'Transistor') {
+    const { transistorType = TRANSISTOR_DEFAULTS.transistorType, gateLocation = TRANSISTOR_DEFAULTS.gateLocation } = raw
+    checkTransistorType(transistorType)
+    checkGateLocation(gateLocation)
+    node.transistorType = transistorType
+    node.gateLocation = gateLocation
+  } else if (raw.transistorType !== undefined || raw.gateLocation !== undefined) {
+    throw Error('Transistor Type and Gate Location apply only to a transistor.')
+  }
+  if (kind === 'Flip-Flop') {
+    const { flipFlopType = propertyDefaults.flipFlopType } = raw
+    if (!isOneOf(flipFlopTypes, flipFlopType)) throw Error('Choose a D, T, JK or SR flip-flop.')
+    node.flipFlopType = flipFlopType
+  } else if (raw.flipFlopType !== undefined) {
+    throw Error('Flip-Flop Type applies only to flip-flops.')
+  }
+  if (hasMemoryContents(kind)) {
+    const { addressBits = MEMORY_DEFAULTS.addressBits } = raw
+    checkAddressBits(addressBits)
+    node.addressBits = addressBits
+    if (raw.contents !== undefined) node.contents = checkedContents(raw.contents, width, addressBits)
+  } else if (raw.addressBits !== undefined || raw.contents !== undefined) {
+    throw Error('Address Bits and memory contents apply only to RAM and ROM.')
+  }
+  if (raw.rotation !== undefined) {
+    const r = raw.rotation
+    if (r !== 0 && r !== 90 && r !== 180 && r !== 270)
+      throw Error('Use a component rotation of 0, 90, 180, or 270 degrees.')
+    if (r) node.rotation = r
+  }
+  if (raw.sizePercent !== undefined) {
+    checkSizePercent(raw.sizePercent)
+    if (raw.sizePercent !== 100) node.sizePercent = raw.sizePercent
+  }
+  if (raw.inputCount !== undefined) {
+    if (!supportsInputCount(kind)) throw Error(`Input count cannot be set on ${kind} components.`)
+    const count = raw.inputCount
+    if (!integerInRange(count, 2, MAX_GATE_INPUTS))
+      throw Error(`Use an input count of 2–${MAX_GATE_INPUTS} pins.`)
+    node.inputCount = count
+  }
+  if (kind === 'Input') {
+    if (typeof raw.value !== 'string' || raw.value.length !== width || !/^[01XZ]+$/.test(raw.value))
+      throw Error('An input value does not match its width or contains invalid digits.')
+    node.value = raw.value
+  }
+  return node
+}
+
+function readDocument(data: unknown) {
+  if (!isRecord(data) || data.version !== 1)
+    throw Error('Unsupported circuit file version. Expected version 1.')
+  if (typeof data.name !== 'string' || !Array.isArray(data.nodes) || !Array.isArray(data.wires))
+    throw Error('The file must contain a circuit name, components, and wires.')
+  const nodes = new Map<string, Component>()
+  for (const raw of data.nodes) {
+    const node = readComponent(raw, nodes)
+    nodes.set(node.id, node)
+  }
+  const wires = data.wires.map((raw) => {
+    if (!isRecord(raw) || !Array.isArray(raw.points)) throw Error('A wire is missing its route.')
+    return parseWire(raw.from, raw.to, raw.points)
+  })
+  const wiring = checkWires(nodes, wires, true)
+  const document: CircuitDocument = { version: 1, name: data.name, nodes: [...nodes.values()], wires }
+  return { document, wiring }
+}
+
+export function validateDocument(data: unknown): CircuitDocument {
+  return readDocument(data).document
+}
+
+/** Validate and compile a single document revision using the same inferred net widths. */
+export function prepareDocument(data: unknown) {
+  const { document, wiring } = readDocument(data)
+  const wireSources = new Map<string, Endpoint>()
+  const circuit = compileTopology(document, wireSources, wiring)
+  return { document, wireSources, circuit }
+}

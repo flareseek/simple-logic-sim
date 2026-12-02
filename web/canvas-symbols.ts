@@ -1,4 +1,4 @@
-import { BIT_EXTENDER_DEFAULTS, componentScale, isArithmetic, plexerChannelCount, type ArithmeticKind, type Component, type Point, type Rotation } from './model'
+import { BIT_EXTENDER_DEFAULTS, componentScale, isArithmetic, plexerChannelCount, propertyDefaults, type ArithmeticKind, type Component, type Point, type Rotation } from './model'
 import {
   ARITHMETIC_HALF_WIDTH, baseBodyHeight, flipLabelSide, hasArithmeticAuxPins, isMemory, isPlexer, LED_PIN_SIDE, LED_SIDE, MEMORY_HALF_WIDTH, PIN_SIDE, pinOffsetX, pinWidthLabel, rotateOffset, selectionHalfHeight, selectionHalfWidth, TRANSISTOR_PIN_OFFSET, tunnelLabel, tunnelShape, verticalPins, type Pin,
 } from './canvas-geometry'
@@ -300,7 +300,7 @@ function arithmetic(ctx: CanvasRenderingContext2D, node: Component, kind: Arithm
   ctx.fill()
   ctx.stroke()
   const [symbol, inputs, outputs] = arithmeticSymbols[kind]
-  const title = kind === 'Shifter' ? shiftSymbols[node.shiftType ?? 'logical-left'] : symbol
+  const title = kind === 'Shifter' ? shiftSymbols[node.shiftType ?? propertyDefaults.shiftType] : symbol
   if (node.rotation) ctx.rotate(-node.rotation * Math.PI / 180)
   ctx.textAlign = 'center'
   ctx.textBaseline = 'middle'
@@ -309,7 +309,7 @@ function arithmetic(ctx: CanvasRenderingContext2D, node: Component, kind: Arithm
   ctx.fillText(title, 0, kind === 'Comparator' ? -6 : 0)
   if (kind === 'Comparator') {
     ctx.font = '500 9px ' + SANS
-    ctx.fillText(node.numericType ?? 'unsigned', 0, 7)
+    ctx.fillText(node.numericType ?? propertyDefaults.numericType, 0, 7)
   }
   ctx.fillStyle = INK
   ctx.font = '500 9px ' + MONO
@@ -330,7 +330,7 @@ function memory(ctx: CanvasRenderingContext2D, node: Component, nodePins: Pin[])
   ctx.fillStyle = '#f3f7f0'
   ctx.fillRect(-w, -h / 2, 2 * w, h)
   ctx.strokeRect(-w, -h / 2, 2 * w, h)
-  const flipFlop = node.kind === 'Flip-Flop', subtype = node.flipFlopType ?? 'd'
+  const flipFlop = node.kind === 'Flip-Flop', subtype = node.flipFlopType ?? propertyDefaults.flipFlopType
   const inputs = flipFlop ? flipFlopInputs[subtype]
     : node.kind === 'Register' ? ['D', 'CLK', 'EN', 'CLR']
     : node.kind === 'RAM' ? ['A', 'D', 'CLK', 'WE'] : ['A']

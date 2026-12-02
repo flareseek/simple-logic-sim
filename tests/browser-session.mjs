@@ -7,8 +7,9 @@ import { pins } from '../web/canvas-geometry.ts';
 const root = fileURLToPath(new URL('../', import.meta.url));
 
 export function pinPosition(node, side, index = 0) {
-  const { x, y } = pins(node).find(pin => pin.side === side && pin.pin === index);
-  return [x, y];
+  const pin = pins(node).find(pin => pin.side === side && pin.pin === index);
+  if (!pin) throw new Error(node.label + ' has no ' + side + ' pin ' + index);
+  return [pin.x, pin.y];
 }
 
 export async function withBrowser(run, { httpAlias } = {}) {

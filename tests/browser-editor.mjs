@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { pinPosition, withBrowser } from './browser-session.mjs';
+import { readSavedCircuit, workbench } from './workbench.mjs';
 import gatedSr from '../gated-sr-latch.logic.json' with { type: 'json' };
 
 await withBrowser(async (page, _version, origin) => {
+  const { canvas, save: saveCircuit, screenPoint: screen, uploadCircuit } = workbench(page);
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   await page.setViewportSize({ width: 1600, height: 960 });
@@ -32,7 +34,6 @@ await withBrowser(async (page, _version, origin) => {
   page.setDefaultTimeout(6000);
 
   const el = selector => page.locator(selector);
-  const canvas = el('#schematic');
   const holdReply = () => page.evaluate(() => { window.holdNextEditorReply = true; });
   const replyHeld = () => page.waitForFunction(() => !!window.releaseEditorReply);
   const releaseReply = () => page.evaluate(() => window.releaseEditorReply());
@@ -50,15 +51,6 @@ await withBrowser(async (page, _version, origin) => {
     new RegExp('^' + parts + ' components?\\s*·\\s*' + wires + ' wires?$'));
   const signal = (id, value) => textIs('[data-signal="' + id + '"]', value);
   const tool = name => el('[data-tool="' + name + '"]').click();
-  async function screen(x, y) {
-    // This is the canvas's rendered world-to-device transform. Convert it to
-    // viewport CSS pixels so the same gestures survive Fit, pan, zoom and DPR.
-    return canvas.evaluate((c, [x, y]) => {
-      const point = c.getContext('2d').getTransform().transformPoint({ x, y });
-      const rect = c.getBoundingClientRect();
-      return [rect.left + point.x * rect.width / c.width, rect.top + point.y * rect.height / c.height];
-    }, [x, y]);
-  }
   const click = async (x, y) => page.mouse.click(...await screen(x, y));
   async function drag(x, y, dx, dy) {
     const start = await screen(x, y);
@@ -72,11 +64,6 @@ await withBrowser(async (page, _version, origin) => {
     await el('[data-kind="' + kind + '"]').click();
     await click(x, y);
   }
-  async function readSavedCircuit(download) {
-    const chunks = [];
-    for await (const chunk of await download.createReadStream()) chunks.push(chunk);
-    return JSON.parse(Buffer.concat(chunks));
-  }
   // Chromium can discard the eleventh download in one second. Pace this
   // fixture's repeated Save presses so each export reaches the browser.
   const downloadTimes = [];
@@ -89,14 +76,9 @@ await withBrowser(async (page, _version, origin) => {
     }
     await el('#save').click();
   }
-  async function save() {
-    const [download] = await Promise.all([page.waitForEvent('download'), clickSave()]);
-    return readSavedCircuit(download);
-  }
+  const save = () => saveCircuit(clickSave);
   async function open(doc) {
-    await el('#file').setInputFiles({
-      name: 'schematic.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(doc)),
-    });
+    await uploadCircuit(doc, 'schematic.json');
   }
   async function example(kind) {
     await el('#examples').click();
@@ -125,14 +107,20 @@ await withBrowser(async (page, _version, origin) => {
   assert(await el('#rename-dialog').isVisible(), 'IME confirmation leaves the circuit name editable');
   await ime.send('Input.insertText', { text: '회로' });
   await el('#circuit-name').pressSequentially(' 1');
+  const suffix = ' Cafe\u0301 परीक्षण';
+  const circuitName = '회로 1' + suffix;
+  await ime.send('Input.insertText', { text: suffix });
   await el('#circuit-name').press('Enter');
-  await textIs('#project-title', '회로 1');
-  assert.equal((await save()).name, '회로 1');
+  await textIs('#project-title', circuitName);
+  const [namedFile] = await Promise.all([page.waitForEvent('download'), clickSave()]);
+  assert.equal(namedFile.suggestedFilename().normalize('NFC'), circuitName.normalize('NFC') + '.logic.json',
+    'the filename retains the accents and vowel marks from the circuit title');
+  assert.equal((await readSavedCircuit(namedFile)).name, circuitName);
   await el('#rename').click();
   await el('#circuit-name').fill('Discard this name');
   await el('#rename-dialog button[value="cancel"]').click();
   await el('#rename-dialog').waitFor({ state: 'hidden' });
-  await textIs('#project-title', '회로 1');
+  await textIs('#project-title', circuitName);
 
   await page.setViewportSize({ width: 390, height: 844 });
   await el('#show-inspector').click();
@@ -150,6 +138,45 @@ await withBrowser(async (page, _version, origin) => {
   await page.setViewportSize({ width: 1600, height: 960 });
   await el('#search').fill('');
   await tool('select');
+
+  await el('#new').click();
+  await textIs('#project-title', 'Untitled circuit');
+  await holdReply();
+  await el('#step').click();
+  await replyHeld();
+  await canvas.focus();
+  await page.keyboard.press('Control+z');
+  await page.keyboard.press('Control+y');
+  assert(await el('#undo').isDisabled() && await el('#redo').isDisabled(),
+    'history shortcuts queued on an empty circuit keep both controls disabled');
+  await releaseReply();
+  await holdReply();
+  await place('LED', 120, 168);
+  await replyHeld();
+  assert(await el('#undo').isEnabled(), 'toolbar Undo can reverse the first placement while the engine is settling');
+  await el('#undo').click();
+  await page.evaluate(() => { window.releaseEditorReply(); window.holdNextEditorReply = true; });
+  await replyHeld();
+  assert(await el('#redo').isEnabled(), 'toolbar Redo can restore a placement while its Undo is settling');
+  assert(await el('#undo').isDisabled(), 'the queued Undo consumes the only placement');
+  await el('#redo').click();
+  await releaseReply();
+  assert.deepEqual((await save()).nodes.map(n => n.kind), ['LED']);
+  await el('#component-label').fill('Indicator');
+  await el('#component-label').press('Enter');
+  await el('#undo').click();
+  await holdReply();
+  await el('#step').click();
+  await replyHeld();
+  await el('#component-label').fill('LED ');
+  await el('#component-label').press('Tab');
+  assert(await el('#redo').isEnabled(), 'a queued edit can leave the existing Redo branch intact');
+  await el('#redo').click();
+  await releaseReply();
+  assert.equal((await save()).nodes[0].label, 'Indicator');
+  await el('#undo').click();
+  await el('#undo').click();
+  await counts(0, 0);
 
   // A second placement can be issued while the first is still being simulated.
   await holdReply();
@@ -193,6 +220,21 @@ await withBrowser(async (page, _version, origin) => {
   const afterPaste = await save();
   assert.deepEqual(afterPaste.nodes.filter(n => n.kind === 'NOT').map(n => n.rotation ?? 0), [0, 90],
     'rotation immediately after paste acts on the copy and preserves the original');
+  await el('#undo').click();
+  await el('#undo').click();
+  await counts(2, 0);
+  const originalGate = afterPaste.nodes.find(n => n.kind === 'NOT');
+  await canvas.focus();
+  await holdReply();
+  await page.keyboard.press(command + '+v');
+  await replyHeld();
+  await click(originalGate.x, originalGate.y);
+  await page.keyboard.press('Delete');
+  await releaseReply();
+  const remainingGates = (await save()).nodes.filter(n => n.kind === 'NOT');
+  assert.equal(remainingGates.length, 1);
+  assert.notEqual(remainingGates[0].id, originalGate.id,
+    'clicking the original gate during paste makes Delete remove that gate and keep the copy');
   await el('#undo').click();
   await el('#undo').click();
   await counts(2, 0);
@@ -305,6 +347,17 @@ await withBrowser(async (page, _version, origin) => {
     parallels.wires.push({from:{node:'i'+i,pin:0},to:{node:'o'+i,pin:0},points:[]});
   }
   await open(parallels); await counts(6,3);
+  await el('[data-signal="o0"]').click();
+  await canvas.focus();
+  await page.keyboard.press(command + '+c');
+  await click(264, 120);
+  await holdReply();
+  await page.keyboard.press(command + '+v');
+  await replyHeld();
+  await page.keyboard.press('Delete');
+  await releaseReply();
+  assert.deepEqual(await save(), parallels,
+    'Delete after Paste removes the pasted component and preserves the previously selected wire');
   await holdReply(); await click(264,120); await page.keyboard.press('Delete'); await replyHeld();
   await click(264,360); await page.keyboard.press('Delete'); await releaseReply();
   const remaining = await save();
@@ -812,6 +865,56 @@ await withBrowser(async (page, _version, origin) => {
   await page.goto(origin + '/?example=d-latch');
   await signal('clk', '0');
   await page.clock.pauseAt(clockOrigin + 60_000);
+
+  // Release controls held over a file replacement. Both files use the same
+  // toolbar, but the press belongs to the circuit visible when it began.
+  await el('#run').evaluate(button => button.click());
+  await holdReply();
+  await open(gatedSr);
+  await replyHeld();
+  await el('#run').focus();
+  await page.keyboard.down('Space');
+  await releaseReply();
+  await textIs('#project-title', gatedSr.name);
+  await page.keyboard.up('Space');
+  assert.equal(await el('#run-status').innerText(), 'Paused', 'releasing Pause keeps the newly opened circuit paused');
+  assert(await el('#run').evaluate(button => button === document.activeElement), 'Run keeps keyboard focus');
+  await page.keyboard.press('Space');
+  await textIs('#run-status', 'Running');
+  await page.keyboard.press('Enter');
+  await textIs('#run-status', 'Paused');
+
+  await holdReply();
+  await el('#file').setInputFiles('examples/d-flip-flop.logic.json');
+  await replyHeld();
+  await el('#step').focus();
+  await page.keyboard.down('Space');
+  await page.keyboard.down('Enter');
+  await releaseReply();
+  await textIs('#project-title', 'D flip-flop');
+  await page.keyboard.down('Enter'); // A held Enter repeats keydown and activates a native button again.
+  await page.keyboard.up('Enter');
+  await page.keyboard.up('Space');
+  await save();
+  assert.equal(await el('#edge-count').innerText(), 'Edge 0', 'held clock keys cannot step a replacement circuit');
+  await el('#step').focus();
+  await page.keyboard.down('Enter');
+  await page.keyboard.down('Enter');
+  await page.keyboard.up('Enter');
+  await textIs('#edge-count', 'Edge 2');
+
+  await holdReply();
+  await el('#file').setInputFiles('examples/d-latch.logic.json');
+  await replyHeld();
+  const stepButton = await el('#step').boundingBox();
+  await page.mouse.move(stepButton.x + stepButton.width / 2, stepButton.y + stepButton.height / 2);
+  await page.mouse.down();
+  await releaseReply();
+  await textIs('#project-title', 'D latch');
+  await page.mouse.up();
+  await save();
+  assert.equal(await el('#edge-count').innerText(), 'Edge 0', 'releasing Step leaves the new circuit at its initial edge');
+
   await holdReply();
   await el('#run').evaluate(button => button.click());
   await page.clock.runFor(500);

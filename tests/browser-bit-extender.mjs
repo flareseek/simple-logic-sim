@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { pinPosition, withBrowser } from './browser-session.mjs';
+import { workbench } from './workbench.mjs';
 
 const data = { id: 'data', kind: 'Input', label: 'Data', width: 4, value: 'X0X1', x: 120, y: 240 };
 const fill = { id: 'fill', kind: 'Input', label: 'Fill', width: 1, value: '0', x: 192, y: 96 };
@@ -8,6 +9,7 @@ const sink = { id: 'sink', kind: 'Output', label: 'Fixed output', width: 8, x: 6
 const fixture = { version: 1, name: 'Extending a bus', nodes: [data, fill, probe, sink], wires: [] };
 
 await withBrowser(async (page, _version, origin) => {
+  const { click, save, uploadCircuit } = workbench(page);
   page.setDefaultTimeout(5000);
   await page.setViewportSize({ width: 1600, height: 960 });
   await page.goto(origin);
@@ -22,25 +24,8 @@ await withBrowser(async (page, _version, origin) => {
   const waitText = (selector, value) => page.locator(selector).getByText(value, { exact: true }).waitFor();
   const readProbe = value => waitText('[data-signal="probe"]', value);
   async function open(doc) {
-    await page.locator('#file').setInputFiles({
-      name: 'extend.logic.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(doc)),
-    });
+    await uploadCircuit(doc, 'extend.logic.json');
     await waitText('#project-title', doc.name);
-  }
-  async function save() {
-    const [download] = await Promise.all([page.waitForEvent('download'), page.locator('#save').click()]);
-    const chunks = [];
-    for await (const chunk of await download.createReadStream()) chunks.push(chunk);
-    return JSON.parse(Buffer.concat(chunks));
-  }
-  async function click(x, y) {
-    const canvas = page.locator('#schematic');
-    const position = await canvas.evaluate((surface, point) => {
-      const pixel = surface.getContext('2d').getTransform().transformPoint(point);
-      const box = surface.getBoundingClientRect();
-      return { x: pixel.x * box.width / surface.width, y: pixel.y * box.height / surface.height };
-    }, { x, y });
-    await canvas.click({ position });
   }
   async function edit(field, value) {
     await field.fill(value);

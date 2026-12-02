@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { pinPosition, withBrowser } from './browser-session.mjs';
+import { workbench } from './workbench.mjs';
 
 const cases = [
   ['Adder', ['1101', '0110', '1'], ['0100', '1']],
@@ -13,6 +14,7 @@ const cases = [
 ];
 
 await withBrowser(async (page, _version, origin) => {
+  const { click, save, uploadCircuit } = workbench(page);
   page.setDefaultTimeout(5000);
   await page.setViewportSize({width: 1600, height: 1000});
   await page.goto(origin);
@@ -24,24 +26,8 @@ await withBrowser(async (page, _version, origin) => {
   await text('#engine-status', 'Engine ready');
   assert.deepEqual(await palette.getByRole('button').allTextContents(), cases.map(([kind]) => kind));
   async function open(doc) {
-    await page.locator('#file').setInputFiles({name: 'arithmetic.logic.json',
-      mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(doc))});
+    await uploadCircuit(doc, 'arithmetic.logic.json');
     await text('#project-title', doc.name);
-  }
-  async function save() {
-    const [download] = await Promise.all([page.waitForEvent('download'), page.locator('#save').click()]);
-    const chunks = [];
-    for await (const chunk of await download.createReadStream()) chunks.push(chunk);
-    return JSON.parse(Buffer.concat(chunks));
-  }
-  async function click(x, y) {
-    const canvas = page.locator('#schematic');
-    const position = await canvas.evaluate((surface, p) => {
-      const pixel = surface.getContext('2d').getTransform().transformPoint(p);
-      const box = surface.getBoundingClientRect();
-      return {x: pixel.x * box.width / surface.width, y: pixel.y * box.height / surface.height};
-    }, {x, y});
-    await canvas.click({position});
   }
   for (const [kind, operands, expected] of cases) {
     const inputs = operands.map((value, i) => ({id: 'a' + i, kind: 'Input', label: 'Input ' + i,

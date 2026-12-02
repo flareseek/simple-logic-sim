@@ -90,7 +90,11 @@ export class WireBodyIndex {
   private y: AxisIndex
 
   constructor(nodes: Iterable<Component>) {
-    const bodies = Array.from(nodes, node => ({ ...symbolFootprint(node), node }))
+    const bodies = Array.from(nodes, node => {
+      const body = symbolFootprint(node) as Body
+      body.node = node
+      return body
+    })
     this.x = new AxisIndex(bodies, 'left', 'right')
     this.y = new AxisIndex(bodies, 'top', 'bottom')
   }
@@ -171,6 +175,17 @@ function addGapTracks(tracks: Set<number>, boxes: readonly Bounds[], low: 'left'
   }
 }
 
+// A segment starting one track before the box may reach its near edge.
+function firstTrack(tracks: number[], edge: number) {
+  let low = 0, high = tracks.length
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2)
+    if (tracks[mid] < edge) low = mid + 1
+    else high = mid
+  }
+  return Math.max(0, low - 1)
+}
+
 // Search only the tracks beside the blocking bodies. Each breadth-first layer
 // adds a perpendicular segment, so the first finish has the fewest bends. At
 // equal depth, keep the shorter wire to each (intersection, next axis) state.
@@ -207,10 +222,14 @@ function around(start: Point, end: Point, boxes: readonly Obstacle[], departure:
   const points = ys.flatMap(y => xs.map(x => ({ x, y })))
   // Edge masks catch a narrow body even if both ends of a segment clear it.
   const horizontal = new Uint8Array(count), vertical = new Uint8Array(count)
-  for (let i = 0; i < count; i++) {
-    for (const box of boxes) {
-      if (i % width < width - 1 && crosses(points[i], points[i + 1], box)) horizontal[i] = 1
-      if (i + width < count && crosses(points[i], points[i + width], box)) vertical[i] = 1
+  for (const box of boxes) {
+    const left = firstTrack(xs, box.left)
+    for (let y = firstTrack(ys, box.top); y < ys.length && ys[y] <= box.bottom; y++) {
+      for (let x = left; x < width && xs[x] <= box.right; x++) {
+        const i = y * width + x
+        if (x + 1 < width && crosses(points[i], points[i + 1], box)) horizontal[i] = 1
+        if (y + 1 < ys.length && crosses(points[i], points[i + width], box)) vertical[i] = 1
+      }
     }
   }
   // Even states extend horizontally next. Odd states extend vertically.
@@ -331,9 +350,16 @@ function obstacleAtPins(box: RoutingBounds, start: Point, end: Point): Bounds {
 function clearPath(direct: Point[], departure: Lead, obstacles: readonly RoutingBounds[], foreign: readonly Track[], arrival: Lead = 'right') {
   // Keep gates clear even when a pin opens directly onto another signal's wire.
   const start = direct[0], end = direct[direct.length - 1]
-  const bodies = obstacles.map(box => obstacleAtPins(box, start, end))
-  const bodyPath = findRoute(direct, departure, arrival, bodies, []) ??
-    around(start, end, bodies, departure, arrival, true) ?? direct
+  const avoidBodies = (boxes: Bounds[]) => findRoute(direct, departure, arrival, boxes, []) ??
+    around(start, end, boxes, departure, arrival, true)
+  let bodies = obstacles.map(box => obstacleAtPins(box, start, end))
+  let bodyPath = avoidBodies(bodies)
+  if (!bodyPath && obstacles.some(box => box.component)) {
+    // Label and pin-stub margins can close a gap between otherwise separate symbols.
+    bodies = obstacles.map(box => obstacleAtPins(box.component ? symbolFootprint(box.component) : box, start, end))
+    bodyPath = avoidBodies(bodies)
+  }
+  bodyPath ??= direct
   return foreign.length ? findRoute(bodyPath, departure, arrival, bodies, foreign) ?? bodyPath : bodyPath
 }
 

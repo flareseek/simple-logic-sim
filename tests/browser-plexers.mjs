@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { pinPosition, withBrowser } from './browser-session.mjs';
+import { workbench } from './workbench.mjs';
 
 const node = (id, kind, x, y, width, props = {}) => ({ id, kind, label: id, x, y, width, ...props });
 const a = node('A', 'Input', 96, 96, 8, { value: '00111010' });
@@ -10,6 +11,7 @@ const active = node('Active', 'Probe', 960, 384, 1);
 const fixture = { version: 1, name: 'Plexer routing', nodes: [a, b, select, group, active], wires: [] };
 
 await withBrowser(async (page, _version, origin) => {
+  const { click, save, uploadCircuit } = workbench(page);
   page.setDefaultTimeout(5000);
   await page.setViewportSize({ width: 1700, height: 1000 });
   await page.goto(origin);
@@ -18,25 +20,8 @@ await withBrowser(async (page, _version, origin) => {
   const tool = name => page.locator('[data-tool="' + name + '"]').click();
   const signal = (id, expected) => byText('[data-signal="' + id + '"]', expected);
   async function open(doc) {
-    await page.locator('#file').setInputFiles({
-      name: 'plexers.logic.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(doc)),
-    });
+    await uploadCircuit(doc, 'plexers.logic.json');
     await byText('#project-title', doc.name);
-  }
-  async function save() {
-    const [download] = await Promise.all([page.waitForEvent('download'), page.locator('#save').click()]);
-    const chunks = [];
-    for await (const chunk of await download.createReadStream()) chunks.push(chunk);
-    return JSON.parse(Buffer.concat(chunks));
-  }
-  async function click(x, y) {
-    const canvas = page.locator('#schematic');
-    const position = await canvas.evaluate((surface, point) => {
-      const pixel = surface.getContext('2d').getTransform().transformPoint(point);
-      const box = surface.getBoundingClientRect();
-      return { x: pixel.x * box.width / surface.width, y: pixel.y * box.height / surface.height };
-    }, { x, y });
-    await canvas.click({ position });
   }
   async function edit(name, value) {
     await field(name).fill(String(value));

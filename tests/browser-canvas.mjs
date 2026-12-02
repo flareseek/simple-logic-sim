@@ -534,7 +534,7 @@ await withBrowser(async (page, _version, origin) => {
   const smallHit = await page.evaluate(() => {
     const zoom = view.scale
     view.scale = 0.5
-    const { node, pins } = view.items.get('a')
+    const { node, pins } = view.layout.items.get('a')
     const center = view.pinAt(node)
     const contacts = pins.map(pin => view.pinAt(pin)?.side)
     view.scale = zoom
@@ -566,7 +566,7 @@ await withBrowser(async (page, _version, origin) => {
   const joined = await latest('connect')
   assert.deepEqual(joined?.to, { node: 'b', pin: 0, side: 'out' }, 'two transistor drains can be joined directly')
   await resetWires([upper, lower, u], [joined])
-  const drainPath = await page.evaluate(() => view.lines[0].path.map(p => [p.x, p.y]))
+  const drainPath = await page.evaluate(() => view.layout.lines[0].path.map(p => [p.x, p.y]))
   assert.deepEqual(drainPath.at(-1), lowerDrain)
   assert(drainPath[1][0] > upperDrain[0] && drainPath.at(-2)[0] > lowerDrain[0],
     'a drain-to-drain wire leaves and enters from the outside of both symbols')
@@ -580,7 +580,7 @@ await withBrowser(async (page, _version, origin) => {
   const tapped = await latest('connect')
   assert.deepEqual(tapped?.to, { node: 'b', pin: 0, side: 'out' }, 'a drain can finish on an existing drain wire')
   await resetWires([upper, lower, u], [trunk, tapped])
-  const tapDots = await page.evaluate(() => view.junctions.map(p => [p.x, p.y]))
+  const tapDots = await page.evaluate(() => view.layout.junctions.map(p => [p.x, p.y]))
   assert(tapDots.some(([x, y]) => x === 288 && y === 132), 'the joined drain branches at the chosen tap')
   // A driver joining an occupied terminal may share the final straight run.
   await resetWires([a, u, v], [trunk, { ...trunk, to: { node: 'v', pin: 0 },
@@ -634,7 +634,7 @@ await withBrowser(async (page, _version, origin) => {
     const aliases = new Map()
     topology(doc, aliases)
     view.setCircuit(doc, false, aliases)
-    const start = view.getPin({ node: 'buf', pin: 0 }, 'out'), end = view.getPin({ node: 'q', pin: 0 }, 'in')
+    const start = view.layout.getPin({ node: 'buf', pin: 0 }, 'out'), end = view.layout.getPin({ node: 'q', pin: 0 }, 'in')
     return view.pathToPin({ start, path: [start], axis: 'h' }, end).map(p => [p.x, p.y])
   })
   assert.deepEqual(directJoin, [[162, 132], [429, 132]],
@@ -677,7 +677,7 @@ await withBrowser(async (page, _version, origin) => {
     const aliases = new Map()
     topology(doc, aliases)
     view.setCircuit(doc, false, aliases)
-    return view.junctions.map(({ x, y }) => [x, y])
+    return view.layout.junctions.map(({ x, y }) => [x, y])
   }, { source: a, sink: probeNode })
   assert.deepEqual(tunnelFork, [[288, a.y]], 'the common trunk feeding a tunnel and its wired probe shows a junction')
   const busSource = { ...a, width: 4, value: '10X1' }
@@ -860,6 +860,11 @@ await withBrowser(async (page, _version, origin) => {
   assert.deepEqual(await latest('place'), { action: 'place', x: 648, y: 348, kind: 'Probe', tap: undefined },
     'empty grid places a standalone probe')
 
+  await page.evaluate(() => view.setTool('Input'))
+  await page.mouse.move(648, 348)
+  assert.equal(await page.evaluate(() => window.previewReading.value), '0',
+    'the input placement preview shows the value a new input will drive')
+
   await resetWires([busSource, busSink], [trunk])
   await page.evaluate(() => view.setTool('Tunnel'))
   await click(289, 135)
@@ -917,7 +922,7 @@ await withBrowser(async (page, _version, origin) => {
     const circuit = { ...doc, wires: [...doc.wires, passive] }, signals = new Map()
     topology(circuit, signals)
     view.setCircuit(circuit, false, signals)
-    return { path: view.lines.at(-1).path.map(p => [p.x, p.y]), source: view.lines.at(-1).source }
+    return { path: view.layout.lines.at(-1).path.map(p => [p.x, p.y]), source: view.layout.lines.at(-1).source }
   }, passive)
   assert.deepEqual(passiveSignal.source, { node: 'a', pin: 0 })
   assert(passiveSignal.path[1][0] < sinkX && passiveSignal.path.at(-2)[0] < sinkX,
@@ -934,7 +939,7 @@ await withBrowser(async (page, _version, origin) => {
     const circuit = { ...doc, wires: [...doc.wires, bridge] }, signals = new Map()
     const resolver = topology(circuit, signals).nodes.find(n => n.kind === 'Resolved Net')
     view.setCircuit(circuit, false, signals)
-    return { dots: view.junctions.map(({x,y}) => [x,y]), source: view.lines.map(l => l.source), resolver: resolver.id }
+    return { dots: view.layout.junctions.map(({x,y}) => [x,y]), source: view.layout.lines.map(l => l.source), resolver: resolver.id }
   }, bridge)
   assert.deepEqual(shared.dots.sort(), [[240, 132], [336, 360]], 'joining two wires places a junction on each selected segment')
   assert.deepEqual(shared.source, Array(3).fill({ node: shared.resolver, pin: 0 }),
@@ -976,7 +981,7 @@ await withBrowser(async (page, _version, origin) => {
     const { from, to, points } = events.filter(e => e.action === 'connect').at(-1)
     window.doc = { ...doc, wires: [...doc.wires, { from, to, points }] }
     view.setCircuit(doc)
-    return view.lines.at(-1).path.map(p => [p.x, p.y])
+    return view.layout.lines.at(-1).path.map(p => [p.x, p.y])
   })
   const trunkSink = { ...u, x: 390, y: 180, rotation: 270 }
   const branchBuffer = { ...v, kind: 'Controlled Buffer', label: 'B', x: 260, y: 270 }
@@ -988,7 +993,7 @@ await withBrowser(async (page, _version, origin) => {
   assert(shownBranch.some(([x, y]) => x === 288 && y === 240), 'the draft leaves the selected trunk at the clicked tap')
   await click(...bufferPin)
   assert.deepEqual(await committedPath(), shownBranch, 'a saved branch keeps its tap in the clearance beside a buffer')
-  assert(await page.evaluate(() => view.junctions.some(p => p.x === 288 && p.y === 240)),
+  assert(await page.evaluate(() => view.layout.junctions.some(p => p.x === 288 && p.y === 240)),
     'the committed junction stays at the selected point')
   // The free passage is narrower than one grid cell beside the two terminals.
   const nearbyInput = { ...a, x: 120, y: 120 }, nearbyOutput = { ...u, x: 216, y: 168 }
@@ -1055,13 +1060,13 @@ await withBrowser(async (page, _version, origin) => {
   const afterMove = await page.evaluate(() => {
     window.doc = { ...doc, nodes: [{ ...doc.nodes[0], x: 132 }, doc.nodes[1]] }
     refresh()
-    return view.lines[0].path.map(({x, y}) => [x, y])
+    return view.layout.lines[0].path.map(({x, y}) => [x, y])
   })
   assert.equal(afterMove[1][0], 132)
   assert(afterMove[1][1] > afterMove[0][1], 'a moved bottom-facing source still exits downwards')
   assert(afterMove.some(([x, y]) => x === 336 && y === 240), 'an intermediate bend remains anchored after a move')
   await resetWires([a, u], [imported])
-  const afterTurn = await page.evaluate(() => view.lines[0].path.map(({x, y}) => [x, y]))
+  const afterTurn = await page.evaluate(() => view.layout.lines[0].path.map(({x, y}) => [x, y]))
   assert(afterTurn[1][0] > sourceX && afterTurn[1][1] === 132, 'a 0° output reattaches old bends from its right-hand pin')
   await resetWires([a, u, rotatedSink], [trunk])
   await click(288, 132)
@@ -1132,7 +1137,7 @@ await withBrowser(async (page, _version, origin) => {
 
   const obstacle = { ...u, id: 'obstacle', kind: 'AND' }
   const onWire = { ...obstacle, x: 300, y: 132 }
-  const defaultPath = () => page.evaluate(() => view.lines[0].path)
+  const defaultPath = () => page.evaluate(() => view.layout.lines[0].path)
   await resetWires([a, u, onWire], [trunk])
   const detour = await defaultPath()
   assert(!crossesBody(detour, symbolFootprint(onWire)), 'a reopened automatic wire clears the intervening gate')
@@ -1156,9 +1161,9 @@ await withBrowser(async (page, _version, origin) => {
   await resetWires([a, u, v, ...across(245), { ...onWire, y: 252 }], [trunk, fork, crossWire])
   await page.evaluate(() => {
     view.setTool('select')
-    const wirePath = view.wirePath
+    const wirePath = view.layout.wirePath
     window.rerouted = []
-    view.wirePath = function (from, to, points) {
+    view.layout.wirePath = function (from, to, points) {
       rerouted.push([from.node, to.node])
       return wirePath.call(this, from, to, points)
     }
@@ -1170,8 +1175,8 @@ await withBrowser(async (page, _version, origin) => {
     'a moving obstacle reroutes the blocked automatic wire and skips unaffected and manually fixed wires')
   const fullLayoutMatches = () => page.evaluate(() => {
     const geometry = () => JSON.stringify({
-      lines: view.lines.map(line => [line.index, line.source, line.path, line.bounds]),
-      traces: view.traces.map(trace => [trace.source, trace.path]), junctions: view.junctions,
+      lines: view.layout.lines.map(line => [line.index, line.source, line.path, line.bounds]),
+      traces: view.layout.traces.map(trace => [trace.source, trace.path]), junctions: view.layout.junctions,
       hits: [[245, 132], [301, 132], [301, 240]].map(([x, y]) => view.wireAt({ x, y })?.line.index),
     })
     const preview = geometry()
@@ -1183,7 +1188,7 @@ await withBrowser(async (page, _version, origin) => {
   await page.keyboard.press('Escape')
   await page.mouse.up()
   assert(await fullLayoutMatches(), 'cancelling restores the original shared wire geometry and hit order')
-  await page.evaluate(() => { delete view.wirePath })
+  await page.evaluate(() => { delete view.layout.wirePath })
   const fixed = { ...trunk, points: [{ x: 216, y: 132 }, { x: 216, y: 252 }, { x: 348, y: 252 }, { x: 348, y: 132 }] }
   await resetWires([a, u, { ...onWire, y: 252 }], [fixed])
   assert.deepEqual((await defaultPath()).slice(1, -1), fixed.points, 'a saved wire keeps its explicit waypoints')
@@ -1322,7 +1327,7 @@ await withBrowser(async (page, _version, origin) => {
     }), 'the saved branch passes through its manual waypoint')
     const dots = await page.evaluate(async coords => {
       const { compileBranches } = await import('/web/canvas-geometry.ts')
-      const paths = [view.lines[0].path, coords.map(([x, y]) => ({ x, y }))]
+      const paths = [view.layout.lines[0].path, coords.map(([x, y]) => ({ x, y }))]
       return compileBranches(new Map([['source', paths]])).junctions.map(({ x, y }) => [x, y])
     }, stored)
     assert.deepEqual(dots, [corner], 'the junction stays on the tapped corner in both drawing directions')
@@ -1559,7 +1564,7 @@ await withBrowser(async (page, _version, origin) => {
     view.setTool('select')
     view.setCircuit({ version: 1, name: '', nodes: [source, neighbor, target], wires: [] })
     view.fit()
-    const from = view.getPin({ node: source.id, pin: 0 }, 'out'), to = view.getPin({ node: target.id, pin: 0 }, 'in')
+    const from = view.layout.getPin({ node: source.id, pin: 0 }, 'out'), to = view.layout.getPin({ node: target.id, pin: 0 }, 'in')
     const path = view.pathToPin({ start: from, path: [from], axis: 'h' }, to)
     const crossesNeighbor = path.slice(1).some((b, i) => {
       const a = path[i]
@@ -1595,10 +1600,10 @@ await withBrowser(async (page, _version, origin) => {
       const output = pins(source)[0]
       const forward = view.pathToPin({ start: output, path: [output], axis: 'h' }, fill)
       const reverse = view.pathToPin({ start: fill, path: [fill], axis: 'h' }, output).reverse()
-      for (const path of [view.lines[0].path, forward, reverse]) {
+      for (const path of [view.layout.lines[0].path, forward, reverse]) {
         const before = path.at(-2), dx = before.x - fill.x, dy = before.y - fill.y
         if (dx * outward.x + dy * outward.y <= 0 || dx * outward.y !== dy * outward.x ||
-            view.obstacles.some(box => crossesBody(path, box))) failures.push({ rotation, path })
+            view.layout.obstacles.some(box => crossesBody(path, box))) failures.push({ rotation, path })
       }
       ctx.clearRect(0, 0, 400, 400)
       const words = []
@@ -1609,7 +1614,7 @@ await withBrowser(async (page, _version, origin) => {
       }
       drawNode(ctx, node, ends, ['0'.repeat(31)], false, false, null)
       delete ctx.fillText
-      const bounds = view.items.get(node.id).bounds
+      const bounds = view.layout.items.get(node.id).bounds
       const clipped = ctx.getImageData(0, 0, 400, 400).data.some((channel, i) => {
         if (i % 4 !== 3 || !channel) return false
         const x = Math.floor(i / 4) % 400, y = Math.floor(i / 1600)
@@ -1645,9 +1650,9 @@ await withBrowser(async (page, _version, origin) => {
     'a fitted large circuit displays live LED values down to a single screen pixel')
   for (const overview of [true, false]) {
     const wirePixels = await page.evaluate(useOverview => {
-      const nodes = view.doc.nodes.filter(n => n.kind === 'LED' && (useOverview || n.id === '0' || n.id === 'distant'))
+      const nodes = view.layout.doc.nodes.filter(n => n.kind === 'LED' && (useOverview || n.id === '0' || n.id === 'distant'))
         .map(n => n.id === 'distant' ? { ...n, x: 50000 } : n)
-      view.setCircuit({ ...view.doc, nodes, wires: [] })
+      view.setCircuit({ ...view.layout.doc, nodes, wires: [] })
       view.fit()
       view.setTool('select')
       // Two nearby wires lie halfway between integer mouse coordinates on screen.
@@ -1660,11 +1665,11 @@ await withBrowser(async (page, _version, origin) => {
         nodes.push(source, sink)
         wires.push({ from: { node: source.id, pin: 0 }, to: { node: sink.id, pin: 0 }, points: [] })
       }
-      view.setCircuit({ ...view.doc, nodes, wires: [] })
+      view.setCircuit({ ...view.layout.doc, nodes, wires: [] })
       const x = Math.round(view.origin.x + 25000 * view.scale)
       window.wirePixel = () => [...view.ctx.getImageData(x, Math.floor(row), 1, 1).data]
       const empty = window.wirePixel()
-      view.setCircuit({ ...view.doc, wires })
+      view.setCircuit({ ...view.layout.doc, wires })
       const box = view.canvas.getBoundingClientRect()
       return { x: box.left + x, y: box.top + Math.floor(row), empty, painted: window.wirePixel(), overview: !!view.overview }
     }, overview)

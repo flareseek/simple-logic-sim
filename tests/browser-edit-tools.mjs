@@ -1,29 +1,21 @@
 import assert from 'node:assert/strict';
 import { pinPosition, withBrowser } from './browser-session.mjs';
+import { readSavedCircuit, workbench } from './workbench.mjs';
 import latch from '../examples/d-latch.logic.json' with { type: 'json' };
 
 await withBrowser(async (page, _version, origin) => {
+  const { canvas, click, uploadCircuit } = workbench(page);
   await page.setViewportSize({ width: 1600, height: 960 });
   page.setDefaultTimeout(5000);
   await page.goto(origin);
-  const canvas = page.locator('#schematic');
   const menu = page.getByRole('menu', { name: 'Canvas actions' });
   const undo = page.locator('#undo'), redo = page.locator('#redo');
   const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
   const item = name => menu.getByRole('menuitem', { name, exact: true });
   const signal = (id, value) => page.locator('[data-signal="' + id + '"]').getByText(value, { exact: true }).waitFor();
   const counts = text => page.locator('#counts').getByText(text, { exact: true }).waitFor();
-  async function click(x, y, button = 'left') {
-    const position = await canvas.evaluate((c, point) => {
-      const p = c.getContext('2d').getTransform().transformPoint(point), box = c.getBoundingClientRect();
-      return { x: p.x * box.width / c.width, y: p.y * box.height / c.height };
-    }, { x, y });
-    await canvas.click({ position, button });
-  }
   async function open(doc) {
-    await page.locator('#file').setInputFiles({
-      name: 'edit.logic.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(doc)),
-    });
+    await uploadCircuit(doc, 'edit.logic.json');
     await page.getByRole('heading', { name: doc.name, exact: true }).waitFor();
   }
   const recentDownloads = [];
@@ -35,9 +27,7 @@ await withBrowser(async (page, _version, origin) => {
     }
     const [download] = await Promise.all([page.waitForEvent('download'), page.locator('#save').click()]);
     recentDownloads.push(performance.now());
-    const chunks = [];
-    for await (const chunk of await download.createReadStream()) chunks.push(chunk);
-    return JSON.parse(Buffer.concat(chunks));
+    return readSavedCircuit(download);
   }
   const doc = { version: 1, name: 'Edit tools', nodes: [
     { id: 'a', kind: 'Input', width: 1, label: 'A', x: 120, y: 144, value: '1' },

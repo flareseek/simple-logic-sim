@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { pinPosition, withBrowser } from './browser-session.mjs';
+import { workbench } from './workbench.mjs';
 import latch from '../examples/d-latch.logic.json' with { type: 'json' };
 
 const bus = {
@@ -12,36 +13,20 @@ const bus = {
 };
 
 await withBrowser(async (page, _version, origin) => {
+  const { canvas, click, save, uploadCircuit } = workbench(page);
   await page.setViewportSize({ width: 1600, height: 960 });
   page.setDefaultTimeout(5000);
   await page.goto(origin);
-  const canvas = page.locator('#schematic');
   const palette = page.locator('[data-kind="Probe"]');
   const signal = (id, value) => page.locator('[data-signal="' + id + '"]').getByText(value, { exact: true }).waitFor();
   const textIs = (id, value) => page.locator('#' + id).getByText(value, { exact: true }).waitFor();
-  async function click(x, y) {
-    const position = await canvas.evaluate((c, p) => {
-      const pixel = c.getContext('2d').getTransform().transformPoint(p);
-      const box = c.getBoundingClientRect();
-      return { x: pixel.x * box.width / c.width, y: pixel.y * box.height / c.height };
-    }, { x, y });
-    await canvas.click({ position });
-  }
   async function place(x, y) {
     await palette.click();
     await click(x, y);
   }
   async function open(doc) {
-    await page.locator('#file').setInputFiles({
-      name: 'probe.logic.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(doc)),
-    });
+    await uploadCircuit(doc, 'probe.logic.json');
     await textIs('project-title', doc.name);
-  }
-  async function save() {
-    const [download] = await Promise.all([page.waitForEvent('download'), page.locator('#save').click()]);
-    const chunks = [];
-    for await (const chunk of await download.createReadStream()) chunks.push(chunk);
-    return JSON.parse(Buffer.concat(chunks));
   }
   async function setInput(id, value) {
     await page.locator('[data-signal="' + id + '"]').click();

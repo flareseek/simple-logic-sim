@@ -1,4 +1,4 @@
-import { componentScale, isArithmetic, pinWidths, plexerChannelCount, supportsSelectBits, type Component, type Endpoint, type Point, type Rotation } from './model.ts'
+import { componentScale, hasMemoryContents, isArithmetic, pinWidths, plexerChannelCount, propertyDefaults, supportsSelectBits, type Component, type Endpoint, type Point, type Rotation } from './model.ts'
 export { translatedWirePoints } from './model.ts'
 
 export const GRID = 12
@@ -39,7 +39,7 @@ export interface Bounds {
 }
 
 export function isMemory(kind: Component['kind']): kind is 'Flip-Flop' | 'Register' | 'RAM' | 'ROM' {
-  return kind === 'Flip-Flop' || kind === 'Register' || kind === 'RAM' || kind === 'ROM'
+  return kind === 'Flip-Flop' || kind === 'Register' || hasMemoryContents(kind)
 }
 
 export function isPlexer(kind: Component['kind']): kind is 'Multiplexer' | 'Demultiplexer' | 'Decoder' | 'Bit Selector' {
@@ -77,7 +77,7 @@ export function baseBodyHeight(node: Component): number {
   if (isMemory(node.kind)) return Math.max(2, pinWidths(node, 'to').length) * 2 * GRID
   if (hasArithmeticAuxPins(node.kind) || node.kind === 'Comparator') return 6 * GRID
   if (supportsSelectBits(node.kind)) return plexerChannelCount(node) * 2 * GRID
-  const rows = node.kind === 'Splitter' || node.kind === 'Joiner' ? node.width : node.inputCount ?? 2
+  const rows = node.kind === 'Splitter' || node.kind === 'Joiner' ? node.width : node.inputCount ?? propertyDefaults.inputCount
   return Math.max(2, rows) * 24
 }
 
@@ -387,7 +387,7 @@ export function hitSegment(path: Point[], point: Point, tolerance: number) {
 }
 
 export type Junction = Point & { net: string }
-type Event = { start: number; end: number; directions: number; point: Point }
+type Vertex = { point: Point; horizontal: number; vertical: number; directions: number }
 
 /** Sweep each net independently. A dot requires three distinct directions at a vertex. */
 export function compileBranches(nets: Map<string, Point[][]>) {
@@ -397,51 +397,59 @@ export function compileBranches(nets: Map<string, Point[][]>) {
     if (paths.length < 2) continue
     const traces: Point[][] = []
     shared.set(net, traces)
-    const rows = new Map<number, Map<number, Event>>()
-    const columns = new Map<number, Map<number, Event>>()
-    const vertices = new Map<string, Event>()
-    const getEvent = (p: Point) => {
-      const key = p.x + ',' + p.y
-      let item = vertices.get(key)
-      if (item) return
-      item = { start: 0, end: 0, directions: 0, point: p }
-      vertices.set(key, item)
-      if (!rows.has(p.y)) rows.set(p.y, new Map())
-      if (!columns.has(p.x)) columns.set(p.x, new Map())
-      rows.get(p.y)!.set(p.x, { ...item })
-      columns.get(p.x)!.set(p.y, { ...item })
+    const rows = new Map<number, Map<number, Vertex>>()
+    const columns = new Map<number, Vertex[]>()
+    const vertices: Vertex[] = []
+    const vertexAt = (p: Point) => {
+      let row = rows.get(p.y)
+      if (!row) {
+        row = new Map()
+        rows.set(p.y, row)
+      }
+      let vertex = row.get(p.x)
+      if (!vertex) {
+        vertex = { point: p, horizontal: 0, vertical: 0, directions: 0 }
+        row.set(p.x, vertex)
+        const column = columns.get(p.x)
+        if (column) column.push(vertex)
+        else columns.set(p.x, [vertex])
+        vertices.push(vertex)
+      }
+      return vertex
     }
     for (const path of paths) {
-      for (const p of path) getEvent(p)
-      for (let i = 1; i < path.length; i++) {
-        const a = path[i - 1],
-          b = path[i],
-          horizontal = a.y === b.y
-        const line = horizontal ? rows.get(a.y)! : columns.get(a.x)!
-        const first = horizontal ? a.x : a.y,
-          second = horizontal ? b.x : b.y
-        line.get(Math.min(first, second))!.start++
-        line.get(Math.max(first, second))!.end++
-      }
-    }
-    const sweep = (lines: Map<number, Map<number, Event>>, before: number, after: number) => {
-      for (const line of lines.values()) {
-        let active = 0
-        let start: Point | undefined
-        for (const [, event] of [...line].sort((a, b) => a[0] - b[0])) {
-          const v = vertices.get(event.point.x + ',' + event.point.y)!
-          if (active) v.directions |= before
-          const next = active + event.start - event.end
-          if (next) v.directions |= after
-          if (!active && next) start = event.point
-          if (active && !next && start) traces.push([start, event.point])
-          active = next
+      let previous: Vertex | undefined
+      for (const p of path) {
+        const vertex = vertexAt(p)
+        if (previous) {
+          const horizontal = p.y === previous.point.y
+          const axis = horizontal ? 'horizontal' : 'vertical'
+          const forward = horizontal ? previous.point.x <= p.x : previous.point.y <= p.y
+          // Sweeping in increasing coordinate order, enter at the low end and leave at the high end.
+          const delta = forward ? 1 : -1
+          previous[axis] += delta
+          vertex[axis] -= delta
         }
+        previous = vertex
       }
     }
-    sweep(rows, 1, 2)
-    sweep(columns, 4, 8)
-    for (const { directions, point } of vertices.values()) {
+    const sweep = (line: Vertex[], axis: 'horizontal' | 'vertical', before: number, after: number) => {
+      const coordinate = axis === 'horizontal' ? 'x' : 'y'
+      line.sort((a, b) => a.point[coordinate] - b.point[coordinate])
+      let active = 0
+      let start: Point | undefined
+      for (const vertex of line) {
+        if (active) vertex.directions |= before
+        const next = active + vertex[axis]
+        if (next) vertex.directions |= after
+        if (!active && next) start = vertex.point
+        if (active && !next && start) traces.push([start, vertex.point])
+        active = next
+      }
+    }
+    for (const row of rows.values()) sweep([...row.values()], 'horizontal', 1, 2)
+    for (const column of columns.values()) sweep(column, 'vertical', 4, 8)
+    for (const { directions, point } of vertices) {
       if ([7, 11, 13, 14, 15].includes(directions)) junctions.push({ x: point.x, y: point.y, net })
     }
   }

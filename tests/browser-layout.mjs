@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { withBrowser } from './browser-session.mjs';
+import { workbench } from './workbench.mjs';
 
 await withBrowser(async (page, _version, origin) => {
+  const { uploadCircuit, save } = workbench(page);
   await page.goto(origin);
   await page.evaluate(() => document.fonts.ready);
   const el = selector => page.locator(selector);
@@ -9,9 +11,7 @@ await withBrowser(async (page, _version, origin) => {
   for (const tool of ['Wire tool', 'Pan tool'])
     assert.equal(await page.getByRole('button', { name: tool, pressed: false }).count(), 1);
   async function open(circuit) {
-    await el('#file').setInputFiles({
-      name: 'layout.logic.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(circuit)),
-    });
+    await uploadCircuit(circuit, 'layout.logic.json');
     await el('#project-title').filter({ hasText: circuit.name }).waitFor();
   }
   async function inViewport(selector) {
@@ -230,5 +230,28 @@ await withBrowser(async (page, _version, origin) => {
   await el('#undo').click(); // toggle
   await el('#undo').click(); // placement
   await el('#counts').filter({ hasText: '0 components · 0 wires' }).waitFor();
+
+  const importedName = '  Logic\nBoard  ';
+  const waitForName = name => page.waitForFunction(
+    expected => document.querySelector('#project-title').textContent === expected, name);
+  const warnsOnLeave = () => page.evaluate(() =>
+    !window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
+  await uploadCircuit({ version: 1, name: importedName, nodes: [], wires: [] }, 'name.logic.json');
+  await waitForName(importedName);
+  await el('#rename').click();
+  assert.equal(await warnsOnLeave(), false, 'Opening Rename on an imported title leaves the circuit clean');
+  const nameField = el('#circuit-name');
+  await nameField.press('Enter');
+  await el('#rename-dialog').waitFor({ state: 'hidden' });
+  assert.equal((await save()).name, importedName, 'Confirming an untouched title preserves its original text');
+  assert(await el('#undo').isDisabled());
+
+  await el('#rename').click();
+  await nameField.fill('LogicBoard');
+  assert(await warnsOnLeave(), 'An explicit edit to the displayed title must warn before leaving');
+  await nameField.press('Enter');
+  await waitForName('LogicBoard');
+  await el('#undo').click();
+  await waitForName(importedName);
 });
 console.log('Browser layout checks passed');

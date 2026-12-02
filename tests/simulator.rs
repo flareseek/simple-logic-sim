@@ -2037,6 +2037,43 @@ fn wiring_a_disabled_feedback_control_preserves_held_bits() {
 }
 
 #[test]
+fn a_new_latch_feedback_path_uses_the_edited_memory_word_as_its_enable() {
+    for kind in ["ROM", "RAM"] {
+        let mut nodes = vec![
+            input("set", "11"),
+            input("addr", "0"),
+            json!({"id":"enable","kind":kind,"width":2,"addressBits":1}),
+            node("reset", "AND", 2),
+            node("q", "NOR", 2),
+            node("nq", "NOR", 2),
+        ];
+        let mut wires = vec![
+            wire("enable", 0, "reset", 1),
+            wire("addr", 0, "enable", 0),
+            wire("reset", 0, "q", 0),
+            wire("set", 0, "nq", 0),
+            wire("nq", 0, "q", 1),
+            wire("q", 0, "nq", 1),
+        ];
+        let mut run = Run::new(nodes.clone(), wires.clone());
+        run.settle(1);
+        run.set("set", "00");
+        run.settle(1);
+        assert_eq!(run.value("q"), "11");
+
+        nodes[0]["value"] = json!("00");
+        nodes[2]["contents"] = json!({"0":"01"});
+        wires.push(wire("q", 0, "reset", 0));
+        run.sim = run
+            .sim
+            .edited(&json!({"nodes": nodes, "wires": wires}).to_string())
+            .unwrap();
+        assert_eq!(run.settle(1).0["status"], "stable");
+        assert_eq!(run.value("q"), "1X", "{kind}");
+    }
+}
+
+#[test]
 fn wiring_feedback_masked_by_a_constant_extension_lane_preserves_a_latch() {
     let mut nodes = vec![
         input("set", "1"),
@@ -3011,6 +3048,119 @@ fn distributing_a_clock_through_a_bus_keeps_registers_in_step() {
 }
 
 #[test]
+fn copying_a_clock_to_a_spare_bus_lane_keeps_registers_in_step() {
+    let mut run = Run::new(
+        vec![
+            node("clock", "Clock", 1),
+            input("one", "1"),
+            node("pack", "Joiner", 2),
+            node("unpack", "Splitter", 2),
+            node("first", "Register", 1),
+            node("second", "Register", 1),
+        ],
+        vec![
+            wire("clock", 0, "pack", 0),
+            wire("pack", 0, "unpack", 0),
+            wire("unpack", 0, "pack", 1),
+            wire("clock", 0, "first", 1),
+            wire("unpack", 1, "second", 1),
+            wire("one", 0, "first", 0),
+            wire("first", 0, "second", 0),
+        ],
+    );
+    assert_eq!(run.settle(1).0["status"], "stable");
+    for expected in [("1", "0"), ("1", "0"), ("1", "1")] {
+        run.sim.toggle_clocks();
+        assert_eq!(run.settle(1).0["status"], "stable");
+        assert_eq!((run.value("first"), run.value("second")), expected);
+    }
+}
+
+#[test]
+fn a_feedback_lane_shares_a_clock_bus_without_delaying_register_sampling() {
+    let nodes = vec![
+        node("clock", "Clock", 1),
+        input("one", "1"),
+        node("pack", "Joiner", 3),
+        node("unpack", "Splitter", 3),
+        node("first", "Register", 1),
+        node("second", "Register", 1),
+        input("off", "1"),
+        input("extra", "Z"),
+        node("switch", "Transistor", 1),
+        gate("net", "Resolved Net", 1, 2),
+        node("feedback_sample", "Register", 1),
+    ];
+    let mut wires = vec![
+        wire("clock", 0, "pack", 0),
+        wire("pack", 0, "unpack", 0),
+        wire("unpack", 0, "pack", 1),
+        wire("clock", 0, "first", 1),
+        wire("unpack", 1, "second", 1),
+        wire("one", 0, "first", 0),
+        wire("first", 0, "second", 0),
+        wire("off", 0, "switch", 1),
+        wire("switch", 0, "net", 0),
+        wire("extra", 0, "net", 1),
+        wire("net", 0, "pack", 2),
+        wire("unpack", 2, "feedback_sample", 0),
+        wire("net", 0, "feedback_sample", 1),
+    ];
+    let mut run = Run::new(nodes.clone(), wires.clone());
+    run.settle(1);
+    wires.push(wire("unpack", 2, "switch", 0));
+    run.sim = run
+        .sim
+        .edited(&json!({"nodes":nodes,"wires":wires}).to_string())
+        .unwrap();
+    assert_eq!(run.settle(1).0["status"], "stable");
+    run.sim.toggle_clocks();
+    assert_eq!(run.settle(1).0["status"], "stable");
+    assert_eq!((run.value("first"), run.value("second")), ("1", "0"));
+
+    run.set("off", "0");
+    run.settle(1);
+    assert_eq!(run.value("pack"), "Z11");
+    // A one-wave pulse on lane 2 keeps circulating after its driver releases.
+    run.set("extra", "X");
+    run.sim.advance(1);
+    run.set("extra", "Z");
+    assert_eq!(
+        run.settle(1).0["loopNodes"],
+        json!(["pack", "unpack", "switch", "net"])
+    );
+    run.set("off", "1");
+    assert_eq!(run.settle(1).0["status"], "stable");
+    assert_eq!(run.value("pack"), "Z11");
+    assert_eq!(run.value("second"), "0");
+
+    // A rising edge at the start of the feedback path still samples the
+    // previous lane value at its far end.
+    run.set("extra", "0");
+    run.settle(1);
+    run.set("extra", "1");
+    run.settle(1);
+    assert_eq!(run.value("pack"), "111");
+    assert_eq!(run.value("feedback_sample"), "0");
+
+    run.sim.toggle_clocks();
+    run.settle(1);
+    run.sim.toggle_clocks();
+    run.sim.advance(2); // The source and the first wiring visit have committed.
+    run.sim = run
+        .sim
+        .edited(&json!({"nodes":nodes,"wires":wires}).to_string())
+        .unwrap();
+    assert_eq!(run.settle(1).0["status"], "stable");
+    assert_eq!(run.value("second"), "0");
+    run.sim.toggle_clocks();
+    run.settle(1);
+    run.sim.toggle_clocks();
+    run.settle(1);
+    assert_eq!(run.value("second"), "1");
+}
+
+#[test]
 fn extending_a_clock_bus_preserves_edges_on_copied_and_replicated_lanes() {
     for (mode, clock_pin, lane) in [("zero", 0, 0), ("sign", 0, 127), ("input", 1, 127)] {
         let mut run = Run::new(
@@ -3665,6 +3815,214 @@ fn plexers_hold_feedback_when_only_an_unselected_mux_input_is_rewired() {
     run.sim = run.sim.edited(&doc("0", "b").to_string()).unwrap();
     run.settle(1);
     assert_eq!(run.value("mux"), "1");
+}
+
+#[test]
+fn growing_a_mux_starts_a_new_data_return_on_the_old_select_pin_unknown() {
+    let mut nodes = vec![
+        input("a", "1"),
+        input("b", "1"),
+        input("address", "10"),
+        node("mux", "Multiplexer", 1),
+    ];
+    let mut run = Run::new(
+        nodes.clone(),
+        vec![
+            wire("a", 0, "mux", 0),
+            wire("b", 0, "mux", 1),
+            wire("mux", 0, "mux", 2),
+        ],
+    );
+    run.settle(1);
+    assert_eq!(run.value("mux"), "1");
+    nodes[3]["selectBits"] = json!(2);
+    let wires = [wire("mux", 0, "mux", 2), wire("address", 0, "mux", 4)];
+    run.sim = run
+        .sim
+        .edited(&json!({"nodes":nodes,"wires":wires}).to_string())
+        .unwrap();
+    assert_eq!(run.settle(1).0["status"], "stable");
+    assert_eq!(run.value("mux"), "X");
+}
+
+#[test]
+fn shrinking_a_mux_starts_a_new_select_return_on_an_old_data_pin_unknown() {
+    let mut nodes = vec![
+        input("zero", "0"),
+        input("one", "1"),
+        input("address", "00"),
+        json!({"id":"mux","kind":"Multiplexer","width":1,"selectBits":2}),
+    ];
+    let mut run = Run::new(
+        nodes.clone(),
+        vec![
+            wire("one", 0, "mux", 0),
+            wire("mux", 0, "mux", 2),
+            wire("address", 0, "mux", 4),
+        ],
+    );
+    run.settle(1);
+    run.set("address", "10");
+    run.settle(1);
+    assert_eq!(run.value("mux"), "1");
+    nodes[2] = input("address", "10");
+    nodes[3]["selectBits"] = json!(1);
+    let wires = [
+        wire("zero", 0, "mux", 0),
+        wire("one", 0, "mux", 1),
+        wire("mux", 0, "mux", 2),
+    ];
+    run.sim = run
+        .sim
+        .edited(&json!({"nodes":nodes,"wires":wires}).to_string())
+        .unwrap();
+    assert_eq!(run.settle(1).0["status"], "stable");
+    assert_eq!(run.value("mux"), "X");
+}
+
+#[test]
+fn resizing_a_mux_keeps_a_held_bit_on_the_same_selected_data_pin() {
+    let nodes = vec![
+        input("one", "1"),
+        input("address", "0"),
+        node("mux", "Multiplexer", 1),
+    ];
+    let wires = vec![
+        wire("one", 0, "mux", 0),
+        wire("mux", 0, "mux", 1),
+        wire("address", 0, "mux", 2),
+    ];
+    let mut run = Run::new(nodes.clone(), wires.clone());
+    run.settle(1);
+    run.set("address", "1");
+    run.settle(1);
+    assert_eq!(run.value("mux"), "1");
+    for (width, address, select_pin) in [(2, "01", 4), (1, "1", 2)] {
+        let mut nodes = nodes.clone();
+        let mut wires = wires.clone();
+        nodes[1] = input("address", address);
+        nodes[2]["selectBits"] = json!(width);
+        wires[2] = wire("address", 0, "mux", select_pin);
+        run.sim = run
+            .sim
+            .edited(&json!({"nodes":nodes,"wires":wires}).to_string())
+            .unwrap();
+        assert_eq!(run.settle(1).0["status"], "stable");
+        assert_eq!(run.value("mux"), "1");
+    }
+}
+
+#[test]
+fn tying_an_unselected_lower_mux_input_to_the_selected_feedback_driver_preserves_q() {
+    let nodes = vec![
+        input("s", "0"),
+        input("one", "1"),
+        node("mux", "Multiplexer", 1),
+    ];
+    let mut wires = vec![
+        wire("mux", 0, "mux", 1),
+        wire("s", 0, "mux", 2),
+        wire("one", 0, "mux", 0),
+    ];
+    let mut run = Run::new(nodes.clone(), wires.clone());
+    run.settle(1);
+    run.set("s", "1");
+    run.settle(1);
+    assert_eq!(run.value("mux"), "1");
+    *wires.last_mut().unwrap() = wire("mux", 0, "mux", 0);
+    let mut nodes = nodes;
+    nodes[0] = input("s", "1");
+    run.sim = run
+        .sim
+        .edited(&json!({"nodes":nodes,"wires":wires}).to_string())
+        .unwrap();
+    assert_eq!(run.settle(1).0["status"], "stable");
+    assert_eq!(run.value("mux"), "1");
+}
+
+#[test]
+fn rewiring_a_redundant_mux_select_bit_preserves_a_held_value() {
+    let nodes = vec![
+        input("set", "0"),
+        input("zero", "0"),
+        node("hold", "OR", 1),
+        node("select", "Joiner", 2),
+        json!({"id":"mux","kind":"Multiplexer","width":1,"selectBits":2}),
+    ];
+    let mut wires = vec![
+        wire("set", 0, "hold", 0),
+        wire("mux", 0, "hold", 1),
+        wire("hold", 0, "mux", 0),
+        wire("hold", 0, "mux", 1),
+        wire("set", 0, "mux", 2),
+        wire("zero", 0, "mux", 3),
+        wire("select", 0, "mux", 4),
+        wire("zero", 0, "select", 1),
+        wire("zero", 0, "select", 0),
+    ];
+    let mut run = Run::new(nodes.clone(), wires.clone());
+    run.set("set", "1");
+    run.settle(1);
+    run.set("set", "0");
+    run.settle(1);
+    assert_eq!(run.value("mux"), "1");
+    // The high select bit stays low, so both reachable addresses still select hold.
+    *wires.last_mut().unwrap() = wire("mux", 0, "select", 0);
+    run.sim = run
+        .sim
+        .edited(&json!({"nodes":nodes,"wires":wires}).to_string())
+        .unwrap();
+    assert_eq!(run.settle(1).0["status"], "stable");
+    assert_eq!(run.value("mux"), "1");
+}
+
+#[test]
+fn a_mux_with_identical_data_inputs_cannot_oscillate_through_its_select_pin() {
+    let mut run = Run::new(
+        vec![
+            input("enable", "0"),
+            node("ring", "NAND", 1),
+            node("mux", "Multiplexer", 1),
+        ],
+        vec![
+            wire("enable", 0, "ring", 0),
+            wire("ring", 0, "ring", 1),
+            wire("ring", 0, "mux", 0),
+            wire("ring", 0, "mux", 1),
+            wire("mux", 0, "mux", 2),
+        ],
+    );
+    assert_eq!(run.settle(1).0["status"], "stable");
+    assert_eq!(run.value("mux"), "1");
+    run.set("enable", "1");
+    assert_eq!(run.settle(1).0["loopNodes"], json!(["ring"]));
+}
+
+#[test]
+fn selecting_between_the_highest_mux_inputs_can_sustain_an_oscillation() {
+    let mut wires = vec![
+        wire("one", 0, "mux", 126),
+        wire("last", 0, "mux", 127),
+        wire("select", 0, "mux", 128),
+        wire("mux", 0, "select", 0),
+    ];
+    for bit in 1..7 {
+        wires.push(wire("one", 0, "select", bit));
+    }
+    let mut run = Run::new(
+        vec![
+            input("one", "1"),
+            input("last", "1"),
+            node("select", "Joiner", 7),
+            json!({"id":"mux","kind":"Multiplexer","width":1,"selectBits":7}),
+        ],
+        wires,
+    );
+    assert_eq!(run.settle(1).0["status"], "stable");
+    assert_eq!(run.value("mux"), "1");
+    // Input 126 drives 1 and 127 drives 0, so selecting with Q now inverts Q.
+    run.set("last", "0");
+    assert_eq!(run.settle(1).0["loopNodes"], json!(["select", "mux"]));
 }
 
 #[test]

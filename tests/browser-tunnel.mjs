@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { pinPosition, withBrowser } from './browser-session.mjs';
+import { workbench } from './workbench.mjs';
 import latch from '../examples/d-latch.logic.json' with { type: 'json' };
 
 const source = { id: 'a', kind: 'Input', width: 4, label: 'A', value: '10X1', x: 120, y: 120 };
@@ -7,37 +8,22 @@ const output = { id: 'q', kind: 'Output', width: 4, label: 'Q', x: 624, y: 288 }
 const bus = { version: 1, name: 'Tunnel bus', nodes: [source, output], wires: [] };
 
 await withBrowser(async (page, _version, origin) => {
+  const { canvas, click, save, uploadCircuit } = workbench(page);
   page.setDefaultTimeout(5000);
   await page.setViewportSize({ width: 1600, height: 960 });
   await page.goto(origin);
-  const canvas = page.locator('#schematic');
   const palette = page.locator('[data-kind="Tunnel"]');
   const label = page.locator('#component-label');
   const waitText = (selector, text) => page.locator(selector).getByText(text, { exact: true }).waitFor();
   const signal = (id, value) => waitText('[data-signal="' + id + '"]', value);
   const tool = name => page.locator('[data-tool="' + name + '"]').click();
-  async function click(x, y) {
-    const position = await canvas.evaluate((c, p) => {
-      const px = c.getContext('2d').getTransform().transformPoint(p), box = c.getBoundingClientRect();
-      return { x: px.x * box.width / c.width, y: px.y * box.height / c.height };
-    }, { x, y });
-    await canvas.click({ position });
-  }
   async function edit(field, value) {
     await field.fill(value);
     await field.press('Enter');
   }
   async function open(doc) {
-    await page.locator('#file').setInputFiles({
-      name: 'tunnel.logic.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(doc)),
-    });
+    await uploadCircuit(doc, 'tunnel.logic.json');
     await waitText('#project-title', doc.name);
-  }
-  async function save() {
-    const [download] = await Promise.all([page.waitForEvent('download'), page.locator('#save').click()]);
-    const chunks = [];
-    for await (const chunk of await download.createReadStream()) chunks.push(chunk);
-    return JSON.parse(Buffer.concat(chunks));
   }
   async function placeTunnel(x, y, count) {
     await palette.click();

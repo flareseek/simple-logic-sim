@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { pinPosition, withBrowser } from './browser-session.mjs';
+import { workbench } from './workbench.mjs';
 
 const input = (id, value, x, y) => ({ id, kind: 'Input', label: id, value, width: value.length, x, y });
 const supply = input('Supply', '1', 120, 120);
@@ -9,6 +10,7 @@ const output = { id: 'q', kind: 'Probe', label: 'Q', width: 1, x: 696, y: 288 };
 const base = { version: 1, name: 'Wiring a CMOS inverter', nodes: [supply, ground, control, output], wires: [] };
 
 await withBrowser(async (page, _version, origin) => {
+  const { click, save, uploadCircuit } = workbench(page);
   await page.setViewportSize({ width: 1600, height: 960 });
   page.setDefaultTimeout(5000);
   await page.goto(origin);
@@ -20,25 +22,8 @@ await withBrowser(async (page, _version, origin) => {
   const signal = (id, value) => page.locator('[data-signal="' + id + '"]').getByText(value, { exact: true }).waitFor();
   const reading = value => page.locator('#component-signal').getByText(value, { exact: true }).waitFor();
   const count = n => page.locator('#counts').getByText('6 components · ' + n + (n === 1 ? ' wire' : ' wires'), { exact: true }).waitFor();
-  const canvas = page.locator('#schematic');
-  async function click(x, y) {
-    const position = await canvas.evaluate((c, point) => {
-      const pixel = c.getContext('2d').getTransform().transformPoint(point);
-      const box = c.getBoundingClientRect();
-      return { x: pixel.x * box.width / c.width, y: pixel.y * box.height / c.height };
-    }, { x, y });
-    await canvas.click({ position });
-  }
-  async function save() {
-    const [download] = await Promise.all([page.waitForEvent('download'), page.locator('#save').click()]);
-    const chunks = [];
-    for await (const chunk of await download.createReadStream()) chunks.push(chunk);
-    return JSON.parse(Buffer.concat(chunks));
-  }
   async function open(doc) {
-    await page.locator('#file').setInputFiles({
-      name: 'switch.logic.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(doc)),
-    });
+    await uploadCircuit(doc, 'switch.logic.json');
     await page.locator('#project-title').getByText(doc.name, { exact: true }).waitFor();
   }
   async function wire(from, to, n) {

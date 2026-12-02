@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { autoBranch, autoRoute, crossesBody, WireBodyIndex } from '../web/wire-routing.ts'
-import { symbolFootprint } from '../web/canvas-geometry.ts'
+import { pins, symbolFootprint } from '../web/canvas-geometry.ts'
+import { routingBounds } from '../web/canvas-layout.ts'
 
 const p = (x, y) => ({ x, y })
 
@@ -203,6 +204,18 @@ test('a rotated input and output both clear a gate blocking their direct path', 
     assert(Math.max(a.x, b.x) < box.left || Math.min(a.x, b.x) > box.right ||
       Math.max(a.y, b.y) < box.top || Math.min(a.y, b.y) > box.bottom)
   }
+})
+
+test('a wire threads between nearby symbols when their caption margins enclose its source', () => {
+  const nodes = [
+    ['Input', 120, 192, 0], ['Output', 240, 180, 270],
+    ['OR', 180, 132, 90], ['Buffer', 168, 252, 0],
+  ].map(([kind, x, y, rotation]) => ({ id: kind, kind, label: kind, width: 1, x, y, rotation }))
+  const path = autoRoute(pins(nodes[0])[0], pins(nodes[1])[0], nodes.map(routingBounds))
+  checkDirection(path[0], path[1], [1, 0])
+  checkDirection(path.at(-2), path.at(-1), [0, -1])
+  for (const node of nodes)
+    assert(!crossesBody(path, symbolFootprint(node)), 'wire crosses the ' + node.kind)
 })
 
 test('a left-facing register output can turn in the narrow gap before a neighboring register', () => {

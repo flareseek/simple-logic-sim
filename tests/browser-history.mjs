@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { withBrowser } from './browser-session.mjs';
+import { workbench } from './workbench.mjs';
 
 await withBrowser(async (page, _version, origin) => {
+  const { save: saved, uploadCircuit } = workbench(page);
   await page.setViewportSize({ width: 1600, height: 940 });
   await page.goto(origin + '/?example=d-latch');
   const el = selector => page.locator(selector);
@@ -11,12 +13,6 @@ await withBrowser(async (page, _version, origin) => {
     await el(id).fill(value);
     await el(id).press('Enter');
   };
-  async function saved(activate = () => el('#save').click()) {
-    const [download] = await Promise.all([page.waitForEvent('download'), activate()]);
-    const chunks = [];
-    for await (const chunk of await download.createReadStream()) chunks.push(chunk);
-    return JSON.parse(Buffer.concat(chunks));
-  }
   const undo = el('#undo'), redo = el('#redo');
   await signal('d', '1');
   assert.equal(await undo.count(), 1, 'the editor exposes its Undo command');
@@ -114,13 +110,25 @@ await withBrowser(async (page, _version, origin) => {
     { id: 'in', kind: 'Input', label: '', width: 1, x: 120, y: 120, value: '1' },
     { id: 'out', kind: 'Output', label: '', width: 1, x: 360, y: 120 },
   ], wires: [{ from: { node: 'in', pin: 0 }, to: { node: 'out', pin: 0 }, points: [] }] };
-  await el('#file').setInputFiles({ name: 'terminals.json', mimeType: 'application/json',
-    buffer: Buffer.from(JSON.stringify(unnamed)) });
+  await uploadCircuit(unnamed, 'terminals.json');
   await signal('out', '1');
   const names = () => el('.signal-row span').allTextContents();
   assert.deepEqual(await names(), ['Input', 'Output'], 'unnamed terminals have the same names in the monitor and on the canvas');
   await page.getByTitle('Inspect Output', { exact: true }).click();
+  const terminalLabel = el('#component-label');
+  for (const blank of ['', '   ']) {
+    await terminalLabel.fill('Provisional');
+    await terminalLabel.fill(blank);
+    await terminalLabel.press('Tab');
+    assert.equal(await terminalLabel.inputValue(), '', 'a blank draft preserves the original empty label');
+    assert(await undo.isDisabled(), 'abandoning the label edit keeps the imported circuit clean');
+  }
   await field('#component-label', 'Result');
+  await page.getByTitle('Inspect Result', { exact: true }).waitFor();
+  await field('#component-label', '');
+  await page.getByTitle('Inspect Output', { exact: true }).waitFor();
+  assert.equal(await terminalLabel.inputValue(), 'Output', 'clearing a named terminal restores its component name');
+  await undo.click();
   await page.getByTitle('Inspect Result', { exact: true }).waitFor();
   await undo.click();
   assert.deepEqual(await names(), ['Input', 'Output']);
@@ -154,10 +162,7 @@ await withBrowser(async (page, _version, origin) => {
   assert.equal(await el('#component-label').inputValue(), 'Unsaved label', 'cancelling keeps the draft available');
   assert.equal((await saved()).nodes[0].label, 'Unsaved label');
   await el('#component-label').fill('Edited again');
-  await Promise.all([page.waitForEvent('dialog'), el('#file').setInputFiles({
-    name: 'replacement.json', mimeType: 'application/json',
-    buffer: Buffer.from(JSON.stringify({ ...unnamed, name: 'Replacement' })),
-  })]);
+  await Promise.all([page.waitForEvent('dialog'), uploadCircuit({ ...unnamed, name: 'Replacement' }, 'replacement.json')]);
   assert.equal(prompts, beforeDraft + 2, 'opening a file checks the focused draft too');
   assert.equal((await saved()).nodes[0].label, 'Edited again', 'the retained draft can still be saved');
   await el('#component-label').fill('Temporary label');

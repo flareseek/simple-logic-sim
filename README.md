@@ -2,6 +2,8 @@
 
 Build and run digital circuits on a Canvas 2D workbench. The editor opens on an empty grid. **Examples** includes a 4-bit ripple-carry adder, three latches, a rising-edge D flip-flop, a transistor-level CMOS inverter, and a ROM-to-RAM transfer.
 
+For a walkthrough of an edit from the canvas to the Rust engine, and a guide to where to make changes, see the [contributor architecture guide (한국어)](docs/architecture.md).
+
 ## Run locally
 
 Install Node.js 22.18 or later and a recent stable Rust toolchain with rustup. From the project directory, run

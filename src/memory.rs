@@ -142,14 +142,14 @@ impl Storage {
         mut emit: impl FnMut(usize, Signal),
     ) -> Option<StorageUpdate> {
         let input = |pin: usize, absent| node.inputs[pin].map(&read).unwrap_or(absent);
-        let one = Signal::ZERO.invert();
         let zero = Signal::zero(node.width);
         let clock = match node.kind {
             Kind::Ram => input(2, Signal::X),
             Kind::Rom => Signal::X,
             _ => input(1, Signal::X),
         };
-        let rising = sampling == Sampling::Running && self.clock == Signal::ZERO && clock == one;
+        let rising =
+            sampling == Sampling::Running && self.clock == Signal::ZERO && clock == Signal::ONE;
         let mut write = None;
         let output = match self.words {
             Words::Single(q) => {
@@ -157,7 +157,7 @@ impl Storage {
                 if rising {
                     let d = input(0, Signal::X).logic_value();
                     next = if node.kind == Kind::Register {
-                        select(input(2, one), d, q)
+                        select(input(2, Signal::ONE), d, q)
                     } else {
                         match node.flip_flop_type {
                             FlipFlopType::D => d,
@@ -165,29 +165,34 @@ impl Storage {
                             FlipFlopType::Jk => select(q, input(3, Signal::X).invert(), d),
                             FlipFlopType::Sr => {
                                 let r = input(3, Signal::X);
-                                select(d, select(r, Signal::X, one), select(r, Signal::ZERO, q))
+                                select(
+                                    d,
+                                    select(r, Signal::X, Signal::ONE),
+                                    select(r, Signal::ZERO, q),
+                                )
                             }
                         }
                     };
                 }
-                if sampling != Sampling::Hold {
-                    let clear_pin = if node.kind == Kind::Register { 3 } else { 2 };
+                if sampling != Sampling::Hold
+                    && let Some(clear_pin) = node.kind.clear_pin()
+                {
                     next = select(input(clear_pin, Signal::ZERO), zero, next);
                 }
                 if q != next {
                     write = Some((0, next));
                 }
                 if node.kind == Kind::FlipFlop {
-                    emit(node.first + 1, next.invert());
+                    emit(node.first_output + 1, next.invert());
                 }
                 next
             }
             Words::Array { .. } => {
                 let address = input(0, Signal::X);
-                if address.known == Signal::zero(node.input_width).known {
+                if address.known == Signal::width_mask(node.input_width) {
                     let address = address.bits as u32;
                     let old = self.word(address, node.width);
-                    if rising && input(3, Signal::X) == one {
+                    if rising && input(3, Signal::X) == Signal::ONE {
                         let value = input(1, Signal::X).logic_value();
                         if old != value {
                             write = Some((address, value));
@@ -201,7 +206,7 @@ impl Storage {
                 }
             }
         };
-        emit(node.first, output);
+        emit(node.first_output, output);
         (clock != self.clock || write.is_some()).then_some(StorageUpdate { clock, write })
     }
 }
@@ -211,12 +216,8 @@ fn select(control: Signal, high: Signal, low: Signal) -> Signal {
     if control == Signal::ZERO {
         return low;
     }
-    if control == Signal::ZERO.invert() {
+    if control == Signal::ONE {
         return high;
     }
-    let known = high.known & low.known & !(high.bits ^ low.bits);
-    Signal {
-        known,
-        bits: high.bits & known,
-    }
+    high.consensus(low).logic_value()
 }

@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import { withBrowser } from './browser-session.mjs';
+import { workbench } from './workbench.mjs';
 import gatedSr from '../gated-sr-latch.logic.json' with { type: 'json' };
 import dLatch from '../examples/d-latch.logic.json' with { type: 'json' };
 import dFlipFlop from '../examples/d-flip-flop.logic.json' with { type: 'json' };
 
 await withBrowser(async (page, _version, origin) => {
+  const { canvas, uploadCircuit } = workbench(page);
   await page.setViewportSize({ width: 2200, height: 1080 });
   page.setDefaultTimeout(5000);
-  const canvas = page.locator('#schematic');
   const monitor = label => page.getByTitle('Inspect ' + label, { exact: true }).locator('code');
   const waitText = (locator, text) => locator.getByText(text, { exact: true }).waitFor();
   const setField = async (selector, value) => {
@@ -129,9 +130,7 @@ await withBrowser(async (page, _version, origin) => {
     { from: { node: 'external', pin: 0 }, to: { node: buffer.id, pin: 0, side: 'out' }, points: [] },
   );
   await page.goto(origin);
-  await page.locator('#file').setInputFiles({
-    name: 'shared-latch.logic.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(shared)),
-  });
+  await uploadCircuit(shared, 'shared-latch.logic.json');
   await waitText(page.locator('#project-title'), shared.name);
   await step('1'); await outputs('1', '0', 'enabled return drives the shared wire');
   await setInput('R (Reset)', '1'); await outputs('0', '0', 'both controls asserted on the shared latch');
@@ -152,9 +151,7 @@ await withBrowser(async (page, _version, origin) => {
   }
   feedback.points = [];
   await page.goto(origin);
-  await page.locator('#file').setInputFiles({
-    name: 'tied-latch.logic.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(tied)),
-  });
+  await uploadCircuit(tied, 'tied-latch.logic.json');
   await waitText(page.locator('#project-title'), tied.name);
   await step('1'); await outputs('1', '0', 'set with tied feedback gates');
   await setInput('R (Reset)', '1'); await outputs('0', '0', 'both latch controls asserted');

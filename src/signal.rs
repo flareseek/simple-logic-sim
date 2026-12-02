@@ -10,10 +10,15 @@ impl Signal {
     pub(crate) const MAX_WIDTH: u8 = u128::BITS as u8;
     pub(crate) const X: Self = Self { known: 0, bits: 0 };
     pub(crate) const ZERO: Self = Self { known: 1, bits: 0 };
+    pub(crate) const ONE: Self = Self { known: 1, bits: 1 };
+
+    pub(crate) fn width_mask(width: u8) -> u128 {
+        u128::MAX >> (Self::MAX_WIDTH - width)
+    }
 
     pub(crate) fn zero(width: u8) -> Self {
         Self {
-            known: u128::MAX >> (Self::MAX_WIDTH - width),
+            known: Self::width_mask(width),
             bits: 0,
         }
     }
@@ -21,7 +26,7 @@ impl Signal {
     pub(crate) fn floating(width: u8) -> Self {
         Self {
             known: 0,
-            bits: Self::zero(width).known,
+            bits: Self::width_mask(width),
         }
     }
 
@@ -49,14 +54,40 @@ impl Signal {
 
     /// Append one ASCII digit per lane, most significant first.
     pub(crate) fn write_binary(self, width: u8, value: &mut Vec<u8>) {
-        for bit in (0..width).rev() {
-            let mask = 1 << bit;
-            value.push(match (self.known & mask != 0, self.bits & mask != 0) {
-                (true, false) => b'0',
-                (true, true) => b'1',
-                (false, false) => b'X',
-                (false, true) => b'Z',
-            });
+        const DIGITS: &[u8; 4] = b"XZ01";
+        // Each pair of four-bit masks identifies the four output digits.
+        const GROUPS: [[u8; 4]; 256] = {
+            let mut groups = [[0; 4]; 256];
+            let mut pair = 0;
+            while pair < groups.len() {
+                let mut bit = 0;
+                while bit < 4 {
+                    let known = (pair >> (4 + bit)) & 1;
+                    let data = (pair >> bit) & 1;
+                    groups[pair][3 - bit] = DIGITS[known * 2 + data];
+                    bit += 1;
+                }
+                pair += 1;
+            }
+            groups
+        };
+        if width == 1 {
+            value.push(DIGITS[((self.known & 1) * 2 + (self.bits & 1)) as usize]);
+            return;
+        }
+        let group = |bit| {
+            let known = (self.known >> bit) as usize & 15;
+            let data = (self.bits >> bit) as usize & 15;
+            &GROUPS[known * 16 + data]
+        };
+        value.reserve(usize::from(width));
+        let groups = width / 4;
+        let leading = width % 4;
+        if leading != 0 {
+            value.extend_from_slice(&group(groups * 4)[usize::from(4 - leading)..]);
+        }
+        for index in (0..groups).rev() {
+            value.extend_from_slice(group(index * 4));
         }
     }
 
@@ -67,9 +98,14 @@ impl Signal {
         }
     }
 
+    /// Mask of lanes that changed in either of the two state bits.
+    pub(crate) fn changed_bits(self, other: Self) -> u128 {
+        (self.known ^ other.known) | (self.bits ^ other.bits)
+    }
+
     /// Keep each lane whose four-valued state agrees across both possibilities.
     pub(crate) fn consensus(self, other: Self) -> Self {
-        let equal = !((self.known ^ other.known) | (self.bits ^ other.bits));
+        let equal = !self.changed_bits(other);
         Self {
             known: self.known & equal,
             bits: self.bits & equal,
@@ -90,8 +126,8 @@ impl Signal {
     }
 
     pub(crate) fn resize(self, input_width: u8, output_width: u8, fill: Self) -> Self {
-        let low = Self::zero(input_width.min(output_width)).known;
-        let high = Self::zero(output_width).known & !low;
+        let low = Self::width_mask(input_width.min(output_width));
+        let high = Self::width_mask(output_width) & !low;
         Self {
             known: (self.known & low) | if fill.known != 0 { high } else { 0 },
             bits: (self.bits & low) | if fill.bits != 0 { high } else { 0 },
@@ -166,6 +202,25 @@ impl Signal {
         Self {
             known: self.known,
             bits: self.zeros(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Signal;
+
+    #[test]
+    fn binary_output_preserves_partial_groups_at_every_width() {
+        let digits = "0XZ101Z".repeat(19);
+        for width in 1..=Signal::MAX_WIDTH {
+            let input = &digits[..usize::from(width)];
+            let mut bytes = vec![b'"'];
+            Signal::parse(input, width)
+                .unwrap()
+                .write_binary(width, &mut bytes);
+            assert_eq!(bytes[0], b'"');
+            assert_eq!(&bytes[1..], input.as_bytes());
         }
     }
 }

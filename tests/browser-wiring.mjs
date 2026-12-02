@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { withBrowser } from './browser-session.mjs';
+import { workbench } from './workbench.mjs';
 
 await withBrowser(async (page, _version, origin) => {
   const returnWires = await page.evaluate(async () => {
@@ -11,12 +12,12 @@ await withBrowser(async (page, _version, origin) => {
     const doc = { version: 1, name: 'Return wire', nodes: [joiner, output], wires: [wire] };
     view.setCircuit({ ...doc, nodes: [joiner, { ...output, x: 600 }] });
     view.setCircuit(doc, true); // Move the receiving component behind its source.
-    const moved = view.lines[0].path;
+    const moved = view.layout.lines[0].path;
     const manual = { ...wire, points: [{ x: 480, y: 300 }, { x: 480, y: 432 },
       { x: 48, y: 432 }, { x: 48, y: 300 }] };
     view.setCircuit({ ...doc, nodes: [{ ...joiner, sizePercent: 50 }, output], wires: [manual] });
     view.setCircuit({ ...doc, wires: [manual] }, true); // Grow the joiner into the saved return leg.
-    return [moved, view.lines[0].path];
+    return [moved, view.layout.lines[0].path];
   });
   for (const path of returnWires) {
     assert.deepEqual(path[0], { x: 402, y: 300 });
@@ -42,10 +43,10 @@ await withBrowser(async (page, _version, origin) => {
         connect(from, to, points) { view.setCircuit({ ...doc, wires: [{ from, to, points }] }); },
       });
       view.setCircuit(doc);
-      const start = view.items.get('source').pins[0], end = view.items.get('sink').pins[0];
+      const start = view.layout.items.get('source').pins[0], end = view.layout.items.get('sink').pins[0];
       const draft = { start, path: [start], axis: 'h' };
       view.finishWire(end, draft);
-      return view.lines[0].path;
+      return view.layout.lines[0].path;
     }, [neighborX, neighborY]);
     for (const [i, b] of crowdedPath.slice(1).entries()) {
       const a = crowdedPath[i];
@@ -63,19 +64,10 @@ await withBrowser(async (page, _version, origin) => {
   const wireCount = count => page.waitForFunction(n => {
     return new RegExp('\\b' + n + ' wires?\\b', 'i').test(document.querySelector('#counts').textContent);
   }, count, { timeout: 5000 });
+  const { save, screenPoint, uploadCircuit } = workbench(page);
   async function open(doc) {
-    await page.locator('#file').setInputFiles({
-      name: 'adder.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(doc)),
-    });
+    await uploadCircuit(doc, 'adder.json');
     await wireCount(doc.wires.length);
-  }
-  async function save() {
-    const download = page.waitForEvent('download');
-    await page.locator('#save').click();
-    const stream = await (await download).createReadStream();
-    const chunks = [];
-    for await (const chunk of stream) chunks.push(chunk);
-    return JSON.parse(Buffer.concat(chunks).toString());
   }
   // Both trunks are already in use. The lower horizontal segment starts at a passive
   // input, and the upper segment carries the output of a different source.
@@ -94,19 +86,13 @@ await withBrowser(async (page, _version, origin) => {
     wire(pin('B', 'in'), pin('B2'), [{ x: 336, y: 456 }, { x: 336, y: 576 }]),
   ] };
   await open(shared);
-  const schematic = page.locator('#schematic');
-  const onCanvas = (x, y) => schematic.evaluate((canvas, point) => {
-    const p = canvas.getContext('2d').getTransform().transformPoint(point);
-    const b = canvas.getBoundingClientRect();
-    return [b.left + p.x * b.width / canvas.width, b.top + p.y * b.height / canvas.height];
-  }, { x, y });
   const monitorValue = (id, value) =>
     page.locator('[data-signal="' + id + '"]').getByText(value, { exact: true }).waitFor();
   await monitorValue('A2', '1');
   await monitorValue('B', '0');
   await page.locator('[data-tool="wire"]').click();
-  await page.mouse.click(...await onCanvas(300, 120));
-  await page.mouse.click(...await onCanvas(456, 456));
+  await page.mouse.click(...await screenPoint(300, 120));
+  await page.mouse.click(...await screenPoint(456, 456));
   await wireCount(5);
   for (const id of ['A', 'A2', 'B', 'B2']) await monitorValue(id, 'X');
   const joinedTrunks = await save();
@@ -118,7 +104,7 @@ await withBrowser(async (page, _version, origin) => {
   await open(joinedTrunks);
   for (const id of ['A', 'A2', 'B', 'B2']) await monitorValue(id, 'X');
   await page.locator('[data-tool="select"]').click();
-  await page.mouse.click(...await onCanvas(96, 456));
+  await page.mouse.click(...await screenPoint(96, 456));
   for (const id of ['A', 'A2', 'B', 'B2', 'high', 'low']) await monitorValue(id, '1');
   await save();
   await open(unwired);

@@ -84,3 +84,48 @@ For connections, the timer ran from pressing the destination pin until the probe
 Drag and resize times cover synchronous pointer handling and canvas drawing for the indicated moves, measured across five batches after warm-up. Samples during the gesture and after cancellation compared wire paths, junctions and rendered pixels against the previous build.
 
 Clock latency varied between runs. For 100,000 gates switching together, edge-to-frame time went from 48.7 to 55.3 ms in the standard six-case benchmark. Six dedicated repeats per build measured 55.2 to 54.0 ms.
+
+## Circuit preparation and signal propagation
+
+The following comparison starts from the refactored editor and engine. The optimized build indexes shared terminals by pin and side, sweeps each shared wire vertex once per axis, and stores the destinations of each Rust output in a contiguous slice. Both versions ran the same six-case benchmark five times each on an Apple M3 Pro with Node 24.19.0 and headless Chrome 149.0.7827.55. The build that ran first alternated between pairs. The table shows medians across runs. Each edge time is the mean of the eight measured clock edges in one run.
+
+| Gates | Activity | Preparation before → after (ms) | Edge to frame before → after (ms) |
+| ---: | --- | ---: | ---: |
+| 1,000 | Sparse | 49.1 → 55.9 | 16.6 → 16.6 |
+| 1,000 | Dense | 40.8 → 36.8 | 16.6 → 16.6 |
+| 10,000 | Sparse | 73.9 → 70.5 | 15.8 → 15.8 |
+| 10,000 | Dense | 75.9 → 66.7 | 15.8 → 15.8 |
+| 100,000 | Sparse | 430.9 → 394.4 | 4.8 → 4.8 |
+| 100,000 | Dense | 489.6 → 370.1 | 53.3 → 60.1 |
+
+Dense clock-to-frame latency varied substantially. In ten additional pairs running only the 100,000-gate dense case in a single Chromium process, the medians were 49.8 → 50.5 ms. Both builds produced the expected values and gate evaluation counts on every edge.
+
+| Isolated operation | Workload | Before → after (ms) |
+| --- | --- | ---: |
+| Validate and prepare a document | 32,000 components with named tunnel pairs sharing two drivers | 61.23 → 42.70 |
+| Validate and prepare a document | 256 pairs of 128-bit splitters and joiners, connected by 32,768 wires | 26.16 → 18.20 |
+| Propagate an input transition in release WASM | 100,000 one-bit NOT gates in eight-stage chains | 6.03 → 3.97 |
+| Serialize changed outputs with `take_changes` | 32,000 128-bit NOT gates switching together | 7.82 → 2.88 |
+
+The document timings measure `prepareDocument` in Node, with three warm-ups and 15 alternating samples per build. The WASM timings use three paired runs with five warm-ups and 25 measured transitions per build in each run. Propagation ends when `advance(8192)` reports a stable circuit. Serialization measures the following `take_changes()` call. The comparison checked the returned JSON byte for byte across builds.
+
+## Gate evaluation, dragging and editor updates
+
+On the Apple M3 Pro, the following workloads compared the workspace immediately before and after each change. Times are medians. The engine and memory conversions ran under Node 24.19.0. Editor measurements used headless Chromium 149.0.7827.55.
+
+| Operation | Workload | Before (ms) | After (ms) |
+| --- | --- | ---: | ---: |
+| Propagate one input change | 10,000 one-bit AND, NAND, OR and NOR gates, 32 inputs each | 1.534 | 0.284 |
+| Propagate one input change | Same gates with two inputs each | 0.279 | 0.233 |
+| Drag a connected NOT gate 12 grid steps | 10,000 NOT gates in eight-stage chains, including drawing | 65.7 | 33.3 |
+| Undo or redo a monitored input's deletion | 2,000 monitored inputs | 59.5 | 44.4 |
+| Format a RAM/ROM image for editing | 16,384 fully known 128-bit words | 55.4 | 8.9 |
+| Parse that image back into words | Same image | 40.0 | 12.6 |
+
+The gate benchmark toggled the last input of every gate and timed propagation until stable. It used three paired runs of 15 measured eight-transition batches after three warm-ups. Both builds produced identical changes and evaluation counts. Gates with a decisive input can skip later pins. On a 128-bit workload where all 32 inputs had to be read, propagation took 1.60 ms before and 0.80 ms after. Specializing the gate operations added 6,284 bytes to the uncompressed release WASM.
+
+Drag timings cover synchronous pointer handling and canvas drawing. Each of three paired runs measured five drags after two warm-ups. Wire geometry and sampled pixels matched across builds, including after canceling a drag. The editor history measurement used three paired runs of 12 alternating Undo and Redo operations after four warm-ups. Each operation checked the row count, every reading and the last row's identity. A separate DOM mutation count dropped from 6,000 to two when undoing or redoing a single input rename.
+
+Memory timings cover text conversion in the model. Each workload used three warm-ups and 15 alternating measurement pairs, with the formatted text and parsed words checked for equality. When one quarter of the words included an unknown bit, formatting took 44.6 → 14.2 ms and parsing took 46.3 → 22.9 ms.
+
+All six standard NOT-chain workloads matched their signal and evaluation oracles. Across three paired runs, the 100,000-gate dense case took 46.6 → 57.4 ms from clock edge to frame. A follow-up alternated both builds ten times in one Chromium process. Its dense edge-to-frame medians were 46.2 → 44.7 ms, with individual run means spanning 40–69 ms. Dense preparation took 384.2 → 396.5 ms in that follow-up. The 1,000-gate sparse case averaged 16.6 ms to frame in both builds.

@@ -1,9 +1,10 @@
-use crate::circuit::{Circuit, ExtensionType, Kind};
+//! Schedule and commit simultaneous propagation waves, within each requested work budget.
+use crate::circuit::{Circuit, ExtensionType, Kind, WiringTiming};
 use crate::memory::{Sampling, StorageUpdate};
 use crate::signal::Signal;
 use serde::Serialize;
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 enum CheckpointState {
     // The first write captures a pin's checkpoint level. Untouched pins still match.
@@ -83,7 +84,7 @@ impl Checkpoint {
             } => (levels[slot], &mut changed_bits[slot]),
         };
         let known = old.known ^ new.known;
-        *changed_bits |= known | (old.bits ^ new.bits);
+        *changed_bits |= old.changed_bits(new);
         if known != 0 {
             *self.changed_known.entry(slot).or_default() |= known;
         }
@@ -126,13 +127,49 @@ pub(crate) struct Report<'a> {
     loop_nodes: &'a [String],
 }
 
+struct Waves {
+    pending: Vec<bool>,
+    frontier: Vec<usize>,
+    wiring: Vec<usize>,
+    // Mixed adapters can be in both queues. Their timed visit remains pending
+    // after their immediate lanes settle, including across partial advances.
+    mixed_wiring: HashSet<usize>,
+}
+
+impl Waves {
+    fn schedule(&mut self, i: usize, timing: WiringTiming) {
+        match timing {
+            WiringTiming::Immediate => schedule(i, &mut self.pending, &mut self.wiring),
+            WiringTiming::Timed => schedule(i, &mut self.pending, &mut self.frontier),
+            WiringTiming::Mixed => {
+                schedule(i, &mut self.pending, &mut self.frontier);
+                if self.mixed_wiring.insert(i) {
+                    self.wiring.push(i);
+                }
+            }
+        }
+    }
+
+    fn finish(&mut self) {
+        let wave = if self.wiring.is_empty() {
+            &mut self.frontier
+        } else {
+            &mut self.wiring
+        };
+        for i in wave.drain(..) {
+            self.pending[i] = false;
+        }
+        for i in self.mixed_wiring.drain() {
+            self.pending[i] = true;
+        }
+    }
+}
+
 pub(crate) struct Engine {
     circuit: Circuit,
     clock: Signal,
     levels: Vec<Signal>,
-    pending: Vec<bool>,
-    frontier: Vec<usize>,
-    wiring: Vec<usize>,
+    waves: Waves,
     cursor: usize,
     staged: Vec<(usize, Signal)>,
     storage_updates: Vec<(usize, StorageUpdate)>,
@@ -177,17 +214,24 @@ impl Engine {
         } else {
             Sampling::Running
         };
-        let mut pending = vec![false; n];
-        for &i in &frontier {
-            pending[i] = true;
-        }
-        Self {
-            levels: vec![Signal::X; circuit.sinks.len()],
-            circuit,
-            clock: Signal::ZERO,
-            pending,
+        let mut waves = Waves {
+            pending: vec![false; n],
             frontier,
             wiring: Vec::new(),
+            mixed_wiring: HashSet::new(),
+        };
+        for &i in &waves.frontier {
+            waves.pending[i] = true;
+            if circuit.nodes[i].wiring_timing == WiringTiming::Mixed {
+                waves.mixed_wiring.insert(i);
+                waves.wiring.push(i);
+            }
+        }
+        Self {
+            levels: vec![Signal::X; circuit.owners.len()],
+            circuit,
+            clock: Signal::ZERO,
+            waves,
             cursor: 0,
             staged: Vec::new(),
             storage_updates: Vec::new(),
@@ -219,18 +263,20 @@ impl Engine {
                 }
             }
         }
-        next.circuit
-            .restore_levels(&self.circuit, &self.levels, &self.pending, &mut next.levels);
+        next.circuit.restore_levels(
+            &self.circuit,
+            &self.levels,
+            &self.waves.pending,
+            &mut next.levels,
+        );
         // Even unchanged drivers may have new connections. Resolve all passive
         // wiring before a held latch sees a newly inserted adapter's initial X.
-        next.pending.fill(true);
-        next.frontier.clear();
+        next.waves.pending.fill(false);
+        next.waves.frontier.clear();
+        next.waves.wiring.clear();
+        next.waves.mixed_wiring.clear();
         for i in 0..next.circuit.nodes.len() {
-            if next.circuit.is_immediate_wiring(i) {
-                next.wiring.push(i);
-            } else {
-                next.frontier.push(i);
-            }
+            next.waves.schedule(i, next.circuit.nodes[i].wiring_timing);
         }
         next
     }
@@ -259,7 +305,7 @@ impl Engine {
         if value != node.source {
             node.source = value;
             self.restart_wave();
-            schedule(i, &mut self.pending, &mut self.frontier);
+            self.waves.schedule(i, WiringTiming::Timed);
         }
         Ok(())
     }
@@ -273,17 +319,17 @@ impl Engine {
         for &i in &self.circuit.clocks {
             let node = &mut self.circuit.nodes[i];
             node.source = self.clock;
-            schedule(i, &mut self.pending, &mut self.frontier);
+            self.waves.schedule(i, WiringTiming::Timed);
         }
     }
 
     pub(crate) fn advance(&mut self, budget: u32) -> Report<'_> {
         let mut evaluated = 0;
         for _ in 0..budget {
-            let wave = if self.wiring.is_empty() {
-                &self.frontier
+            let wave = if self.waves.wiring.is_empty() {
+                &self.waves.frontier
             } else {
-                &self.wiring
+                &self.waves.wiring
             };
             if wave.is_empty() || !self.loop_nodes.is_empty() {
                 break;
@@ -310,7 +356,7 @@ impl Engine {
         }
         let status = if !self.loop_nodes.is_empty() {
             "oscillating"
-        } else if self.frontier.is_empty() && self.wiring.is_empty() {
+        } else if self.waves.frontier.is_empty() && self.waves.wiring.is_empty() {
             "stable"
         } else {
             "running"
@@ -323,16 +369,14 @@ impl Engine {
     }
 
     fn commit_wave(&mut self) {
+        self.circuit.select_wiring_changes(
+            &mut self.staged,
+            &self.levels,
+            self.waves.wiring.is_empty(),
+        );
         self.circuit
             .resolve_latch_races(&mut self.staged, &self.levels);
-        let wave = if self.wiring.is_empty() {
-            &mut self.frontier
-        } else {
-            &mut self.wiring
-        };
-        for i in wave.drain(..) {
-            self.pending[i] = false;
-        }
+        self.waves.finish();
         self.cursor = 0;
         for (i, change) in self.storage_updates.drain(..) {
             let node = &mut self.circuit.nodes[i];
@@ -343,8 +387,7 @@ impl Engine {
                     let old = storage.word(address, node.width);
                     c.storage_write(i, Some(address), old, value);
                     if node.kind == Kind::Ram {
-                        *c.written_ram.entry(i).or_default() |=
-                            (old.known ^ value.known) | (old.bits ^ value.bits);
+                        *c.written_ram.entry(i).or_default() |= old.changed_bits(value);
                     }
                 }
             }
@@ -360,24 +403,21 @@ impl Engine {
             }
             self.levels[slot] = new;
             schedule(owner, &mut self.dirty, &mut self.changes);
-            for &(sink, _) in &self.circuit.sinks[slot] {
+            for &(sink, _) in self.circuit.sinks.for_slot(slot) {
                 if self.circuit.nodes[sink].kind.is_observer() {
                     schedule(sink, &mut self.dirty, &mut self.changes);
-                } else if self.circuit.is_immediate_wiring(sink) {
-                    // Wire junctions and bus lanes settle before gates sample an edge.
-                    // Wiring on a combinational loop participates in its timed rounds.
-                    schedule(sink, &mut self.pending, &mut self.wiring);
                 } else {
-                    schedule(sink, &mut self.pending, &mut self.frontier);
+                    self.waves
+                        .schedule(sink, self.circuit.nodes[sink].wiring_timing);
                 }
             }
         }
-        if !self.wiring.is_empty() {
+        if !self.waves.wiring.is_empty() {
             return;
         }
         self.check_feedback();
         if self.sampling != Sampling::Running
-            && (self.frontier.is_empty() || !self.loop_nodes.is_empty())
+            && (self.waves.frontier.is_empty() || !self.loop_nodes.is_empty())
         {
             self.finish_baseline();
         }
@@ -389,13 +429,10 @@ impl Engine {
         let mut apply_clears = false;
         if self.sampling == Sampling::Hold {
             for (i, node) in self.circuit.nodes.iter().enumerate() {
-                let pin = match node.kind {
-                    Kind::FlipFlop => 2,
-                    Kind::Register => 3,
-                    _ => continue,
-                };
-                if node.inputs[pin].is_some_and(|s| self.levels[s] != Signal::ZERO) {
-                    schedule(i, &mut self.pending, &mut self.frontier);
+                if let Some(pin) = node.kind.clear_pin()
+                    && node.inputs[pin].is_some_and(|s| self.levels[s] != Signal::ZERO)
+                {
+                    self.waves.schedule(i, WiringTiming::Timed);
                     apply_clears = true;
                 }
             }
@@ -415,6 +452,7 @@ impl Engine {
         // Every self-sustaining cycle has at least one active member each wave.
         // DAG-only circuits and inactive latches pay no snapshot cost.
         if !self
+            .waves
             .frontier
             .iter()
             .any(|&i| self.circuit.feedback[i].is_some())
@@ -427,7 +465,7 @@ impl Engine {
             c.age += 1;
             if c.different == 0
                 && c.storage.is_empty()
-                && c.same_frontier(&self.frontier, &self.pending)
+                && c.same_frontier(&self.waves.frontier, &self.waves.pending)
             {
                 self.loop_nodes = self.circuit.oscillating_nodes(
                     &self.levels,
@@ -444,8 +482,8 @@ impl Engine {
         }
         self.checkpoint = Some(Checkpoint::new(
             &self.levels,
-            &self.frontier,
-            &self.pending,
+            &self.waves.frontier,
+            &self.waves.pending,
             next_limit,
         ));
     }
@@ -460,21 +498,21 @@ impl Engine {
             // An observer reads the committed driver even when propagation pauses mid-cycle.
             // Its own unused signal slot supplies X when the input is disconnected.
             let first = if node.kind.is_observer() {
-                node.inputs[0].unwrap_or(node.first)
+                node.inputs[0].unwrap_or(node.first_output)
             } else {
-                node.first
+                node.first_output
             };
             if index != 0 {
                 bytes.push(b',');
             }
             serde_json::to_writer(&mut bytes, &node.id).unwrap();
             bytes.extend_from_slice(b":[");
-            for pin in 0..node.outputs() {
+            for pin in 0..node.output_count() {
                 if pin != 0 {
                     bytes.push(b',');
                 }
                 bytes.push(b'"');
-                self.levels[first + pin].write_binary(node.output_width(pin), &mut bytes);
+                self.levels[first + pin].write_binary(node.output_pin_width(pin), &mut bytes);
                 bytes.push(b'"');
             }
             bytes.push(b']');

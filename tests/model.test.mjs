@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  validateDocument, prepareDocument, normalizeValue, connectPins, moveComponents, pinWidths, resizeComponent, rotateComponents,
+  validateDocument, prepareDocument, normalizeValue, connectPins, moveComponents, pinWidths, rebasePoint, resizeComponent, rotateComponents,
   topology, defaultComponentProperties, setTransistorType, setGateLocation, terminalKey,
   formatMemoryImage, parseMemoryImage, resizeMemory, setSelectBits,
 } from '../web/model.ts'
@@ -327,6 +327,22 @@ test('moving a group preserves an editable file and leaves boundary bends anchor
   assert.deepEqual(validateDocument(JSON.parse(JSON.stringify(moved))), moved)
 })
 
+test('pasting imported components with half-unit centers can land exactly on the grid limit', () => {
+  const half = 2 ** 52
+  const origin = { x: -half + 0.5, y: 0 }
+  const right = { x: half - 12.5, y: 0 }
+  const pasted = rebasePoint(right, origin, { x: 12, y: 0 })
+  assert.equal(pasted.x, Number.MAX_SAFE_INTEGER)
+  assert.doesNotThrow(() => validateDocument({ ...circuit(), nodes: [{ ...component('q', 'Output'), ...pasted }] }))
+})
+
+test('pasting an imported group preserves quarter-unit offsets when both candidate displacements round', () => {
+  const right = { x: 2 ** 52, y: 0 }
+  const origin = { x: 2 ** 51 - 0.25, y: 0 }
+  const pasted = rebasePoint(right, origin, { x: -12, y: 0 })
+  assert.equal(pasted.x, 2 ** 51 - 12 + 0.25)
+})
+
 const tunnel = (id, label, width = 1) => ({ ...component(id, 'Tunnel', width), label })
 const line = (source, sink, fromPin = 0, toPin = 0) => ({
   from: endpoint(source, fromPin), to: endpoint(sink, toPin), points: [],
@@ -648,6 +664,14 @@ test('memory editor reports duplicate addresses, invalid rows, and oversized wor
     ['-1: 0', /row|line|address/i],
   ]) assert.throws(() => parseMemoryImage(text, 2, 2), reason)
   assert.deepEqual(parseMemoryImage('1: 03', 2, 2), { 1: '11' })
+})
+
+test('pasted memory rows accept mixed line endings and report the offending row', () => {
+  const image = '0: 1\r\n1: 2\r2: 3\u20283: 4\u20294: 5\n5: 6'
+  assert.deepEqual(parseMemoryImage(image, 4, 3), {
+    0: '0001', 1: '0010', 2: '0011', 3: '0100', 4: '0101', 5: '0110',
+  })
+  assert.throws(() => parseMemoryImage(image + '\u20280: 7', 4, 3), /Line 7.*duplicate/)
 })
 
 test('lowercase hexadecimal RAM and ROM words beginning with 0b retain their full value', () => {

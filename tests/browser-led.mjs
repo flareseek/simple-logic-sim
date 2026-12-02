@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { pinPosition, withBrowser } from './browser-session.mjs';
+import { workbench } from './workbench.mjs';
 
 const driver = { id: 'bus', kind: 'Input', label: 'Pixels', width: 4, value: '10X1', x: 96, y: 144 };
 const split = { id: 'split', kind: 'Splitter', label: 'Bits', width: 4, x: 288, y: 144 };
@@ -10,30 +11,15 @@ const fixture = {
 const centers = [[456, 132], [480, 132], [456, 156], [480, 156]];
 
 await withBrowser(async (page, _version, origin) => {
+  const { canvas, click, save, uploadCircuit } = workbench(page);
   page.setDefaultTimeout(5000);
   await page.setViewportSize({ width: 1600, height: 960 });
   await page.goto(origin);
-  const canvas = page.locator('#schematic');
   const palette = page.locator('[data-kind="LED"]');
   const count = text => page.locator('#counts').getByText(text, { exact: true }).waitFor();
   async function open(doc) {
-    await page.locator('#file').setInputFiles({
-      name: 'pixels.logic.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(doc)),
-    });
+    await uploadCircuit(doc, 'pixels.logic.json');
     await page.locator('#project-title').getByText(doc.name, { exact: true }).waitFor();
-  }
-  async function click(x, y) {
-    const position = await canvas.evaluate((c, p) => {
-      const pixel = c.getContext('2d').getTransform().transformPoint(p), box = c.getBoundingClientRect();
-      return { x: pixel.x * box.width / c.width, y: pixel.y * box.height / c.height };
-    }, { x, y });
-    await canvas.click({ position });
-  }
-  async function save() {
-    const [file] = await Promise.all([page.waitForEvent('download'), page.locator('#save').click()]);
-    const chunks = [];
-    for await (const chunk of await file.createReadStream()) chunks.push(chunk);
-    return JSON.parse(Buffer.concat(chunks));
   }
   async function colors() {
     return canvas.evaluate((c, centers) => {
