@@ -12,6 +12,20 @@ export interface RuntimeBindings {
 
 export interface RuntimePin { endpoint: Endpoint; width: number; label: string }
 
+export function disconnectRemovedNodes(bindings: RuntimeBindings, ids: ReadonlySet<string>): RuntimeBindings | undefined {
+  const next = { ...bindings }
+  const removed = (pin: Endpoint | undefined) => pin !== undefined && ids.has(pin.node)
+  const { display, bus, trigger, controller } = bindings
+  if (display && [display.pixel, display.strobe, display.frame].some(removed)) delete next.display
+  if (bus && [bus.address, bus.data, bus.rw, bus.strobe].some(removed)) {
+    delete next.bus
+    delete next.breakpoint
+  }
+  if (removed(trigger?.signal)) delete next.trigger
+  if (controller !== undefined && ids.has(controller)) delete next.controller
+  return Object.keys(next).length ? next : undefined
+}
+
 function readableWidths(node: Component) {
   return node.kind === 'Output' || node.kind === 'Probe' || node.kind === 'LED'
     ? [node.width] : pinWidths(node, 'from')

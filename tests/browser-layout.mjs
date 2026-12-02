@@ -91,11 +91,28 @@ await withBrowser(async (page, _version, origin) => {
   const wideValue = value.repeat(4);
   await open({
     version: 1, name, wires: [],
+    parts: [{ id: 'draft', circuit: { version: 1, name, nodes: [], wires: [] } }],
     nodes: [
       { id: 'bus', kind: 'Input', width: 32, label, value, x: 120, y: 120 },
       { id: 'wide', kind: 'Input', width: 128, label, value: wideValue, x: 120, y: 240 },
     ],
   });
+  await el('#show-library').click();
+  await el('#search').fill('');
+  const removePart = page.getByRole('button', { name: 'Delete ' + name, exact: true });
+  const remove = await removePart.boundingBox();
+  const library = await el('#library').boundingBox();
+  assert(remove && remove.x + remove.width <= library.x + library.width,
+    'a long subcircuit name must leave its delete button inside the library drawer');
+  await removePart.focus();
+  page.once('dialog', dialog => dialog.accept());
+  await page.keyboard.press('Enter');
+  await removePart.waitFor({ state: 'detached' });
+  assert(await el('#library').evaluate(panel => panel.contains(document.activeElement)),
+    'deleting the last subcircuit keeps keyboard focus in the open library');
+  await page.keyboard.press('Escape');
+  assert(await el('#library').isHidden(), 'Escape dismisses the drawer after a keyboard deletion');
+  await el('#undo').click();
 
   for (const [width, height, colorScheme] of [
     [1024, 640, 'light'], [768, 1024, 'dark'], [280, 653, 'light'], [320, 568, 'light'],

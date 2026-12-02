@@ -11,11 +11,12 @@ export {
 export { configureExtension, configureFlipFlop, configurePins, replaceComponent, type PinProperty } from './model/component-properties.ts'
 export { prepareDocument, validateDocument } from './model/document.ts'
 export {
-  moveComponents, rebasePoint, resizeComponent, rotateComponents, setGateLocation, setSelectBits,
+  moveComponents, rebasePoint, removeComponents, resizeComponent, rotateComponents, setGateLocation, setSelectBits,
   setTransistorType, translatedWirePoints,
 } from './model/edits.ts'
 export { formatMemoryImage, parseMemoryImage, resizeMemory } from './model/memory.ts'
 export { topology } from './model/topology.ts'
 export { normalizeValue } from './model/values.ts'
 export { connectPins, createWire, samePin, sameWireEndpoints, terminalKey } from './model/wiring.ts'
-export { interfacePorts, instantiatePart, replacePartDefinition, visibleLoopNodes } from './model/subcircuits.ts'
+export { canPlacePart, interfacePorts, instantiatePart, removePartDefinition, replacePartDefinition, visibleLoopNodes } from './model/subcircuits.ts'
+export { sheetAt, replaceSheet, sameSheetPath, sheetDefinitionPath, sheetInstancePath, sheetNames, sheetSignals, type SheetPath } from './model/sheets.ts'

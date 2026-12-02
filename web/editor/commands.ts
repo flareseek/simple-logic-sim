@@ -1,8 +1,8 @@
-import type { CircuitDocument } from '../model'
+import type { CircuitDocument, SheetPath } from '../model'
 
 type Command = () => void | Promise<void>
-type EditEffect = 'layout' | 'topology' | 'runtime' | { input: string }
-type Revision = { doc: CircuitDocument; selection: ReadonlySet<string> }
+export type EditEffect = 'layout' | 'topology' | 'runtime' | { input: string }
+type Revision = { doc: CircuitDocument; path: SheetPath; selection: ReadonlySet<string> }
 type Edit = { before: Revision; after: Revision; effect: EditEffect }
 type HistoryAction = 'edit' | -1 | 1
 const historyLimit = 100
@@ -72,13 +72,14 @@ export class DocumentCommands {
     })
   }
 
-  edit(action: Command, effect: EditEffect = 'layout') {
+  edit(action: Command, effect: EditEffect | (() => EditEffect) = 'layout') {
     return this.change('edit', async () => {
       const before = this.revision()
+      const editEffect = typeof effect === 'function' ? effect() : effect
       await action()
       const after = this.revision()
       if (before.doc === after.doc) return
-      this.edits.splice(this.index, this.edits.length - this.index, { before, after, effect })
+      this.edits.splice(this.index, this.edits.length - this.index, { before, after, effect: editEffect })
       if (this.edits.length > historyLimit) this.edits.shift()
       this.index = this.edits.length
     })

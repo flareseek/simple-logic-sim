@@ -1,5 +1,5 @@
 import { icon } from '../icons'
-import { arithmeticKinds, type PartDefinition, type Kind } from '../model'
+import { arithmeticKinds, canPlacePart, type PartDefinition, type Kind } from '../model'
 import { deviceTools, isDeviceTool, type DeviceTool } from './runtime-ports'
 import { el, isImeKey } from './dom'
 
@@ -18,28 +18,44 @@ const paletteAliases: Partial<Record<PaletteChoice, string>> = {
   'Add controller': 'keyboard gamepad input',
 }
 export function renderPalette(tool: string, chooseTool: (kind: PaletteChoice, part?: PartDefinition) => void,
-  parts: PartDefinition[] = [], selectedPart?: string) {
+  parts: PartDefinition[], selectedPart: string | undefined,
+  bindAction: (button: HTMLButtonElement, id: string, action: 'Edit' | 'Delete') => void) {
   const query = el<HTMLInputElement>('search').value.toLowerCase().trim()
   const palette = el('palette')
+  // Keep keyboard navigation and Escape in the library when its focused row is removed.
+  if (palette.contains(document.activeElement)) el('new-part').focus({ preventScroll: true })
   palette.replaceChildren()
   const matchingParts = parts.filter(p => (p.circuit.name + ' subcircuits').toLowerCase().includes(query))
   if (matchingParts.length) {
     const group = document.createElement('section')
     group.className = 'palette-group'
-    group.innerHTML = '<h3>Subcircuits</h3><div class="palette-grid"></div>'
+    group.innerHTML = '<h3>Subcircuits</h3><div class="part-library-list"></div>'
     for (const part of matchingParts) {
+      const row = document.createElement('div')
+      row.className = 'part-library-row'
       const button = document.createElement('button')
       button.className = 'part'
       button.dataset.kind = 'Subcircuit'
       button.dataset.partId = part.id
-      button.title = 'Place ' + part.circuit.name
-      button.innerHTML = icon('Subcircuit', 30) + '<span></span>'
+      button.disabled = !canPlacePart(part)
+      button.title = button.disabled ? 'Add an Input or Output to place this subcircuit.' : 'Place ' + part.circuit.name
+      button.innerHTML = icon('Subcircuit', 20) + '<span></span>'
       button.lastElementChild!.textContent = part.circuit.name
       const active = tool === 'Subcircuit' && part.id === selectedPart
       button.classList.toggle('active', active)
       button.setAttribute('aria-pressed', String(active))
       button.onclick = () => chooseTool('Subcircuit', part)
-      group.lastElementChild!.append(button)
+      row.append(button)
+      for (const action of ['Edit', 'Delete'] as const) {
+        const control = document.createElement('button')
+        control.className = 'part-library-action'
+        control.title = action + ' ' + part.circuit.name
+        control.setAttribute('aria-label', control.title)
+        control.innerHTML = icon(action === 'Edit' ? 'edit' : 'trash', 15)
+        bindAction(control, part.id, action)
+        row.append(control)
+      }
+      group.lastElementChild!.append(row)
     }
     palette.append(group)
   }

@@ -16,6 +16,7 @@ function showsDefaultValue(field: HTMLInputElement) {
 }
 
 interface InspectorActions {
+  nested(): boolean
   getDocument(): CircuitDocument
   pendingCommand(): Promise<boolean> | undefined
   updateEditControls(): void
@@ -25,6 +26,7 @@ interface InspectorActions {
   resize(id: string, percent: number): void
   input(id: string, value: string): void
   editMemory(id: string): void
+  openPart(id: string): void
   savePart(id: string): void
   updatePart(id: string): void
   importRom(id: string): void
@@ -118,7 +120,7 @@ export class ComponentInspector {
   }
 
   render(node: Component | undefined, selectedCount: number) {
-    const key = JSON.stringify(node ? [node.id, node.kind] : selectedCount)
+    const key = JSON.stringify(node ? [node.id, node.kind, node.partId, node.kind === 'Input' && this.actions.nested()] : selectedCount)
     if (key === this.selectionKey) {
       if (node) this.refreshFields?.(node)
       return
@@ -245,11 +247,15 @@ function mountComponentFields(
     })
     const buttons = document.createElement('div')
     buttons.className = 'part-actions'
-    for (const [label, action] of [['Save part source', actions.savePart], ['Update all instances', actions.updatePart]] as const) {
+    for (const [label, action] of [
+      ['Edit subcircuit', () => actions.openPart(id)],
+      ['Save part source', () => actions.savePart(node.partId!)],
+      ['Update all instances', () => actions.updatePart(node.partId!)],
+    ] as const) {
       const button = document.createElement('button')
       button.className = 'outline'
       button.textContent = label
-      button.onclick = () => action(node.partId!)
+      button.onclick = action
       buttons.append(button)
     }
     panel.append(buttons)
@@ -317,9 +323,13 @@ function mountComponentFields(
     const value = document.createElement('input')
     value.autocomplete = 'off'
     value.spellcheck = false
-    addField(value, 'component-value', 'Input value', n => n.value!)
-    value.onchange = () => actions.input(id, value.value)
-    note('Binary (0, 1, X, Z) or hex with 0x.')
+    if (actions.nested()) {
+      note('This input is driven by the parent circuit. Its live value appears in the signal monitor.')
+    } else {
+      addField(value, 'component-value', 'Input value', n => n.value!)
+      value.onchange = () => actions.input(id, value.value)
+      note('Binary (0, 1, X, Z) or hex with 0x.')
+    }
   }
   numberField('component-size', 'Size (%)', MIN_SIZE_PERCENT, MAX_SIZE_PERCENT,
     n => n.sizePercent ?? 100, value => actions.resize(id, value))

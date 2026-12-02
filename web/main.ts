@@ -5,47 +5,61 @@ import { icon } from './icons'
 import { memoryDialog, openMemoryEditor } from './memory-editor'
 import { exampleDocument } from './examples'
 import {
-  createWire, defaultComponentProperties, emptyCircuit, instantiatePart, kinds, moveComponents, normalizeValue, pinWidths, prepareDocument,
-  rebasePoint, replaceComponent, replacePartDefinition, resizeComponent, rotateComponents, sameWireEndpoints, setGateLocation, topology, visibleLoopNodes,
+  canPlacePart, createWire, defaultComponentProperties, emptyCircuit, instantiatePart, kinds, moveComponents,
+  normalizeValue, pinWidths, prepareDocument, rebasePoint, removeComponents, removePartDefinition,
+  replaceComponent, replacePartDefinition, replaceSheet,
+  resizeComponent, rotateComponents, sameSheetPath, sameWireEndpoints, setGateLocation, sheetAt, sheetDefinitionPath, sheetInstancePath,
+  sheetSignals, topology, visibleLoopNodes,
 } from './model'
-import type { Component, CircuitDocument, Endpoint, Kind, PartDefinition, Point } from './model'
+import type { Component, CircuitDocument, Endpoint, Kind, PartDefinition, Point, SheetPath } from './model'
 import { Simulation, type Result } from './simulation'
 
-import { DocumentCommands } from './editor/commands'
+import { DocumentCommands, type EditEffect } from './editor/commands'
 import { cartridgeDialog, openRomImporter } from './editor/cartridge'
 import { el, isDeleteShortcut } from './editor/dom'
 import { bindFileControls, downloadCircuit } from './editor/files'
 import { ComponentInspector } from './editor/inspector'
+import { bindNewSubcircuit } from './editor/new-subcircuit'
+import { SheetTabs } from './editor/sheet-tabs'
 import { bindDrawers, renderPalette, setDrawer } from './editor/palette'
 import { Playback } from './editor/playback'
 import { RuntimePanel } from './editor/runtime-panel'
 import { observerBindings, readRuntime } from './model/runtime'
-import { bindPartFiles, importCopiedParts, readPartFile } from './editor/subcircuits'
+import { bindPartFiles, importCopiedParts, readPartFile, refreshCopiedParts } from './editor/subcircuits'
 import { deviceTools, isDeviceTool, portTemplates, type DeviceTool } from './editor/runtime-ports'
 import { SignalMonitor } from './editor/signals'
 
 document.querySelectorAll<HTMLElement>('[data-icon]').forEach((i) => {
   i.innerHTML = icon(i.dataset.icon!)
 })
-let doc = emptyCircuit()
+// File operations, history and the simulator use the whole board. Canvas tools edit the visible sheet.
+let board = emptyCircuit()
+let doc = board
+const tabs: SheetTabs = new SheetTabs(requestNavigation, () => inspector.captureEdits())
+let displayedTab = tabs.active
 let selected: ReadonlySet<string> = new Set()
 // The inspector follows clicks immediately. Edits use the selection at
 // their position in the command queue, even while a Worker reply is pending.
 let commandSelection = selected
 let selectionVersion = 0
-type ComponentCopy = Pick<CircuitDocument, 'nodes' | 'wires' | 'parts'> & { origin: Point; lastPaste: Point }
+type ComponentCopy = { circuit: CircuitDocument; library?: SheetPath; origin: Point; lastPaste: Point }
 let clipboard: ComponentCopy | undefined
 let pendingCopy: Promise<boolean> | undefined
 let tool: 'select' | 'wire' | 'pan' | Kind | DeviceTool = 'select'
 let selectedPart: PartDefinition | undefined
 let displayedParts: PartDefinition[] | undefined
-let wireSources = new Map<string, Endpoint>()
+let boardSources = new Map<string, Endpoint>()
+let wireSources = boardSources
+let engineValues: Record<string, string[]> = Object.create(null)
+let engineLoops: string[] = []
+let projection: ReturnType<typeof sheetSignals> | undefined
+let unplaced = false
 const monitor = new SignalMonitor(id => selectNodes(new Set([id])))
 let pendingOpen: CircuitDocument | undefined
-let savedDocument = doc
+let savedDocument = board
 let toastTimer: number | undefined
 const commands = new DocumentCommands(
-  () => ({ doc, selection: commandSelection }),
+  () => ({ doc: board, path: tabs.active.path, selection: commandSelection }),
   error => {
     notice(error instanceof Error ? error.message : String(error), true)
     renderProperties()
@@ -53,26 +67,112 @@ const commands = new DocumentCommands(
   updateEditControls,
 )
 const simulation = new Simulation(error => playback.unavailable(error))
-const playback = new Playback(commands, () => doc, step, notice)
+const playback = new Playback(commands, () => board, step, notice)
 let controllerBits = '00000000'
-const runtime = new RuntimePanel(() => doc, bindings => commands.edit(async () => {
-  const checked = readRuntime(bindings, new Map(doc.nodes.map(node => [node.id, node])))
-  if (JSON.stringify(checked) === JSON.stringify(doc.runtime)) return
-  const next = { ...doc }
+const runtime = new RuntimePanel(() => board, bindings => commands.edit(async () => {
+  const checked = readRuntime(bindings, new Map(board.nodes.map(node => [node.id, node])))
+  if (JSON.stringify(checked) === JSON.stringify(board.runtime)) return
+  const next = { ...board }
   if (checked) next.runtime = checked
   else delete next.runtime
   await installBindings(next)
 }, 'runtime'), (node, value) => {
   void commands.inCurrentDocument(async () => {
-    if (doc.runtime?.controller !== node || controllerBits === value) return
+    if (board.runtime?.controller !== node || controllerBits === value) return
     const result = await simulation.send({ op: 'input', node, value, quiet: playback.fastRunning })
     controllerBits = value
     applyResult(result)
   })
 })
 
+function openPart(instanceId: string) {
+  requestNavigation([...tabs.active.path, instanceId])
+}
+
+function requestNavigation(path: SheetPath, close = false, pressDrafts: Promise<boolean>[] = []) {
+  const drafts = [...pressDrafts, ...inspector.captureEdits()]
+  void commands.inCurrentDocument(async () => {
+    if (drafts.length && (await Promise.all(drafts)).includes(false)) return
+    navigate(path, close)
+  })
+}
+
+function navigate(path: SheetPath, close = false) {
+  const previous = tabs.active
+  previous.viewport = view.getViewport()
+  previous.selection = commandSelection
+  if (close) tabs.close(path, board)
+  else tabs.activate(path, board)
+  if (tabs.active === previous) return
+  setDrawer(null)
+  enterSheet()
+  refreshSheetSignals()
+  displayDocument(false)
+  restoreSheetViewport()
+  view.setValues(monitor.values, sheetLoops())
+  if (!el('sheet-tabs').contains(document.activeElement)) view.focusForEditing()
+}
+
+// Capture the originating tab for events that may queue behind a navigation or worker reply.
+function editSheet(action: () => void | Promise<void>, effect: EditEffect | (() => EditEffect) = 'layout') {
+  const tab = displayedTab
+  // An unused definition has no nodes in the board simulator, even when its own wiring changes.
+  return commands.edit(() => { if (tabs.active === tab) return action() },
+    () => unplaced ? 'layout' : typeof effect === 'function' ? effect() : effect)
+}
+
+function inCurrentSheet(action: () => void) {
+  const tab = displayedTab
+  return commands.inCurrentDocument(() => { if (tabs.active === tab) action() })
+}
+
+function setSheet(next: CircuitDocument) {
+  if (next === doc) return
+  board = replaceSheet(board, tabs.active.path, next)
+  doc = next
+  tabs.reconcile(board)
+}
+
+function enterSheet() {
+  ++selectionVersion
+  closeCanvasMenu()
+  partFiles.cancel()
+  newSubcircuit.close()
+  if (memoryDialog.open) memoryDialog.close()
+  if (cartridgeDialog.open) cartridgeDialog.close()
+  doc = sheetAt(board, tabs.active.path)!
+  const present = new Set(doc.nodes.map(n => n.id))
+  selected = new Set([...tabs.active.selection].filter(id => present.has(id)))
+  commandSelection = selected
+  // Unmounting an inspector may commit a draft. Its controls still belong to the outgoing tab.
+  inspector.render(undefined, 0)
+  displayedTab = tabs.active
+  monitor.clearRows()
+  chooseTool('select')
+}
+
+function restoreSheetViewport() {
+  if (tabs.active.viewport) view.restoreViewport(tabs.active.viewport)
+  else view.fit()
+}
+
+function refreshSheetSignals() {
+  const instance = sheetInstancePath(board, tabs.active.path)
+  unplaced = instance === undefined
+  projection = instance?.length ? sheetSignals(board, instance, boardSources) : undefined
+  wireSources = unplaced ? new Map() : projection?.wireSources ?? boardSources
+  monitor.values = unplaced ? Object.create(null) : projection ? projection.project(engineValues, engineLoops).values : engineValues
+  el('unplaced-signals').hidden = !unplaced
+}
+
+function sheetLoops() {
+  if (unplaced || !engineLoops.length) return []
+  return projection ? projection.loopNodes(engineLoops) : visibleLoopNodes(board, engineLoops)
+}
+
 const inspector = new ComponentInspector({
   getDocument: () => doc,
+  nested: () => !!tabs.active.path.length && !unplaced,
   pendingCommand: () => commands.pending,
   updateEditControls,
   refresh: renderProperties,
@@ -80,37 +180,37 @@ const inspector = new ComponentInspector({
   resize: setComponentSize,
   rename: renameComponent,
   editMemory,
+  openPart,
   savePart(id) {
-    const part = doc.parts?.find(part => part.id === id)
-    if (part) downloadCircuit(part.circuit)
+    saveCircuit(inspector.captureEdits(), { path: displayedTab.path, id })
   },
   updatePart(id) { partFiles.chooseFile(id) },
   importRom(id) {
-    void commands.inCurrentDocument(() => {
+    void inCurrentSheet(() => {
       const target = doc.nodes.find(node => node.id === id)
       if (!target || (target.kind !== 'ROM' && target.kind !== 'Subcircuit') || !selected.has(id)) return
       const original = doc
-      openRomImporter(original, target, next => commands.edit(async () => {
+      openRomImporter(original, target, next => editSheet(async () => {
         if (doc !== original) throw Error('The circuit changed. Reopen the importer to choose the current targets.')
         await loadTopology(next)
       }, 'topology'))
     })
   },
   moveGate(id, side) {
-    void commands.edit(() => {
-      doc = setGateLocation(doc, id, side)
+    void editSheet(() => {
+      setSheet(setGateLocation(doc, id, side))
       view.setCircuit(doc, true)
       renderProperties()
     })
   },
   input(id, raw) {
-    void commands.edit(async () => {
+    void editSheet(async () => {
       const target = doc.nodes.find(node => node.id === id)
       if (target?.kind === 'Input') await changeValue(target, normalizeValue(raw, target.width))
     }, { input: id })
   },
   editTopology(id, update) {
-    void commands.edit(async () => {
+    void editSheet(async () => {
       const target = doc.nodes.find(node => node.id === id)
       if (!target) return
       const next = update(doc, target)
@@ -144,9 +244,9 @@ function redoEdit() { return travelHistory(1) }
 function travelHistory(direction: -1 | 1, drafts = inspector.captureEdits()) {
   const version = selectionVersion
   return commands.travel(direction, drafts, async (target, effect) => {
-    const previous = { doc, selection: commandSelection }
-    // Show the restored selection immediately unless the user has since picked another one.
-    if (version === selectionVersion) setSelection(target.selection)
+    const previousSelection = commandSelection
+    const sameSheet = sameSheetPath(target.path, tabs.active.path)
+    if (sameSheet && version === selectionVersion) setSelection(target.selection)
     try {
       if (effect === 'topology') {
         await installCircuit(target.doc, 'edit')
@@ -155,27 +255,34 @@ function travelHistory(direction: -1 | 1, drafts = inspector.captureEdits()) {
       } else if (typeof effect === 'object') {
         const id = effect.input
         const input = target.doc.nodes.find(n => n.id === id)!
-        const result = await simulation.send({ op: 'input', node: id, value: doc.runtime?.controller === id ? controllerBits : input.value! })
-        // Input history changes the stored value and live signals. Its pins,
-        // wire paths and signal monitor rows are already in place.
-        doc = target.doc
+        const result = await simulation.send({ op: 'input', node: id, value: board.runtime?.controller === id ? controllerBits : input.value! })
+        board = target.doc
+        doc = sheetAt(board, tabs.active.path)!
         applyResult(result)
         renderProperties()
       } else {
-        doc = target.doc
-        displayDocument(true)
+        const previousTab = tabs.active
+        board = target.doc
+        tabs.reconcile(board)
+        const switched = tabs.active !== previousTab
+        if (switched) enterSheet()
+        else doc = sheetAt(board, tabs.active.path)!
+        refreshSheetSignals()
+        displayDocument(!switched)
+        if (switched) restoreSheetViewport()
+        view.setValues(monitor.values, sheetLoops())
         playback.refreshOscillationDescription()
       }
     } catch (error) {
-      if (version === selectionVersion) setSelection(previous.selection)
+      if (sameSheet && version === selectionVersion) setSelection(previousSelection)
       throw error
     }
-    commandSelection = target.selection
-    if (effect === 'topology' && version !== selectionVersion && selected.size) {
-      // Keep newer clicks and pending placements, pruning only nodes this edit removed.
-      const removed = new Set(previous.doc.nodes.filter(n => selected.has(n.id)).map(n => n.id))
-      for (const n of doc.nodes) removed.delete(n.id)
-      if (removed.size) setSelection(new Set([...selected].filter(id => !removed.has(id))))
+    if (sameSheetPath(target.path, tabs.active.path)) commandSelection = target.selection
+    if ((effect === 'topology' || effect === 'layout') && (!sameSheet || version !== selectionVersion) && selected.size) {
+      // History can remove nodes while a newer selection or a sibling instance is visible.
+      const present = new Set(doc.nodes.map(n => n.id))
+      if ([...selected].some(id => !present.has(id))) setSelection(new Set([...selected].filter(id => present.has(id))))
+      if (!sameSheet) commandSelection = selected
     }
   })
 }
@@ -201,6 +308,7 @@ function availableLabel(base: string, labels: Set<string>, nextSuffix?: Map<stri
 
 const view = new CircuitCanvas(el<HTMLCanvasElement>('schematic'), {
   select: selectNodes,
+  openPart,
   contextMenu: showCanvasActions,
   resize: setComponentSize,
   place(x, y, kind, tap) {
@@ -240,9 +348,9 @@ const view = new CircuitCanvas(el<HTMLCanvasElement>('schematic'), {
   move(ids, dx, dy) {
     if (!dx && !dy) return
     const moving = new Set(ids)
-    void commands.edit(() => {
+    void editSheet(() => {
       try {
-        if (doc.nodes.some(node => moving.has(node.id))) doc = moveComponents(doc, moving, dx, dy)
+        if (doc.nodes.some(node => moving.has(node.id))) setSheet(moveComponents(doc, moving, dx, dy))
       } finally {
         view.setCircuit(doc, true)
       }
@@ -250,13 +358,13 @@ const view = new CircuitCanvas(el<HTMLCanvasElement>('schematic'), {
   },
   connect(from, to, points) {
     notice('')
-    void commands.edit(async () => {
+    void editSheet(async () => {
       const wire = createWire(from, to, points)
       await loadTopology({ ...doc, wires: [...doc.wires, wire] })
     }, 'topology')
   },
   toggle(id) {
-    void commands.edit(async () => {
+    void editSheet(async () => {
       const n = doc.nodes.find((n) => n.id === id)
       if (n?.kind === 'Input' && n.width === 1) await changeValue(n, n.value === '1' ? '0' : '1')
     }, { input: id })
@@ -268,7 +376,7 @@ const view = new CircuitCanvas(el<HTMLCanvasElement>('schematic'), {
   deleteWire(index, source) {
     const target = doc.wires[index]
     if (!target) return
-    void commands.edit(async () => {
+    void editSheet(async () => {
       // Paste or Undo may have selected components since the key was pressed.
       if (source === 'keyboard' && commandSelection.size) return deleteComponents(commandSelection)
       const wires = doc.wires.filter(wire => !sameWireEndpoints(wire, target))
@@ -327,17 +435,16 @@ function chooseTool(next: typeof tool, part?: PartDefinition) {
 function selectNodes(ids: ReadonlySet<string>, allComponents = false) {
   const version = ++selectionVersion
   const generation = commands.generation
+  const tab = tabs.active
   const visibleNodes = doc.nodes
   setSelection(ids)
   void commands.enqueue(() => {
-    const nodes = generation.closed?.doc.nodes ?? doc.nodes
+    const source = sheetAt(generation.closed?.doc ?? board, tab.path)
+    const nodes = source?.nodes ?? []
     const next = visibleNodes === nodes ? ids
       : new Set(nodes.filter(node => allComponents || ids.has(node.id)).map(node => node.id))
-    if (generation.closed) {
-      // A pending Copy can still read this selection from the outgoing file.
-      generation.closed.selection = next
-      return
-    }
+    tab.selection = next
+    if (generation.closed || tab !== tabs.active) return
     commandSelection = next
     if (version === selectionVersion && next !== ids) setSelection(next)
   })
@@ -353,7 +460,7 @@ function setSelection(ids: ReadonlySet<string>) {
 function insertComponents(create: () => Promise<ReadonlySet<string> | undefined>) {
   const version = ++selectionVersion
   chooseTool('select')
-  void commands.edit(async () => {
+  void editSheet(async () => {
     try {
       const ids = await create()
       if (ids) commandSelection = ids
@@ -364,9 +471,9 @@ function insertComponents(create: () => Promise<ReadonlySet<string> | undefined>
 }
 
 function setComponentSize(id: string, percent: number, center?: Point) {
-  void commands.edit(() => {
+  void editSheet(() => {
     try {
-      doc = resizeComponent(doc, id, percent, center)
+      setSheet(resizeComponent(doc, id, percent, center))
     } finally {
       // End the corner-drag preview even if the new center is outside the grid.
       view.setCircuit(doc, true)
@@ -377,13 +484,13 @@ function setComponentSize(id: string, percent: number, center?: Point) {
 
 function renderProperties() {
   const node = selected.size === 1 ? doc.nodes.find(node => selected.has(node.id)) : undefined
-  monitor.showSelected(node, wireSources)
+  monitor.showSelected(unplaced ? undefined : node, wireSources)
   inspector.render(node, selected.size)
 }
 
 function renameComponent(node: Component, raw: string) {
   const trimmed = raw.trim()
-  void commands.edit(async () => {
+  void editSheet(async () => {
     const target = doc.nodes.find(item => item.id === node.id)
     if (!target) return
     const fallback = target.label ? target.kind : ''
@@ -397,7 +504,7 @@ function renameComponent(node: Component, raw: string) {
       await loadTopology(next)
       return
     }
-    doc = next
+    setSheet(next)
     view.setCircuit(doc, true)
     monitor.rename(target.id, label)
     playback.refreshOscillationDescription()
@@ -406,15 +513,15 @@ function renameComponent(node: Component, raw: string) {
 }
 
 function editMemory(id: string) {
-  void commands.inCurrentDocument(() => {
+  void inCurrentSheet(() => {
     const target = doc.nodes.find(node => node.id === id)
     if (!target || !selected.has(id)) return
-    openMemoryEditor(target, (contents, restart) => commands.edit(async () => {
+    openMemoryEditor(target, (contents, restart) => editSheet(async () => {
       const current = doc.nodes.find(node => node.id === id)
       if (!current) return
       const mode = restart && playback.error !== undefined ? 'restart' : 'edit'
       if (JSON.stringify(current.contents ?? {}) === JSON.stringify(contents)) {
-        if (mode === 'restart') await installCircuit(doc, mode)
+        if (mode === 'restart') await installCircuit(board, mode)
         return
       }
       const updated: Component = { ...current, contents }
@@ -425,26 +532,41 @@ function editMemory(id: string) {
 }
 
 function applyResult(result: Result) {
-  const signalsChanged = monitor.update(result.changes)
-  // Clearing an oscillation highlight also repaints the board, even with no signal delta.
-  const hasHighlights = Boolean(result.loopNodes.length || playback.result?.loopNodes.length)
+  const hasHighlights = Boolean(result.loopNodes.length || engineLoops.length)
+  engineLoops = result.loopNodes
+  let signalsChanged = false
+  if (unplaced) Object.assign(engineValues, result.changes)
+  else if (!projection) signalsChanged = monitor.update(result.changes)
+  else {
+    Object.assign(engineValues, result.changes)
+    signalsChanged = monitor.update(projection.changes(result.changes, engineValues))
+  }
   displaySimulation(result, signalsChanged || hasHighlights)
 }
 
 function displaySimulation(result: Result, redraw = true) {
-  if (result.loopNodes.length && doc.parts?.length)
-    result = { ...result, loopNodes: visibleLoopNodes(doc, result.loopNodes) }
+  if (result.loopNodes.length && board.parts?.length)
+    result = { ...result, loopNodes: visibleLoopNodes(board, result.loopNodes) }
   runtime.accept(result)
   playback.accept(result)
-  if (redraw) view.setValues(monitor.values, result.loopNodes)
+  if (redraw) view.setValues(monitor.values, sheetLoops())
   playback.render()
   if (result.status === 'oscillating') notice(el('engine-status').title, true)
 }
 
 async function changeValue(n: Component, value: string) {
+  if (unplaced) {
+    if (n.value !== value) setSheet(replaceComponent(doc, n, { ...n, value }))
+    displayDocument(true)
+    return
+  }
+  if (tabs.active.path.length) {
+    notice('This input is driven by the parent circuit.')
+    return
+  }
   if (n.value !== value) {
     const reply = await simulation.send({ op: 'input', node: n.id, value: doc.runtime?.controller === n.id ? controllerBits : value })
-    doc = replaceComponent(doc, n, { ...n, value })
+    setSheet(replaceComponent(doc, n, { ...n, value }))
     applyResult(reply)
   }
   if (selected.size === 1 && selected.has(n.id)) inspector.setInputValue(value)
@@ -460,19 +582,26 @@ function loadTopology(next: CircuitDocument, mode: 'edit' | 'restart' = 'edit') 
   checked.nodes = next.nodes.map((node, i) => node.width === checked.nodes[i].width ? node : checked.nodes[i])
   if (next.parts) checked.parts = next.parts
   checked.wires = next.wires
+  if (unplaced && mode === 'edit') {
+    setSheet(checked)
+    displayDocument(true)
+    return
+  }
+  if (tabs.active.path.length) return installCircuit(replaceSheet(board, tabs.active.path, checked), mode)
   return installPreparedCircuit(prepared, mode)
 }
 
 async function installBindings(next: CircuitDocument) {
   // Changing the controller also restores the released Input's configured value.
   // Observing different output pins only changes Rust's capture settings.
-  if (doc.runtime?.controller !== next.runtime?.controller || playback.error !== undefined) {
+  if (board.runtime?.controller !== next.runtime?.controller || playback.error !== undefined) {
     await installCircuit(next, 'edit')
     return
   }
-  const reply = await simulation.send({ op: 'observe', observers: observerBindings(next.runtime, wireSources) })
-  doc = next
-  runtime.bindDocument(doc)
+  const reply = await simulation.send({ op: 'observe', observers: observerBindings(next.runtime, boardSources) })
+  board = next
+  doc = sheetAt(board, tabs.active.path)!
+  runtime.bindDocument(board)
   updateDeviceButtons()
   applyResult(reply)
 }
@@ -487,7 +616,7 @@ async function installPreparedCircuit(
   mode: 'initial' | 'open' | 'edit' | 'restart',
 ) {
   const controller = checked.runtime?.controller
-  const liveValue = mode === 'edit' && controller === doc.runtime?.controller ? controllerBits : '00000000'
+  const liveValue = mode === 'edit' && controller === board.runtime?.controller ? controllerBits : '00000000'
   let result: Result
   try {
     result = await simulation.send({ op: mode === 'edit' && playback.result ? 'edit' : 'load', circuit,
@@ -504,30 +633,32 @@ async function installPreparedCircuit(
     runtime.reset()
   }
   controllerBits = liveValue
+  const previousTab = tabs.active
   if (mode === 'open') {
-    commands.generation.closed = { doc, selection: commandSelection }
-    monitor.clearRows()
-    selected = new Set()
-    commandSelection = selected
-    closeCanvasMenu()
-    partFiles.cancel()
+    commands.generation.closed = { doc: board, path: previousTab.path, selection: commandSelection }
+    if (clipboard) delete clipboard.library
+    previousTab.selection = commandSelection
+    tabs.reset(checked)
     if (fileControls.renameDialog.open) fileControls.renameDialog.close('cancel')
-    if (memoryDialog.open) memoryDialog.close()
-    if (cartridgeDialog.open) cartridgeDialog.close()
-  }
-  doc = checked
-  runtime.bindDocument(doc)
-  wireSources = nextWireSources
-  // A newly installed simulator reports every output. Render the rows with their settled values.
-  monitor.replaceValues(result.changes)
-  displayDocument(mode !== 'open')
+  } else tabs.reconcile(checked)
+  board = checked
+  const switched = previousTab !== tabs.active || mode === 'open'
+  if (switched) enterSheet()
+  else doc = sheetAt(board, tabs.active.path)!
+  runtime.bindDocument(board)
+  boardSources = nextWireSources
+  engineValues = Object.assign(Object.create(null), result.changes)
+  engineLoops = result.loopNodes
+  refreshSheetSignals()
+  displayDocument(!switched)
+  if (switched && mode !== 'open') restoreSheetViewport()
   // Removing a focused inspector field can synchronously commit its draft.
   // Keep those change handlers in the outgoing document until its controls are gone.
   if (mode === 'open') commands.generation = {}
   displaySimulation(result)
   if (mode === 'initial' || mode === 'open') {
     commands.clearHistory()
-    savedDocument = doc
+    savedDocument = board
     updateEditControls()
   }
 }
@@ -536,7 +667,7 @@ function displayDocument(preserveInteraction: boolean) {
   if (doc.parts !== displayedParts) {
     displayedParts = doc.parts
     if (selectedPart) {
-      const part = doc.parts?.find(p => p.id === selectedPart!.id)
+      const part = doc.parts?.find(p => p.id === selectedPart!.id && canPlacePart(p))
       chooseTool(part ? 'Subcircuit' : 'select', part)
     }
     refreshPalette()
@@ -545,7 +676,7 @@ function displayDocument(preserveInteraction: boolean) {
   view.setCircuit(doc, preserveInteraction, wireSources)
   view.setSelection(selected)
   el('empty').hidden = !!doc.nodes.length || tool !== 'select'
-  el('project-title').textContent = doc.name
+  el('project-title').textContent = board.name
   el('counts').textContent =
     doc.nodes.length +
     ' component' +
@@ -554,21 +685,29 @@ function displayDocument(preserveInteraction: boolean) {
     doc.wires.length +
     ' wire' +
     (doc.wires.length === 1 ? '' : 's')
-  monitor.render(doc)
+  monitor.render(doc, !unplaced)
   renderProperties()
 }
 
 function removeNodes(ids?: ReadonlySet<string>) {
-  void commands.edit(() => deleteComponents(ids ?? commandSelection), 'topology')
+  void editSheet(() => deleteComponents(ids ?? commandSelection), 'topology')
 }
 
-async function deleteComponents(removing: ReadonlySet<string>) {
-  const nodes = doc.nodes.filter((node) => !removing.has(node.id))
-  if (nodes.length === doc.nodes.length) return
-  const wires = doc.wires.filter((wire) => !removing.has(wire.from.node) && !removing.has(wire.to.node))
-  await loadTopology({ ...doc, nodes, wires })
-  commandSelection = new Set([...commandSelection].filter(id => !removing.has(id)))
-  setSelection(new Set([...selected].filter((id) => !removing.has(id))))
+function deleteComponents(removing: ReadonlySet<string>) {
+  return applyRemoval(removeComponents(doc, removing))
+}
+
+async function applyRemoval(next: CircuitDocument) {
+  if (next === doc) return
+  if (next.nodes === doc.nodes) {
+    setSheet(next)
+    displayDocument(true)
+    return
+  }
+  await loadTopology(next)
+  const present = new Set(next.nodes.map(node => node.id))
+  commandSelection = new Set([...commandSelection].filter(id => present.has(id)))
+  setSelection(new Set([...selected].filter(id => present.has(id))))
 }
 
 async function step(count: number | 'fast' | 'sync' = 1) {
@@ -580,7 +719,7 @@ el('recover').onclick = () => {
   void commands.inCurrentDocument(async () => {
     if (playback.error === undefined) return
     if (pendingOpen) await openCircuit(pendingOpen)
-    else await installCircuit(doc, 'restart')
+    else await installCircuit(board, 'restart')
   })
 }
 playback.bindControls(inspector)
@@ -588,7 +727,7 @@ playback.bindControls(inspector)
 async function openCircuit(next: unknown) {
   // Validate before asking to discard or changing execution state.
   const prepared = prepareDocument(next)
-  if (doc !== savedDocument && !window.confirm('Replace this circuit? Save it first to keep your edits.')) return
+  if (board !== savedDocument && !window.confirm('Replace this circuit? Save it first to keep your edits.')) return
   await installPreparedCircuit(prepared, 'open')
   chooseTool('select')
   view.fit()
@@ -601,12 +740,18 @@ function requestOpen(read: () => unknown) {
   void commands.enqueue(async () => openCircuit(await read()))
 }
 
-function saveCircuit(drafts: Promise<boolean>[]) {
+function saveCircuit(drafts: Promise<boolean>[], part?: { path: SheetPath; id: string }) {
   const generation = commands.generation
   void commands.enqueue(async () => {
     if ((await Promise.all(drafts)).includes(false)) return
     // An open may finish before this download, after earlier edits to the visible file.
-    const circuit = generation.closed?.doc ?? doc
+    const circuit = generation.closed?.doc ?? board
+    if (part) {
+      const source = sheetAt(circuit, part.path)?.parts?.find(entry => entry.id === part.id)
+      if (!source) throw Error('This part is no longer in the library.')
+      downloadCircuit(source.circuit)
+      return
+    }
     downloadCircuit(circuit)
     if (generation === commands.generation) savedDocument = circuit
     notice('Circuit saved.')
@@ -616,19 +761,40 @@ function saveCircuit(drafts: Promise<boolean>[]) {
 const fileControls = bindFileControls(inspector, {
   requestOpen,
   save: saveCircuit,
-  name: () => doc.name,
-  hasUnsavedChanges: () => doc !== savedDocument || commands.pendingChanges > 0,
+  name: () => board.name,
+  hasUnsavedChanges: () => board !== savedDocument || commands.pendingChanges > 0,
   rename(name) {
     void commands.edit(() => {
-      if (doc.name === name) return
-      doc = { ...doc, name }
+      if (board.name === name) return
+      board = { ...board, name }
+      doc = sheetAt(board, tabs.active.path)!
+      tabs.reconcile(board)
       el('project-title').textContent = name
     })
   },
 })
+const newSubcircuit = bindNewSubcircuit()
+inspector.onToolbarAction(newSubcircuit.button, drafts => {
+  const owner = displayedTab
+  void commands.inCurrentDocument(async () => {
+    if ((await Promise.all(drafts)).includes(false) || tabs.active !== owner) return
+    const names = new Set(doc.parts?.map(part => part.circuit.name))
+    const taken = (name: string) => !!doc.parts?.some(part => part.circuit.name === name)
+    newSubcircuit.open(availableLabel('Untitled subcircuit', names), name => {
+      if (tabs.active !== owner) return
+      void editSheet(() => {
+        if (taken(name)) throw Error('A subcircuit with this name is already in the library.')
+        const part = { id: newComponentId(), circuit: { ...emptyCircuit(), name } }
+        setSheet({ ...doc, parts: [...doc.parts ?? [], part] })
+        navigate([...owner.path, { part: part.id }])
+      })
+    }, taken)
+  })
+})
+
 const partFiles = bindPartFiles((file, replaceId) => {
   inspector.commitDraft()
-  void commands.edit(async () => {
+  void editSheet(async () => {
     const circuit = await readPartFile(file)
     if (replaceId) {
       await loadTopology(replacePartDefinition(doc, replaceId, circuit))
@@ -636,24 +802,49 @@ const partFiles = bindPartFiles((file, replaceId) => {
     } else {
       const names = new Set(doc.parts?.map(part => part.circuit.name))
       const part = { id: newComponentId(), circuit: { ...circuit, name: availableLabel(circuit.name.trim() || 'Untitled part', names) } }
-      doc = { ...doc, parts: [...doc.parts ?? [], part] }
+      setSheet({ ...doc, parts: [...doc.parts ?? [], part] })
       displayDocument(true)
       chooseTool('Subcircuit', part)
     }
   }, replaceId ? 'topology' : 'layout')
 })
+
+function requestPartDeletion(id: string, drafts: Promise<boolean>[]) {
+  void editSheet(async () => {
+    if ((await Promise.all(drafts)).includes(false)) return
+    const part = doc.parts?.find(part => part.id === id)
+    if (!part) return
+    const next = removePartDefinition(doc, id)
+    const count = doc.nodes.length - next.nodes.length
+    let message = 'Delete “' + part.circuit.name + '” and its contents from this library?'
+    if (count) {
+      const instances = count === 1 ? '1 placed instance' : count + ' placed instances'
+      message += '\n\nThis also removes ' + instances + ' on this sheet, including attached wires and runtime connections.'
+      if (tabs.active.path.length) message += ' This affects every instance of “' + doc.name + '”.'
+    }
+    if (!window.confirm(message)) return
+    await applyRemoval(next)
+    notice('Subcircuit deleted.')
+  }, () => doc.nodes.some(node => node.partId === id) ? 'topology' : 'layout')
+}
+
 function updateDeviceButtons() {
   for (const button of el('palette').querySelectorAll<HTMLButtonElement>('[data-device]')) {
     const isController = button.dataset.device === 'Add controller'
-    button.disabled = Boolean(isController ? doc.runtime?.controller : doc.runtime?.display)
-    button.title = button.disabled ? 'Already connected. Configure signals in Runtime I/O.'
+    button.disabled = !!tabs.active.path.length || Boolean(isController ? board.runtime?.controller : board.runtime?.display)
+    button.title = tabs.active.path.length ? 'Place runtime devices on the main board.' : button.disabled ? 'Already connected. Configure signals in Runtime I/O.'
       : isController ? 'Place an 8-bit controller input' : 'Place pixel, pixel strobe and frame sync output pins'
   }
 }
 
 function refreshPalette() {
   el('component-count').textContent = String(kinds.length - 1 + deviceTools.length + (doc.parts?.length ?? 0))
-  renderPalette(tool, chooseTool, doc.parts, selectedPart?.id)
+  renderPalette(tool, chooseTool, doc.parts ?? [], selectedPart?.id, (button, part, action) => {
+    inspector.onToolbarAction(button, drafts => {
+      if (action === 'Delete') requestPartDeletion(part, drafts)
+      else requestNavigation([...tabs.active.path, { part }], false, drafts)
+    })
+  })
   updateDeviceButtons()
 }
 el('search').oninput = refreshPalette
@@ -768,9 +959,9 @@ function selectAll() {
 
 function rotateSelection(degrees: 90 | -90) {
   if (selected.size) chooseTool('select')
-  void commands.edit(() => {
+  void editSheet(() => {
     if (!commandSelection.size) return
-    doc = rotateComponents(doc, commandSelection, degrees)
+    setSheet(rotateComponents(doc, commandSelection, degrees))
     view.setCircuit(doc, true)
     renderProperties()
   })
@@ -778,9 +969,12 @@ function rotateSelection(degrees: 90 | -90) {
 
 function copySelection() {
   const generation = commands.generation
+  const tab = tabs.active
   const request = commands.enqueue(() => {
-    const source = generation.closed?.doc ?? doc
-    const ids = generation.closed?.selection ?? commandSelection
+    const root = generation.closed?.doc ?? board
+    const source = sheetAt(root, tab.path)
+    if (!source) return
+    const ids = generation.closed || tabs.active !== tab ? tab.selection : commandSelection
     if (!ids.size) return
     const nodes = source.nodes.filter(n => ids.has(n.id))
     if (nodes.length !== ids.size) return
@@ -791,7 +985,9 @@ function copySelection() {
       origin.y = Math.min(origin.y, n.y)
     }
     const usedParts = new Set(nodes.map(n => n.partId))
-    clipboard = { nodes, wires, parts: source.parts?.filter(p => usedParts.has(p.id)), origin, lastPaste: origin }
+    const parts = source.parts?.filter(p => usedParts.has(p.id))
+    clipboard = { circuit: { version: 1, name: source.name, nodes, wires, parts }, origin, lastPaste: origin,
+      library: parts?.length && !generation.closed ? sheetDefinitionPath(root, tab.path) : undefined }
     notice(nodes.length === 1 ? 'Component copied.' : nodes.length + ' components copied.')
   })
   pendingCopy = request
@@ -803,20 +999,23 @@ function pasteSelection(at?: Point) {
   insertComponents(async () => {
     const contents = clipboard
     if (!contents) return
-    const copies = new Map(contents.nodes.map(node => [node.id, newComponentId()]))
-    const target = at ?? view.keyboardPasteAnchor(contents.nodes, contents.wires, contents.origin, contents.lastPaste)
+    const library = sheetDefinitionPath(board, tabs.active.path)
+    const source = contents.library && library && sameSheetPath(contents.library, library)
+      ? refreshCopiedParts(contents.circuit, doc) : contents.circuit
+    const copies = new Map(source.nodes.map(node => [node.id, newComponentId()]))
+    const target = at ?? view.keyboardPasteAnchor(source.nodes, source.wires, contents.origin, contents.lastPaste)
     const labels = existingLabels()
     const nextSuffix = new Map<string, number>()
     const place = (point: Point) => rebasePoint(point, contents.origin, target)
-    const nodes = contents.nodes.map(n => ({
+    const nodes = source.nodes.map(n => ({
       ...n, ...place(n), id: copies.get(n.id)!,
       label: n.kind === 'Tunnel' ? n.label : availableLabel(n.label || n.kind, labels, nextSuffix),
     }))
-    const wires = contents.wires.map(w => ({
+    const wires = source.wires.map(w => ({
       from: { ...w.from, node: copies.get(w.from.node)! }, to: { ...w.to, node: copies.get(w.to.node)! },
       points: w.points.map(place),
     }))
-    const shared = importCopiedParts(doc, nodes, contents.parts ?? [])
+    const shared = importCopiedParts(doc, nodes, source.parts ?? [])
     await loadTopology({ ...shared.doc, nodes: [...doc.nodes, ...shared.nodes], wires: [...doc.wires, ...wires] })
     contents.lastPaste = target
     return new Set(copies.values())

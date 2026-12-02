@@ -1,4 +1,4 @@
-import { interfacePorts, validateDocument, type CircuitDocument, type Component, type PartDefinition } from '../model'
+import { interfacePorts, replacePartDefinition, validateDocument, type CircuitDocument, type Component, type PartDefinition } from '../model'
 import { el } from './dom'
 
 export function bindPartFiles(importFile: (file: File, replaceId?: string) => void) {
@@ -27,6 +27,22 @@ export async function readPartFile(file: File) {
   const circuit = validateDocument(data)
   interfacePorts(circuit)
   return circuit
+}
+
+export function refreshCopiedParts(copy: CircuitDocument, owner: CircuitDocument) {
+  const library = new Map(owner.parts?.map(part => [part.id, part]))
+  for (const source of copy.parts ?? []) {
+    const live = library.get(source.id)
+    if (live && live.circuit !== source.circuit) {
+      try {
+        copy = replacePartDefinition(copy, source.id, live.circuit)
+      } catch {
+        // A copied wire can outlive its original port. Keep the saved definition
+        // for this part so pasting still restores the circuit that was copied.
+      }
+    }
+  }
+  return copy
 }
 
 /** A clipboard selection can outlive its board. Keep references valid even

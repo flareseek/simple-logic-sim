@@ -33,6 +33,47 @@ await withBrowser(async (page, _version, origin) => {
     { id: 'a', kind: 'Input', width: 1, label: 'A', x: 120, y: 144, value: '1' },
     { id: 'b', kind: 'Output', width: 1, label: 'B', x: 552, y: 144 },
   ], wires: [{ from: { node: 'a', pin: 0 }, to: { node: 'b', pin: 0 }, points: [] }] };
+  // Copies within one library keep their link to the edited definition and use
+  // the original port IDs to reconnect any wires copied with the instance.
+  const source = { ...doc, name: 'Adapter', nodes: [doc.nodes[0], { ...doc.nodes[0], id: 'other', label: 'Other', y: 240 }], wires: [] };
+  const unit = { ...doc.nodes[1], kind: 'Subcircuit', partId: 'adapter' };
+  const owner = { ...doc, name: 'Adapter board', nodes: [doc.nodes[0], unit], parts: [{ id: 'adapter', circuit: source }] };
+  await open(owner);
+  await canvas.focus();
+  await page.keyboard.press(mod + '+a');
+  await page.keyboard.press(mod + '+c');
+  await click(unit.x, unit.y);
+  async function updateAdapter(nodes) {
+    const chooser = page.waitForEvent('filechooser');
+    await page.getByRole('button', { name: 'Update all instances', exact: true }).click();
+    await (await chooser).setFiles({ name: 'adapter.logic.json', mimeType: 'application/json',
+      buffer: Buffer.from(JSON.stringify({ ...source, nodes })) });
+    await page.locator('#toast').getByText('Subcircuit definition updated.').waitFor();
+  }
+  await updateAdapter([...source.nodes].reverse());
+  await canvas.focus();
+  await page.keyboard.press(mod + '+v');
+  await counts('4 components · 2 wires');
+  const updated = await save();
+  assert.equal(updated.parts.length, 1, 'pasting into the source library keeps sharing its updated definition');
+  assert.equal(updated.nodes.at(-1).partId, unit.partId);
+  assert.deepEqual(updated.wires.map(w => w.to.pin), [1, 1], 'both instances remain connected to the original named input');
+  // A copy also survives removing the original wired port from the library.
+  await canvas.focus();
+  await page.keyboard.press(mod + '+a');
+  await page.keyboard.press('Delete');
+  await counts('0 components · 0 wires');
+  await page.locator('[data-part-id="adapter"]').click();
+  await click(unit.x, unit.y);
+  await updateAdapter([source.nodes[1]]);
+  await canvas.focus();
+  await page.keyboard.press(mod + '+v');
+  await counts('3 components · 1 wire');
+  const incompatible = await save();
+  const restoredPart = incompatible.parts.find(p => p.id === incompatible.nodes.at(-1).partId);
+  assert.notEqual(restoredPart.id, unit.partId);
+  assert.deepEqual(restoredPart.circuit, source, 'a removed port stays available in the clipboard snapshot');
+  assert.equal(incompatible.wires[0].to.pin, 0);
   const remote = { ...doc, name: 'Distant source',
     nodes: doc.nodes.map(n => ({ ...n, x: n.x + 12000, y: n.y - 6000 })) };
   await click(144, 192, 'right');

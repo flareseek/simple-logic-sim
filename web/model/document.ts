@@ -5,7 +5,7 @@ import {
   TRANSISTOR_DEFAULTS, type CircuitDocument, type Component, type Endpoint, type PartDefinition, partPorts,
 } from './components.ts'
 import { checkedContents } from './memory.ts'
-import { interfacePorts } from './subcircuits.ts'
+import { checkPartDepth, definitionPorts, interfacePorts } from './subcircuits.ts'
 import { compileTopology } from './topology.ts'
 import {
   checkAddressBits, checkDataWidth, checkGateLocation, checkSelectBits, checkSizePercent,
@@ -119,7 +119,7 @@ function readComponent(raw: unknown, existingNodes: ReadonlyMap<string, Componen
 }
 
 function readDocument(data: unknown, depth = 0, disconnectPorts = false) {
-  if (depth > 64) throw Error('Subcircuits may nest up to 64 levels deep.')
+  checkPartDepth(depth)
   if (!isRecord(data) || data.version !== 1)
     throw Error('Unsupported circuit file version. Expected version 1.')
   if (typeof data.name !== 'string' || !Array.isArray(data.nodes) || !Array.isArray(data.wires))
@@ -131,7 +131,7 @@ function readDocument(data: unknown, depth = 0, disconnectPorts = false) {
       if (!isRecord(entry) || typeof entry.id !== 'string' || !entry.id.trim() || parts.has(entry.id))
         throw Error('Subcircuit definitions need unique, nonempty IDs.')
       const circuit: CircuitDocument = readDocument(entry.circuit, depth + 1).document
-      interfacePorts(circuit)
+      definitionPorts(circuit)
       parts.set(entry.id, { id: entry.id, circuit })
     }
   }

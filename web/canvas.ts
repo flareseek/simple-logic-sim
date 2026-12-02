@@ -39,7 +39,10 @@ export type CanvasMenuTarget =
   | { kind: 'components'; addProbe?: () => void }
   | { kind: 'wire'; addProbe(): void; remove(): void }
   | { kind: 'grid'; point: Point; placeInput(): void }
+export type CanvasViewport = { scale: number; origin: Point }
+
 export interface CanvasCallbacks {
+  openPart?(instanceId: string): void
   select(ids: ReadonlySet<string>): void
   place(x: number, y: number, kind?: Kind, tap?: WireTap): void
   move(ids: ReadonlySet<string>, dx: number, dy: number): void
@@ -153,6 +156,16 @@ export class CircuitCanvas {
     for (const type of ['touchstart', 'touchmove', 'touchend', 'touchcancel'] as const)
       canvas.addEventListener(type, this.touchPinch, { passive: false })
     canvas.addEventListener('gesturestart', this.startPinch, { passive: false })
+    if (callbacks.openPart) canvas.addEventListener('dblclick', e => {
+      if (e.button !== 0 || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || this.space ||
+          this.draft || this.pinch || this.tool !== 'select') return
+      const pos = this.world(this.screen(e))
+      const node = this.nodeAt(pos)
+      if (node?.kind === 'Subcircuit' && !this.pinAt(pos)) {
+        e.preventDefault()
+        callbacks.openPart?.(node.id)
+      }
+    })
     canvas.addEventListener('keydown', this.keyDown)
     const blur = () => {
       this.space = false
@@ -167,7 +180,8 @@ export class CircuitCanvas {
     })
     window.addEventListener('blur', blur)
     window.addEventListener('keydown', e => {
-      if (e.code !== 'Space' || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return
+      if (e.code !== 'Space' || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey ||
+          (e.target instanceof Element && e.target.closest('dialog, [role="tablist"]'))) return
       if (e.target === canvas) e.preventDefault()
       // Space-drag also works after using a board control. Let Space alone
       // keep its native button or checkbox activation.
@@ -353,19 +367,24 @@ export class CircuitCanvas {
     return target
   }
 
-  fit() {
+  getViewport(): CanvasViewport {
+    return { scale: this.scale, origin: { ...this.origin } }
+  }
+
+  restoreViewport(view?: CanvasViewport) {
     this.cancelActiveGestures()
-    if (!this.layout.items.size) {
-      this.scale = 1
-      this.origin = { x: 0, y: 0 }
-    } else {
-      const view = fitViewport(this.layout.bounds(), this.width, this.height)
-      this.scale = view.scale
-      this.origin = view.origin
-    }
+    view ??= this.layout.items.size
+      ? fitViewport(this.layout.bounds(), this.canvas.clientWidth, this.canvas.clientHeight)
+      : { scale: 1, origin: { x: 0, y: 0 } }
+    this.scale = view.scale
+    this.origin = { ...view.origin }
     this.callbacks.zoom(Number((this.scale * 100).toPrecision(3)))
     this.viewDirty = true
     this.render()
+  }
+
+  fit() {
+    this.restoreViewport()
   }
 
   private pinValue(pin: Pin): string | undefined {

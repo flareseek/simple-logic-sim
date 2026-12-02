@@ -59,9 +59,17 @@ For instruction stepping, connect the CPU's instruction-start output under **Pau
 
 ## Reusable subcircuits
 
-1. Build and name a circuit. Its top-level **Input** and **Output** components become ports. Give each input a unique label, do the same for the outputs, and set each port’s **Data Bits**. The pins appear in component creation order on each side. Save the circuit.
-2. In the parent circuit, choose **Import subcircuit**, select the saved `.logic.json`, and click the grid. Choose its name under **Subcircuits** to place another instance. Each instance has independent registers, RAM and tunnel labels. Saving the parent embeds the definitions so it can travel as a single file or serve as a larger part.
-3. To edit a definition, select an instance and choose **Save part source**. Open that file in the editor, edit and save it, then choose **Update all instances** in the parent. Renaming or reordering the original port components preserves their connections. Disconnect a port before removing it or changing its width. Undo restores the previous definition and wiring.
+1. Choose **New subcircuit**, enter a name, and click **Create**. A blank editing tab opens and the part is added to the current sheet’s library. You can create nested parts the same way.
+2. Build the circuit in its tab. Its **Input** and **Output** components become the part’s pins. Give each input a unique label, do the same for the outputs, and set each port’s **Data Bits**. Return to the parent, choose the part under **Subcircuits**, and click the grid to place an instance. The library’s **Edit** button reopens the definition even before its first placement.
+3. With **Select** active, double-click a placed instance, or choose **Edit subcircuit** in the inspector. Its tab opens on the same editable canvas. Place components, draw wires, and change properties with the usual tools. Double-click an instance inside this sheet to open the next level.
+
+An instance tab shows that instance’s live signals. Editing a shared definition updates every instance that uses it, including instances on other sheets. For example, changing an ALU’s carry wire changes the wiring of both ALUs, while their inputs and register values stay independent. **Save** from any tab downloads the main board and all its subcircuits in one `.logic.json` file, including empty, unfinished, and unplaced parts.
+
+Pasting an instance back into the same library uses its current definition and reconnects copied wires by port ID. If a wired port was removed or its width changed after copying, Paste keeps a copy of the original definition so those wires still connect.
+
+To delete a definition, use the trash button beside its name in the parent sheet’s **Subcircuits** list. Confirming removes the definition, its placed instances, and their connections. **Undo** restores them together. To remove just one instance, select it on the canvas and press **Delete**.
+
+To reuse a circuit from another file, choose **Import subcircuit**, select its saved `.logic.json`, and click the grid to place it. For an external copy of a part, select an instance and choose **Save part source**. **Update all instances** imports a modified source file. Renaming or reordering port components preserves their connections. Disconnect a port in its parent before removing it or changing its width.
 
 The compiler connects each port directly to its driving signal, preserving four-state values and clock timing across nesting. Hierarchies support up to 64 levels and a combined one million components and wires after expansion.
 

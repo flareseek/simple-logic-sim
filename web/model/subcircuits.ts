@@ -2,12 +2,19 @@ import {
   partPorts, type CircuitDocument, type Component, type Endpoint, type PartDefinition,
   type PartPorts, type PinSide, type Point, type Wire,
 } from './components.ts'
+import { removeComponents } from './edits.ts'
 import type { EngineCircuit } from './topology.ts'
 
 const scopedPrefix = '@part:'
 const interfaces = new WeakMap<CircuitDocument, PartPorts>()
 
-export function interfacePorts(doc: CircuitDocument): PartPorts {
+export function checkPartDepth(depth: number, parts?: readonly PartDefinition[]) {
+  if (depth > 64) throw Error('Subcircuits may nest up to 64 levels deep.')
+  if (parts) for (const part of parts) checkPartDepth(depth + 1, part.circuit.parts)
+}
+
+/** A library can contain a draft before its first port has been drawn. */
+export function definitionPorts(doc: CircuitDocument): PartPorts {
   const cached = interfaces.get(doc)
   if (cached) return cached
   const ports: PartPorts = { in: [], out: [] }
@@ -20,15 +27,32 @@ export function interfacePorts(doc: CircuitDocument): PartPorts {
     names[side].add(label.trim())
     ports[side].push({ id, label, width })
   }
-  if (!ports.in.length && !ports.out.length)
-    throw Error(`“${doc.name}” needs an Input or Output to expose as a subcircuit port.`)
   interfaces.set(doc, ports)
   return ports
+}
+
+export function interfacePorts(doc: CircuitDocument): PartPorts {
+  const ports = definitionPorts(doc)
+  if (!ports.in.length && !ports.out.length)
+    throw Error(`“${doc.name}” needs an Input or Output to expose as a subcircuit port.`)
+  return ports
+}
+
+export function canPlacePart(part: PartDefinition) {
+  const ports = definitionPorts(part.circuit)
+  return ports.in.length + ports.out.length > 0
 }
 
 export function instantiatePart(part: PartDefinition, id: string, point: Point, label = part.circuit.name): Component {
   return { id, kind: 'Subcircuit', partId: part.id, [partPorts]: interfacePorts(part.circuit),
     label, width: 1, ...point }
+}
+
+export function scopedId(path: readonly string[], local: string, reserved: ReadonlySet<string>) {
+  if (!path.length) return local
+  let key = scopedPrefix + JSON.stringify([...path, local])
+  while (reserved.has(key)) key = '#' + key
+  return key
 }
 
 type Alias = { contact: Endpoint; side: PinSide; flat: Endpoint }
@@ -41,18 +65,12 @@ export function expandSubcircuits(doc: CircuitDocument) {
   const boundaries = new Map<string, number>()
   const rootIds = new Set(doc.nodes.map(n => n.id))
   const rootLabels = new Set(doc.nodes.filter(n => n.kind === 'Tunnel').map(n => n.label))
-  function scoped(path: string[], local: string, reserved: Set<string>) {
-    if (!path.length) return local
-    let key = scopedPrefix + JSON.stringify([...path, local])
-    while (reserved.has(key)) key = '#' + key
-    return key
-  }
 
   // A compact library can describe exponentially many instances. Count reuse
   // before allocating the flat netlist, including empty or port-only instances.
   const sizes = new WeakMap<CircuitDocument, number>()
   function expandedSize(current: CircuitDocument, depth: number): number {
-    if (depth > 64) throw Error('Subcircuits may nest up to 64 levels deep.')
+    checkPartDepth(depth)
     const cached = sizes.get(current)
     if (cached !== undefined) return cached
     const library = new Map(current.parts?.map(p => [p.id, p.circuit]))
@@ -80,27 +98,27 @@ export function expandSubcircuits(doc: CircuitDocument) {
         expand(definition.circuit, childPath)
         if (!path.length) {
           for (const side of ['in', 'out'] as const) for (const [pin, port] of ports[side].entries()) {
-            aliases.push({ contact: { node: n.id, pin }, side, flat: { node: scoped(childPath, port.id, rootIds), pin: 0 } })
+            aliases.push({ contact: { node: n.id, pin }, side, flat: { node: scopedId(childPath, port.id, rootIds), pin: 0 } })
           }
         }
         continue
       }
       if (!path.length) { nodes.push(n); continue }
-      const id = scoped(path, n.id, rootIds)
+      const id = scopedId(path, n.id, rootIds)
       if (n.kind === 'Input' || n.kind === 'Output') {
         boundaries.set(id, n.width)
         nodes.push({ id, kind: 'Bit Extender', width: n.width, inputWidth: n.width, extensionType: 'zero', label: n.label, x: 0, y: 0 })
       } else {
-        const label = n.kind === 'Tunnel' && n.label.trim() ? scoped(path, n.label, rootLabels) : n.label
+        const label = n.kind === 'Tunnel' && n.label.trim() ? scopedId(path, n.label, rootLabels) : n.label
         nodes.push({ ...n, id, label })
       }
     }
     function resolve<T extends Endpoint>(end: T, side: PinSide): T {
       const ports = instances.get(end.node)
-      if (!ports) return path.length ? { ...end, node: scoped(path, end.node, rootIds) } : end
+      if (!ports) return path.length ? { ...end, node: scopedId(path, end.node, rootIds) } : end
       const port = ports[side][end.pin]
       if (!port) throw Error('A wire references a missing subcircuit port.')
-      return { ...end, node: scoped([...path, end.node], port.id, rootIds), pin: 0 }
+      return { ...end, node: scopedId([...path, end.node], port.id, rootIds), pin: 0 }
     }
     for (const w of current.wires) wires.push({
       from: resolve(w.from, w.from.side ?? 'out'), to: resolve(w.to, w.to.side ?? 'in'), points: [],
@@ -143,10 +161,33 @@ export function collapseBoundaries(circuit: EngineCircuit, boundaries: Map<strin
   return { circuit: { nodes, wires }, sourceOf }
 }
 
+export function removePartDefinition(doc: CircuitDocument, partId: string): CircuitDocument {
+  if (!doc.parts) return doc
+  const parts = doc.parts.filter(part => part.id !== partId)
+  if (parts.length === doc.parts.length) return doc
+  const instances = new Set(doc.nodes.filter(node => node.partId === partId).map(node => node.id))
+  const next: CircuitDocument = { ...removeComponents(doc, instances), parts }
+  if (!parts.length) delete next.parts
+  return next
+}
+
 export function replacePartDefinition(doc: CircuitDocument, partId: string, circuit: CircuitDocument): CircuitDocument {
   const previous = doc.parts?.find(part => part.id === partId)
   if (!previous) throw Error('This part is no longer in the library.')
+  const parts = doc.parts!.map(part => part === previous ? { id: partId, circuit } : part)
+  if (!doc.nodes.some(n => n.partId === partId)) {
+    definitionPorts(circuit)
+    return { ...doc, parts }
+  }
   const before = interfacePorts(previous.circuit), after = interfacePorts(circuit)
+  // An internal edit with the same public pins only replaces the library
+  // entry. Preserve parent layout, wiring, and runtime binding identities.
+  const samePorts = (['in', 'out'] as const).every(side =>
+    before[side].length === after[side].length && before[side].every((p, i) => {
+      const q = after[side][i]
+      return p.id === q.id && p.width === q.width && p.label === q.label
+    }))
+  if (samePorts && doc.nodes.every(n => n.partId !== partId || n[partPorts])) return { ...doc, parts }
   const indices = {
     in: new Map(after.in.map((port, index) => [port.id, index])),
     out: new Map(after.out.map((port, index) => [port.id, index])),
@@ -172,30 +213,28 @@ export function replacePartDefinition(doc: CircuitDocument, partId: string, circ
     runtime.bus = { ...runtime.bus, address: output(address), data: output(data), rw: output(rw),
       ...(strobe && { strobe: output(strobe) }) }
   }
-  return { ...doc, ...(runtime && { runtime }), parts: doc.parts!.map(part => part === previous ? { id: partId, circuit } : part),
+  return { ...doc, ...(runtime && { runtime }), parts,
     nodes: doc.nodes.map(n => instances.has(n.id) ? { ...n, [partPorts]: after } : n),
     wires: doc.wires.map(w => ({ ...w, from: remap(w.from, w.from.side ?? 'out'), to: remap(w.to, w.to.side ?? 'in') })),
   }
 }
 
+/** Unwrap a diagnostic for a generated bus or a gate within an instance.
+ * Look up literal document IDs before interpreting reserved prefixes. */
+export function loopNodePath(id: string, rootIds: ReadonlySet<string>): string[] {
+  if (rootIds.has(id)) return [id]
+  let key = id.replace(/^#+/, '')
+  if (key.startsWith('@resolved:')) {
+    const [driver] = JSON.parse(key.slice('@resolved:'.length)) as [string, number, string]
+    if (rootIds.has(driver)) return [driver]
+    key = driver.replace(/^#+/, '')
+  }
+  return key.startsWith(scopedPrefix) ? JSON.parse(key.slice(scopedPrefix.length)) : []
+}
+
 /** Translate engine gate IDs in a fault report to the blocks on the current sheet. */
 export function visibleLoopNodes(doc: CircuitDocument, loopNodes: string[]) {
   if (!doc.parts?.length || !loopNodes.length) return loopNodes
-  const root = new Map(doc.nodes.map(n => [n.id, n.kind]))
-  const visible = new Set<string>()
-  for (const id of loopNodes) {
-    if (root.has(id)) { visible.add(id); continue }
-    // Generated IDs can have leading # characters to avoid a user's literal IDs.
-    let key = id.replace(/^#+/, '')
-    if (key.startsWith('@resolved:')) {
-      const [driver] = JSON.parse(key.slice('@resolved:'.length)) as [string, number, string]
-      if (root.has(driver)) { visible.add(driver); continue }
-      key = driver.replace(/^#+/, '')
-    }
-    if (key.startsWith(scopedPrefix)) {
-      const [outer] = JSON.parse(key.slice(scopedPrefix.length)) as string[]
-      if (root.get(outer) === 'Subcircuit') visible.add(outer)
-    }
-  }
-  return [...visible]
+  const rootIds = new Set(doc.nodes.map(n => n.id))
+  return [...new Set(loopNodes.map(id => loopNodePath(id, rootIds)[0]).filter(id => rootIds.has(id)))]
 }

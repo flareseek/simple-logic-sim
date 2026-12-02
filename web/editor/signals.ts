@@ -22,10 +22,6 @@ export class SignalMonitor {
 
   constructor(private select: (id: string) => void) {}
 
-  replaceValues(values: Record<string, string[]>) {
-    this.values = Object.assign(Object.create(null), values)
-  }
-
   clearRows() {
     this.rows.clear()
     el('signals').replaceChildren()
@@ -68,7 +64,7 @@ export class SignalMonitor {
     } else signal.dataset.node = ''
   }
 
-  render(doc: CircuitDocument) {
+  render(doc: CircuitDocument, live = true) {
     const container = el('signals')
     const watched = doc.nodes.filter(n => watchedKinds.has(n.kind))
     const ids = new Set(watched.map(n => n.id))
@@ -106,7 +102,7 @@ export class SignalMonitor {
       }
       const name = label || kind
       if (entry.label.textContent !== name) this.rename(id, name)
-      const value = this.values[id]?.[0] ?? 'X'.repeat(width)
+      const value = live ? this.values[id]?.[0] ?? 'X'.repeat(width) : '—'
       if (entry.output.textContent !== value) entry.output.textContent = value
       if (entry.row !== next) list.insertBefore(entry.row, next)
       next = entry.row.nextElementSibling

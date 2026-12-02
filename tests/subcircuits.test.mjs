@@ -60,6 +60,46 @@ test('updating a definition preserves wires by source port ID and rejects remova
   assert.equal(host.wires[0].to.pin, 0)
 })
 
+test('removing a definition deletes its local instances, wires and dependent runtime bindings', async () => {
+  const { removePartDefinition } = await import('../web/model.ts')
+  const raw = circuit('Board', [node('cell', 'Input', 8), instance('a', 'cell'), instance('b', 'cell'),
+    instance('keep', 'wrap'), node('sink', 'Output', 8), node('clock', 'Clock')], [
+    wire('cell', 'a'), wire('a', 'b'), wire('b', 'sink'), wire('cell', 'keep'),
+  ], [{ id: 'cell', circuit: cell }, { id: 'wrap', circuit: wrapped }])
+  const address = { node: 'a', pin: 0 }, data = { node: 'cell', pin: 0 }, clock = { node: 'clock', pin: 0 }
+  const trigger = { signal: { node: 'keep', pin: 0 }, edge: 'change' }
+  raw.runtime = { bus: { address, data, rw: clock }, breakpoint: { address: '00000000' }, controller: 'cell', trigger }
+  const before = validateDocument(raw)
+  const after = removePartDefinition(before, 'cell')
+  assert.deepEqual(after.nodes.map(n => n.id), ['cell', 'keep', 'sink', 'clock'])
+  assert.deepEqual(after.wires, [wire('cell', 'keep')])
+  assert.deepEqual(after.parts.map(p => p.id), ['wrap'])
+  assert.equal(after.parts[0], before.parts[1], 'an unrelated nested library can still use the same definition ID')
+  assert.deepEqual(after.runtime, { controller: 'cell', trigger })
+  assert.deepEqual(JSON.parse(JSON.stringify(before)), raw)
+  assert.doesNotThrow(() => prepareDocument(JSON.parse(JSON.stringify(after))))
+  assert.deepEqual(removePartDefinition(raw, 'cell').runtime, after.runtime,
+    'retained output bindings depend on component IDs even before a file is prepared')
+  const display = { pixel: address, strobe: clock, frame: clock }
+  assert.equal(removePartDefinition({ ...before, runtime: { display, trigger: { signal: address, edge: 'change' } } }, 'cell').runtime, undefined)
+})
+
+test('removing an unplaced nested draft changes only its owning library', async () => {
+  const { removePartDefinition, replaceSheet, sheetAt } = await import('../web/model.ts')
+  const draft = { id: 'draft', circuit: circuit('Draft', []) }
+  const owner = { id: 'owner', circuit: circuit('Owner', [], [], [draft]) }
+  const root = validateDocument(circuit('Root', [], [], [owner, draft]))
+  const childPath = [{ part: 'owner' }], child = sheetAt(root, childPath)
+  const next = removePartDefinition(child, 'draft')
+  assert.equal(next.nodes, child.nodes)
+  assert.equal(next.wires, child.wires)
+  assert.equal(next.parts, undefined)
+  assert.equal(removePartDefinition(next, 'draft'), next)
+  const updated = replaceSheet(root, childPath, next)
+  assert.equal(sheetAt(updated, [...childPath, { part: 'draft' }]), undefined)
+  assert.equal(sheetAt(updated, [{ part: 'draft' }]), root.parts[1].circuit)
+})
+
 test('part boundaries are transparent to clock waves, four-state bus values and combinational feedback', () => {
   const pass = circuit('Wire', [node('A', 'Input', 4), node('Y', 'Output', 4)], [wire('A', 'Y')])
   const host = circuit('Board', [node('word', 'Input', 4, { value: 'ZX01' }), instance('p', 'alias'), node('sink', 'Output', 4)],
@@ -154,4 +194,160 @@ test('shared buses keep their engine IDs separate from visible instance IDs', as
   const resolver = compiled.nodes.find(n => n.kind === 'Resolved Net')
   assert.deepEqual(visibleLoopNodes(doc, ['gate', resolver.id]), ['gate'])
   assert.deepEqual(wireSources.get(terminalKey({ node: 'output', pin: 0 }, 'in')), { node: resolver.id, pin: 0 })
+})
+
+test('editing a nested sheet replaces the shared definition and protects parent connections', async () => {
+  const { sheetAt, replaceSheet } = await import('../web/model.ts')
+  const { document: board } = prepareDocument(circuit('Board', [instance('left', 'wrap'), instance('right', 'wrap')],
+    [], [{ id: 'wrap', circuit: wrapped }]))
+  const path = ['left', 'inner']
+  const original = sheetAt(board, path)
+  assert.equal(original.name, cell.name)
+  assert.equal(sheetAt(board, ['left', 'missing']), undefined)
+  assert.equal(replaceSheet(board, path, original), board)
+  const renamed = { ...original, nodes: original.nodes.map(n => n.id === 'Data' ? { ...n, label: 'Payload' } : n) }
+  const changed = replaceSheet(board, path, renamed)
+  assert.equal(sheetAt(changed, ['right', 'inner']), renamed)
+  assert.equal(sheetAt(board, ['right', 'inner']), original)
+  const moved = { ...original, nodes: original.nodes.map(n => n.id === 'Memory' ? { ...n, x: n.x + 24 } : n) }
+  const layoutEdit = replaceSheet(board, path, moved)
+  assert.equal(layoutEdit.nodes, board.nodes, 'layout edits do not recreate the parent instances')
+  assert.equal(sheetAt(layoutEdit, ['left']).wires, sheetAt(board, ['left']).wires)
+  assert.throws(() => replaceSheet(board, path, { ...original, nodes: original.nodes.filter(n => n.id !== 'Data') }), /disconnect/i)
+  assert.throws(() => replaceSheet(board, ['left', 'missing'], original), /instance|sheet/i)
+})
+
+test('live sheet readings follow the selected instance through transparent ports and preserve independent signals', async () => {
+  const { sheetSignals } = await import('../web/model.ts')
+  const leaf = circuit('Tapped gate', [node('A', 'Input', 4), node('local', 'NOT', 4), node('out', 'Output', 4),
+    node('open', 'Output', 4)], [wire('A', 'local'), wire('local', 'out')])
+  const outer = circuit('Outer', [node('local', 'Input', 4), instance('child', 'leaf'), node('exit', 'Output', 4),
+    node('tap', 'Probe', 4)], [wire('local', 'child'), wire('child', 'exit'), wire('child', 'tap')], [{ id: 'leaf', circuit: leaf }])
+  const collision = '@part:' + JSON.stringify(['one', 'child', 'local'])
+  const { document, circuit: flat, wireSources } = prepareDocument(circuit('Board', [node('local', 'Input', 4),
+    node(collision, 'Input', 4), instance('one', 'outer'), instance('two', 'outer')],
+  [wire('local', 'one'), wire(collision, 'two')], [{ id: 'outer', circuit: outer }]))
+  const gates = flat.nodes.filter(n => n.kind === 'NOT')
+  const values = Object.fromEntries(flat.nodes.map(n => [n.id, [n.value ?? 'XXXX']]))
+  Object.assign(values, { local: ['Z101'], [collision]: ['0011'], [gates[0].id]: ['X010'], [gates[1].id]: ['1100'] })
+  function read(path, node, pin, side) {
+    const sheet = sheetSignals(document, path, wireSources)
+    const source = sheet.wireSources.get(terminalKey({ node, pin }, side)) ?? { node, pin }
+    return sheet.project(values, []).values[source.node]?.[source.pin]
+  }
+  const loops = [collision, gates[1].id, gates[0].id]
+  const inner = sheetSignals(document, ['one', 'child'], wireSources).project(values, loops)
+  assert.equal(inner.values.A[0], 'Z101')
+  assert.equal(inner.values.local[0], 'X010')
+  assert.equal(inner.values.out[0], 'X010')
+  assert.equal(inner.values.open[0], 'XXXX')
+  assert.deepEqual(inner.loopNodes, ['local'])
+  const outerSheet = sheetSignals(document, ['one'], wireSources)
+  const parent = outerSheet.project(values, loops)
+  assert.deepEqual(Object.keys(outerSheet.changes({ [gates[1].id]: ['1011'] }, values)), [])
+  const change = { [gates[0].id]: ['1001'] }
+  const edited = outerSheet.changes(change, { ...values, ...change })
+  assert.deepEqual(edited.child, ['1001', 'XXXX'])
+  assert.deepEqual(edited.exit, ['1001'])
+  assert.equal(edited.local, undefined, 'the untouched input is not repainted')
+  assert.deepEqual(outerSheet.loopNodes(loops), ['child'])
+  assert.equal(parent.values.local[0], 'Z101')
+  assert.equal(parent.values.child[0], 'X010')
+  assert.deepEqual(parent.loopNodes, ['child'])
+  assert.equal(read(['two'], 'child', 0, 'in'), '0011')
+  assert.equal(read(['two'], 'child', 0, 'out'), '1100')
+  assert.equal(read(['two'], 'child', 1, 'out'), 'XXXX')
+  assert.equal(read(['two', 'child'], 'local', 0, 'in'), '0011')
+})
+
+test('sheet wire readings distinguish a shared bus from individual drivers and a literal local ID', async () => {
+  const { sheetSignals } = await import('../web/model.ts')
+  const local = circuit('Shared', [node('A', 'Input'), node('B', 'Input'), node('drive', 'Buffer'),
+    node('@signal:0', 'Probe'), node('__proto__', 'Output')], [wire('A', 'drive'),
+    wire('drive', '__proto__'), wire('B', '__proto__'), wire('drive', '@signal:0')])
+  const { document, circuit: flat, wireSources } = prepareDocument(circuit('Root', [node('a', 'Input'), node('b', 'Input'),
+    instance('u', 'shared')], [wire('a', 'u'), wire('b', 'u', 0, 1)], [{ id: 'shared', circuit: local }]))
+  const drive = flat.nodes.find(n => n.kind === 'Buffer').id
+  const bus = flat.nodes.find(n => n.kind === 'Resolved Net').id
+  const sheet = sheetSignals(document, ['u'], wireSources)
+  const projected = sheet.project({ a: ['0'], b: ['1'], [drive]: ['0'], [bus]: ['X'] }, [drive, bus])
+  assert.equal(projected.values.drive[0], '0')
+  const wireSource = sheet.wireSources.get(terminalKey({ node: 'drive', pin: 0 }, 'out'))
+  assert.notEqual(wireSource.node, '@signal:0')
+  assert.equal(projected.values[wireSource.node][wireSource.pin], 'X')
+  assert.equal(projected.values.__proto__[0], 'X')
+  assert.ok(projected.loopNodes.includes('drive'))
+})
+
+test('a sheet edit cannot save a library that exceeds the file depth limit when reopened', async () => {
+  const { replaceSheet, sheetAt } = await import('../web/model.ts')
+  const seed = circuit('Leaf', [node('out', 'Output')])
+  const embed = child => ({ ...seed, parts: [{ id: 'spare', circuit: child }] })
+  let chain = seed
+  for (let i = 0; i < 63; i++) chain = embed(chain)
+  const atLimit = validateDocument(embed(chain))
+  assert.throws(() => replaceSheet(seed, [], embed(atLimit)), /64 levels/)
+  const board = validateDocument(circuit('Root', [instance('u', 'unit')], [], [{ id: 'unit', circuit: seed }]))
+  assert.throws(() => replaceSheet(board, ['u'], embed(chain)), /64 levels/)
+  assert.equal(sheetAt(board, ['u']).parts, undefined)
+  const valid = replaceSheet(board, ['u'], chain)
+  assert.deepEqual(JSON.parse(JSON.stringify(validateDocument(valid))), JSON.parse(JSON.stringify(valid)))
+})
+
+test('unplaced drafts are saved and edited with their owning sheet, including empty nested drafts', async () => {
+  const { replaceSheet, sheetAt, sheetInstancePath, sheetNames, sameSheetPath, instantiatePart } = await import('../web/model.ts')
+  const leaf = circuit('Unfinished', [])
+  const owner = circuit('CPU', [], [], [{ id: 'leaf', circuit: leaf }])
+  // Library and node IDs live in separate namespaces and can contain literal path-like syntax.
+  const id = '{"part":"cpu"}'
+  const part = { id, circuit: owner }
+  const placed = { id: 'finished', circuit: circuit('Other', [node('Y', 'Output')]) }
+  const initial = circuit('NES', [instance(id, 'finished')], [], [part, placed])
+  const board = prepareDocument(initial).document
+  const path = [{ part: id }, { part: 'leaf' }]
+  assert.deepEqual(JSON.parse(JSON.stringify(board)), initial)
+  assert.equal(sheetAt(board, [id]).name, 'Other')
+  assert.equal(sheetAt(board, [{ part: id }]).name, 'CPU')
+  assert.equal(sameSheetPath([id], [{ part: id }]), false)
+  assert.equal(sameSheetPath(path, JSON.parse(JSON.stringify(path))), true)
+  assert.deepEqual(sheetNames(board, path), ['NES', 'CPU', 'Unfinished'])
+  assert.equal(sheetInstancePath(board, path), undefined)
+  assert.deepEqual(sheetInstancePath(board, []), [])
+  assert.throws(() => instantiatePart(part, 'u', { x: 0, y: 0 }), /port|Input or Output/i)
+
+  const edited = circuit('Unfinished', [node('gate', 'NOT')])
+  const saved = replaceSheet(board, path, edited)
+  const reopened = prepareDocument(JSON.parse(JSON.stringify(saved))).document
+  assert.deepEqual(sheetAt(reopened, path), edited)
+  assert.equal(sheetAt(board, path).nodes.length, 0)
+  assert.throws(() => replaceSheet(reopened, [{ part: 'missing' }], edited), /missing|sheet|definition/i)
+  assert.equal(sheetNames(reopened, [{ part: 'missing' }]), undefined)
+  assert.equal(sheetInstancePath(reopened, [{ part: 'missing' }]), undefined)
+})
+
+test('definition paths follow shared edits and bind to placed instances at each level', async () => {
+  const { replaceSheet, sheetAt, sheetDefinitionPath, sheetInstancePath, sheetNames } = await import('../web/model.ts')
+  const board = validateDocument(circuit('Board', [
+    instance('first', 'wrap'), instance('second', 'wrap'), node('source', 'Input', 8),
+  ], [wire('source', 'first')], [{ id: 'wrap', circuit: wrapped }]))
+  const path = [{ part: 'wrap' }, { part: 'cell' }]
+  assert.deepEqual(sheetDefinitionPath(board, ['first', 'inner']), path)
+  assert.deepEqual(sheetDefinitionPath(board, ['second', { part: 'cell' }]), path)
+  // Pasting a part into a different library can reuse its immutable circuit.
+  // Its owner address must still distinguish subsequent independent edits.
+  const withCopy = { ...board, parts: [...board.parts, board.parts[0].circuit.parts[0]] }
+  const copiedPath = [{ part: 'cell' }]
+  assert.equal(sheetAt(withCopy, copiedPath), sheetAt(withCopy, path))
+  assert.notDeepEqual(sheetDefinitionPath(withCopy, copiedPath), sheetDefinitionPath(withCopy, path))
+  assert.deepEqual(sheetInstancePath(board, path), ['first', 'inner'])
+  assert.deepEqual(sheetInstancePath(board, ['second', { part: 'cell' }]), ['second', 'inner'])
+  assert.deepEqual(sheetNames(board, ['second', { part: 'cell' }]), ['Board', 'second', 'Bus register'])
+  assert.deepEqual(sheetNames(board, [{ part: 'wrap' }, 'inner']), ['Board', 'Wrapped', 'inner'])
+  const original = sheetAt(board, path)
+  const renamed = { ...original, name: 'Storage' }
+  const updated = replaceSheet(board, path, renamed)
+  assert.equal(sheetAt(updated, ['first', 'inner']), renamed)
+  assert.equal(sheetAt(updated, ['second', { part: 'cell' }]), renamed)
+  assert.throws(() => replaceSheet(board, path, circuit('Bad', [])), /port|Input or Output/i)
+  assert.throws(() => replaceSheet(board, path, { ...original, nodes: original.nodes.filter(n => n.id !== 'Data') }), /disconnect/i)
 })

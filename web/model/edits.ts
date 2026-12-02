@@ -4,7 +4,22 @@ import {
   type Point, type Rotation, type TransistorType, type Wire,
 } from './components.ts'
 import { replaceComponent } from './component-properties.ts'
+import { disconnectRemovedNodes } from './runtime.ts'
 import { checkCoordinates, checkGateLocation, checkSelectBits, checkSizePercent, checkTransistorType } from './validation.ts'
+
+export function removeComponents(doc: CircuitDocument, ids: ReadonlySet<string>): CircuitDocument {
+  if (!ids.size) return doc
+  const nodes = doc.nodes.filter(node => !ids.has(node.id))
+  if (nodes.length === doc.nodes.length) return doc
+  const wires = doc.wires.filter(wire => !ids.has(wire.from.node) && !ids.has(wire.to.node))
+  const next = { ...doc, nodes, wires }
+  if (doc.runtime) {
+    const runtime = disconnectRemovedNodes(doc.runtime, ids)
+    if (runtime) next.runtime = runtime
+    else delete next.runtime
+  }
+  return next
+}
 
 export function setTransistorType(doc: CircuitDocument, id: string, transistorType: TransistorType): CircuitDocument {
   checkTransistorType(transistorType)

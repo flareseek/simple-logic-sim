@@ -391,13 +391,43 @@ kbd {
   padding: 0 4px;
   border-radius: 3px;
 }
-#import-part {
+.part-library-actions {
+  display: flex;
+  gap: 5px;
   margin-top: 10px;
-  width: 100%;
+}
+.part-library-actions button {
+  padding-inline: 6px;
   font-size: 12px;
 }
+#new-part { flex: 1; gap: 4px; }
+#new-part svg { width: 14px; }
+.part-library-list { display: grid; gap: 5px; }
+.part-library-row { display: flex; min-width: 0; }
+.part-library-row .part {
+  flex: 1;
+  height: 35px;
+  flex-direction: row;
+  justify-content: flex-start;
+  gap: 6px;
+  padding-inline: 7px;
+  border-radius: 5px 0 0 5px;
+}
+.part-library-row .part svg { width: 20px; height: 20px; flex: none; }
+.part-library-action {
+  flex: none;
+  width: 30px;
+  border: 1px solid #d8dfd6;
+  border-left: 0;
+  border-radius: 0;
+  color: var(--green);
+  background: #fff;
+}
+.part-library-action:hover { background: #edf5e8; }
+.part-library-action:last-child { border-radius: 0 5px 5px 0; }
+.part-library-action:last-child:hover { color: #913a2e; background: #fbede9; }
 .part[data-part-id] span {
-  max-width: 94%;
+  min-width: 0;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -469,7 +499,52 @@ kbd {
 .palette-empty {
   padding: 15px 0;
 }
+.sheets {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+#sheet-tabs {
+  display: flex;
+  flex: none;
+  align-items: stretch;
+  min-width: 0;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: thin;
+  border-bottom: 1px solid var(--line);
+  background: #eff3ec;
+}
+.sheet-tab {
+  display: flex;
+  flex: none;
+  align-items: center;
+  border-inline-end: 1px solid var(--line);
+  color: var(--muted);
+}
+.sheet-tab.active {
+  background: var(--paper);
+  box-shadow: inset 0 -2px var(--green);
+  color: var(--green);
+}
+.sheet-tab [role=tab] {
+  height: 34px;
+  max-width: min(28ch, 55vw);
+  padding: 0 10px;
+  font-size: 12px;
+}
+.sheet-tab [role=tab] span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sheet-tab button:focus-visible { outline-offset: -3px; }
+.sheet-tab svg { width: 14px; height: 14px; flex: none; }
+.sheet-tab-close { padding: 0 5px; height: 28px; margin-inline-end: 2px; }
+.sheet-tab button:hover { background: #e4ede2; }
 .sheet {
+  flex: 1;
   position: relative;
   container-type: size;
   isolation: isolate;

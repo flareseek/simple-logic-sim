@@ -250,5 +250,36 @@ await withBrowser(async (page, _version, origin) => {
   await input.fill('2');
   await el('#run').click();
   await textIs('#run-status', 'Paused');
+
+  // Undo on the parent can change which definition a selected child block uses,
+  // even when its component ID and kind stay the same.
+  await saved();
+  const port = { id: 'pin', kind: 'Output', label: 'Out', width: 1, x: 360, y: 100 };
+  const leaves = ['A', 'B'].map(id => ({ id, circuit: { version: 1, name: id, nodes: [port], wires: [] } }));
+  const block = (id, partId) => ({ id, kind: 'Subcircuit', label: id, width: 1, x: 120, y: 100, partId });
+  const wrapper = id => ({ version: 1, name: 'Wrapper', nodes: [block('child', id), port], wires: [], parts: leaves });
+  await uploadCircuit({ version: 1, name: 'History board', nodes: [block('sheet', 'wrap')], wires: [],
+    parts: [{ id: 'wrap', circuit: wrapper('A') }] }, 'history-board.json');
+  await textIs('#project-title', 'History board');
+  const action = name => page.getByRole('button', { name, exact: true });
+  async function updatePart(data) {
+    const chooser = page.waitForEvent('filechooser');
+    await action('Update all instances').click();
+    await (await chooser).setFiles({ name: 'part.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(data)) });
+  }
+  await click(120, 100);
+  await updatePart(wrapper('B'));
+  await textIs('#toast', 'Subcircuit definition updated.');
+  await action('Edit subcircuit').click();
+  await page.getByRole('tab', { name: 'sheet', selected: true }).waitFor();
+  await click(120, 100);
+  await textIs('.selection-title small', 'B');
+  await undo.click();
+  await textIs('.selection-title small', 'A');
+  assert.equal((await saved(() => action('Save part source').click())).name, 'A');
+  await updatePart({ ...leaves[0].circuit, name: 'Updated A' });
+  await textIs('.selection-title small', 'Updated A');
+  const library = (await saved()).parts[0].circuit.parts;
+  assert.deepEqual(library.map(part => [part.id, part.circuit.name]), [['A', 'Updated A'], ['B', 'B']]);
   console.log('Document history passed input, layout, wiring, saved revisions, and held latch checks.');
 });

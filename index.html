@@ -112,16 +112,19 @@
             aria-label="Find a component"
           /><kbd>/</kbd></label
         >
-        <button id="import-part" class="outline" title="Import a saved circuit. Its named Inputs and Outputs become the part’s pins.">
-          <i data-icon="Subcircuit"></i>Import subcircuit
-        </button>
+        <div class="part-library-actions">
+          <button id="new-part" class="outline"><i data-icon="plus"></i>New subcircuit</button>
+          <button id="import-part" class="outline" aria-label="Import subcircuit" title="Import a saved subcircuit">Import</button>
+        </div>
         <input id="part-file" type="file" accept=".json,application/json" hidden />
         <div id="palette"></div>
       </aside>
-      <section class="sheet" aria-label="Circuit workspace">
+      <div class="sheets">
+        <div id="sheet-tabs" role="tablist" aria-label="Circuit sheets" hidden></div>
+        <section id="sheet-panel" class="sheet" aria-label="Circuit workspace">
         <canvas
           id="schematic"
-          aria-label="Schematic canvas. Drag to select components, or drag a selected corner to resize. Right-click or press Shift+F10 for editing actions."
+          aria-label="Schematic canvas. Double-click a subcircuit to edit it. Drag to select components, or drag a selected corner to resize. Right-click or press Shift+F10 for editing actions."
           aria-haspopup="menu"
           tabindex="0"
         ></canvas>
@@ -200,7 +203,8 @@
             Pin bit widths
           </label>
         </div>
-      </section>
+        </section>
+      </div>
       <aside id="inspector" class="inspector" aria-label="Inspector">
         <div class="rail-heading">
           <h2>Inspector</h2>
@@ -219,6 +223,7 @@
             <i data-icon="probe"></i>
             <h3>Signal monitor</h3>
           </div>
+          <p id="unplaced-signals" class="field-note" hidden>Place this subcircuit on a board to see its live signals.</p>
           <div id="signals" aria-live="off"></div>
         </section>
         <section id="runtime-panel" aria-label="Runtime I/O"></section>
@@ -241,6 +246,17 @@
       ><span class="wasm-label">Rust / WASM</span>
     </footer>
     <div id="canvas-menu" role="menu" aria-label="Canvas actions" hidden></div>
+    <dialog id="new-part-dialog" aria-labelledby="new-part-title">
+      <form>
+        <h2 id="new-part-title">New subcircuit</h2>
+        <label for="new-part-name">Name</label>
+        <input id="new-part-name" required pattern=".*\S.*" maxlength="120" autocomplete="off" />
+        <div class="dialog-actions">
+          <button id="new-part-cancel" type="button" class="outline">Cancel</button>
+          <button type="submit" class="primary">Create</button>
+        </div>
+      </form>
+    </dialog>
     <dialog id="rename-dialog" aria-labelledby="rename-title">
       <form method="dialog">
         <h2 id="rename-title">Rename circuit</h2>

@@ -360,6 +360,7 @@ await withBrowser(async (page, _version, origin) => {
     window.doc = { version: 1, name: 'Gestures', nodes, wires: [wire('a', 'u')] }
     window.events = []
     window.view = new CircuitCanvas(document.querySelector('canvas'), {
+      openPart: id => events.push({ action: 'open part', id }),
       select: (ids) => {
         view.setSelection(ids)
         events.push({ action: 'select', ids: [...ids] })
@@ -388,6 +389,25 @@ await withBrowser(async (page, _version, origin) => {
   const pointOf = pin => [pin.x, pin.y]
   const click = (x, y) => page.mouse.click(x, y)
   const latest = (type) => page.evaluate((type) => events.filter((e) => e.action === type).at(-1), type)
+
+  const partPin = await page.evaluate(async () => {
+    const { instantiatePart } = await import('/web/model/subcircuits.ts')
+    const part = instantiatePart({ id: 'cell', circuit: doc }, 'instance', { x: 240, y: 240 })
+    view.setCircuit({ ...doc, nodes: [part], wires: [] })
+    return view.layout.items.get(part.id).pins[0]
+  })
+  await page.keyboard.down('Shift')
+  await page.mouse.dblclick(240, 240)
+  await page.keyboard.up('Shift')
+  await page.mouse.dblclick(partPin.x, partPin.y)
+  await page.keyboard.press('Escape')
+  await page.evaluate(() => view.setTool('pan'))
+  await page.mouse.dblclick(240, 240)
+  assert.equal(await latest('open part'), undefined, 'modified clicks, pin wiring and pan keep the current schematic')
+  await page.evaluate(() => view.setTool('select'))
+  await page.mouse.dblclick(240, 240)
+  assert.deepEqual(await latest('open part'), { action: 'open part', id: 'instance' })
+  await page.evaluate(() => view.setCircuit(doc))
 
   const hoverPaint = await page.evaluate(pinX => {
     const canvas = view.canvas, ctx = canvas.getContext('2d')
@@ -1766,6 +1786,50 @@ await withBrowser(async (page, _version, origin) => {
   await wireTool.focus()
   await page.keyboard.press('Space')
   assert.equal(await wireTool.getAttribute('aria-pressed'), 'true', 'Space still activates a focused toolbar button')
+  await page.goto(origin + '/bench/frame.html')
+  await page.evaluate(async () => {
+    const { SheetTabs } = await import('/web/editor/sheet-tabs.ts')
+    document.body.innerHTML = '<div id="sheet-tabs" role="tablist"></div><section id="sheet-panel"><canvas id="schematic" tabindex="0"></canvas></section>'
+    const instance = (id, label) => ({ id, label, partId: 'part', kind: 'Subcircuit' })
+    const leaf = { name: 'Bit', nodes: [] }
+    const pair = { name: 'Pair', nodes: [instance('bit', 'Bit')], parts: [{ id: 'part', circuit: leaf }] }
+    const root = { name: 'Main', nodes: [instance('L', 'Pair'), instance('R', 'Pair')], parts: [{ id: 'part', circuit: pair }] }
+    const tabs = new SheetTabs((path, close) => close ? tabs.close(path, root) : tabs.activate(path, root))
+    for (const path of [['L'], ['L', 'bit'], ['R'], ['R', 'bit']]) tabs.activate(path, root)
+    window.removeRightPair = () => tabs.reconcile({ ...root, nodes: [root.nodes[0]] })
+    window.openDefinitionTabs = () => {
+      const sameId = { ...root, nodes: [instance('part', 'Placed pair')] }
+      tabs.reset(sameId)
+      tabs.activate(['part'], sameId)
+      tabs.activate([{ part: 'part' }], sameId)
+      tabs.activate([{ part: 'part' }], sameId)
+      tabs.activate([{ part: 'part' }, { part: 'part' }], sameId)
+      tabs.close([{ part: 'part' }, { part: 'part' }], sameId)
+    }
+    window.boardDeletes = 0
+    window.addEventListener('keydown', e => { if (['Delete', 'Backspace'].includes(e.key)) window.boardDeletes++ })
+  })
+  const tabs = page.getByRole('tab'), labels = await tabs.allTextContents()
+  assert.equal(new Set(labels).size, 5, 'equally named parents and children get distinct tab names')
+  await page.getByRole('button', { name: 'Close ' + labels[1], exact: true }).click()
+  assert.equal(await tabs.count(), 4, 'closing a background parent leaves its child open')
+  assert.equal(await page.getByRole('tab', { selected: true }).textContent(), labels[4])
+  const focusedClose = page.getByRole('button', { name: 'Close ' + labels[4], exact: true })
+  await focusedClose.press('Delete')
+  await focusedClose.press('Backspace')
+  assert.equal(await page.evaluate(() => window.boardDeletes), 0, 'tab buttons cannot delete a circuit component')
+  await page.getByRole('tab', { selected: true }).press('Home')
+  assert.equal(await page.getByRole('tab', { selected: true }).textContent(), 'Main')
+  await page.keyboard.press('End')
+  assert.equal(await page.getByRole('tab', { selected: true }).textContent(), labels[4])
+  await page.evaluate(() => window.removeRightPair())
+  assert.equal(await tabs.count(), 2, 'deleting an instance prunes all tabs reached through it')
+  assert.equal(await page.getByRole('tab', { selected: true }).textContent(), 'Main')
+  await page.evaluate(() => window.openDefinitionTabs())
+  assert.deepEqual(await tabs.allTextContents(), ['Main', 'Placed pair', 'Pair'],
+    'opening a library definition reuses its tab and stays distinct from a same-ID placed instance')
+  assert.equal(await page.getByRole('tab', { selected: true }).textContent(), 'Pair',
+    'closing a nested definition selects its open owning definition')
   console.log(
     'Canvas passed wire previews, pin and branch routing, editing gestures, and trackpad pan and zoom.',
   )
