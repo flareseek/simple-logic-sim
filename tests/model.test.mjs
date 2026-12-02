@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  validateDocument, normalizeValue, connectPins, moveComponents, pinWidths, resizeComponent, rotateComponents,
+  validateDocument, prepareDocument, normalizeValue, connectPins, moveComponents, pinWidths, resizeComponent, rotateComponents,
   topology, defaultComponentProperties, setTransistorType, setGateLocation, terminalKey,
   formatMemoryImage, parseMemoryImage, resizeMemory, setSelectBits,
 } from '../web/model.ts'
@@ -477,6 +477,7 @@ test('joined transistor drains resolve once across shared inputs, tunnels, and e
   assert.equal(saved.nodes.find(n => n.id === 'tap').width, 4)
   const wireSources = new Map()
   const compiled = topology(saved, wireSources)
+  assert.deepEqual(prepareDocument(doc), { document: saved, circuit: compiled, wireSources })
   const [joined] = compiled.nodes.filter(n => n.kind === 'Resolved Net')
   assert(joined)
   assert.equal(joined.width, 4)

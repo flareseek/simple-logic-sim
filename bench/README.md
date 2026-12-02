@@ -66,3 +66,21 @@ Two release WASM builds alternated in the same Node.js process on the M3 Pro. A 
 | --- | ---: | ---: | ---: | ---: |
 | One active SR latch and 100,000 idle NOT gates | 200 | 4 | 144.4 µs | 1.34 µs |
 | 10,000 active SR latches | 48 | 40,000 | 2.08 ms | 2.12 ms |
+
+## Wire editing
+
+These editor workloads compare `bbf3325` with the optimized build on the same M3 Pro in headless Chrome 149.0.7827.55.
+
+| Operation | Circuit | Before (ms) | After (ms) |
+| --- | --- | ---: | ---: |
+| Connect two pins | 16,523 components | 73.1 | 63.4 |
+| Connect a named tunnel | 16,526 components | 99.1 | 75.8 |
+| Drag a connected gate across 12 grid cells | 10,000 NOT gates in eight-gate chains | 196.6 | 60.3 |
+| Drag three connected components across eight grid cells | 1,920 components, buffered buses and CMOS inverters | 37.4 | 25.3 |
+| Resize a transistor over eight pointer moves | Same 1,920 components | 36.1 | 22.9 |
+
+For connections, the timer ran from pressing the destination pin until the probe showed the propagated signal, the wire count updated, and the history controls were ready. Each build ran three times, with five measured add/undo/redo sequences following one warm-up. The table reports the median of the run medians. Ordinary wire redo took 60.3 ms before and 62.9 ms after.
+
+Drag and resize times cover synchronous pointer handling and canvas drawing for the indicated moves, measured across five batches after warm-up. Samples during the gesture and after cancellation compared wire paths, junctions and rendered pixels against the previous build.
+
+Clock latency varied between runs. For 100,000 gates switching together, edge-to-frame time went from 48.7 to 55.3 ms in the standard six-case benchmark. Six dedicated repeats per build measured 55.2 to 54.0 ms.

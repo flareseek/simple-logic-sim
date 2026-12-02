@@ -205,9 +205,9 @@ impl Engine {
         for &i in &next.circuit.clocks {
             next.circuit.nodes[i].source = self.clock;
         }
-        for node in &mut next.circuit.nodes {
+        for (i, node) in next.circuit.nodes.iter_mut().enumerate() {
             if let Some(storage) = &mut node.storage
-                && let Some(&j) = self.circuit.by_id.get(&node.id)
+                && let Some(j) = self.circuit.index_with_hint(&node.id, i)
             {
                 let old = &self.circuit.nodes[j];
                 if node.kind == old.kind

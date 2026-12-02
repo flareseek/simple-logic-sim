@@ -7,9 +7,9 @@ import { exampleDocument } from './examples'
 import {
   BIT_EXTENDER_DEFAULTS, MEMORY_DEFAULTS, TRANSISTOR_DEFAULTS,
   MAX_ADDRESS_BITS, MAX_DATA_BITS, MAX_GATE_INPUTS, MAX_SELECT_BITS, MAX_SIZE_PERCENT, MIN_SIZE_PERCENT,
-  arithmeticKinds, connectPins, defaultComponentProperties, emptyCircuit, extensionTypes, flipFlopTypes, isArithmetic, kinds, moveComponents,
+  arithmeticKinds, createWire, defaultComponentProperties, emptyCircuit, extensionTypes, flipFlopTypes, isArithmetic, kinds, moveComponents,
   normalizeValue, pinWidths, rebasePoint, resizeComponent, resizeMemory, rotateComponents,
-  setGateLocation, setSelectBits, setTransistorType, shiftTypes, supportsInputCount, supportsSelectBits, terminalKey, topology, validateDocument,
+  prepareDocument, setGateLocation, setSelectBits, setTransistorType, shiftTypes, supportsInputCount, supportsSelectBits, terminalKey, topology,
 } from './model'
 import type { Component, CircuitDocument, Endpoint, Kind, Point } from './model'
 import { MAX_STEP_EDGES, Simulation, type Result } from './simulation'
@@ -211,7 +211,7 @@ const view = new CircuitCanvas(el<HTMLCanvasElement>('schematic'), {
           w.to.node === via.node && w.to.pin === via.pin && w.to.side === via.side)))
           throw Error(`This wire changed. Select ${type} and click it again.`)
         n.width = tappedWidth
-        next.wires = [...doc.wires, connectPins(next, tap.from, { node: id, pin: 0 }, tap.points)]
+        next.wires = [...doc.wires, createWire(tap.from, { node: id, pin: 0 }, tap.points)]
       }
       await loadTopology(next)
       return new Set([id])
@@ -231,7 +231,7 @@ const view = new CircuitCanvas(el<HTMLCanvasElement>('schematic'), {
   connect(from, to, points) {
     notice('')
     void editCurrentDocument(async () => {
-      const wire = connectPins(doc, from, to, points)
+      const wire = createWire(from, to, points)
       await loadTopology({ ...doc, wires: [...doc.wires, wire] })
     }, 'topology')
   },
@@ -878,17 +878,24 @@ async function changeValue(n: Component, value: string) {
 // Commit the editor document only after the Worker has prepared and settled
 // its candidate. The old document and simulator survive malformed imports.
 function loadTopology(next: CircuitDocument, mode: 'edit' | 'restart' = 'edit') {
-  const checked = validateDocument(next)
+  const prepared = prepareDocument(next)
+  const checked = prepared.document
   // Internal edits already contain validated positions and routes. Share their
   // records across history and keep the validator's inferred Probe widths.
   checked.nodes = next.nodes.map((node, i) => node.width === checked.nodes[i].width ? node : checked.nodes[i])
   checked.wires = next.wires
-  return installCircuit(checked, mode)
+  return installPreparedCircuit(prepared, mode)
 }
 
-async function installCircuit(checked: CircuitDocument, mode: 'initial' | 'open' | 'edit' | 'restart') {
-  const nextWireSources = new Map<string, Endpoint>()
-  const circuit = topology(checked, nextWireSources)
+function installCircuit(document: CircuitDocument, mode: 'initial' | 'edit' | 'restart') {
+  const wireSources = new Map<string, Endpoint>()
+  return installPreparedCircuit({ document, wireSources, circuit: topology(document, wireSources) }, mode)
+}
+
+async function installPreparedCircuit(
+  { document: checked, wireSources: nextWireSources, circuit }: ReturnType<typeof prepareDocument>,
+  mode: 'initial' | 'open' | 'edit' | 'restart',
+) {
   let result: Result
   try {
     result = await simulation.send({ op: mode === 'edit' && lastResult ? 'edit' : 'load', circuit })
@@ -1034,9 +1041,9 @@ el('speed').onchange = () => {
 
 async function openCircuit(next: unknown) {
   // Validate before asking to discard or changing execution state.
-  const checked = validateDocument(next)
+  const prepared = prepareDocument(next)
   if (doc !== savedDocument && !window.confirm('Replace this circuit? Save it first to keep your edits.')) return
-  await installCircuit(checked, 'open')
+  await installPreparedCircuit(prepared, 'open')
   chooseTool('select')
   view.fit()
 }

@@ -1132,6 +1132,37 @@ await withBrowser(async (page, _version, origin) => {
   await page.mouse.move(onWire.x, 252)
   assert.equal((await defaultPath()).length, 2, 'moving the obstruction back clears the automatic detour')
   await page.mouse.up()
+  await resetWires([a, u, v, ...across(245), { ...onWire, y: 252 }], [trunk, fork, crossWire])
+  await page.evaluate(() => {
+    view.setTool('select')
+    const wirePath = view.wirePath
+    window.rerouted = []
+    view.wirePath = function (from, to, points) {
+      rerouted.push([from.node, to.node])
+      return wirePath.call(this, from, to, points)
+    }
+  })
+  await page.mouse.move(onWire.x, 252)
+  await page.mouse.down()
+  await page.mouse.move(onWire.x, onWire.y)
+  assert.deepEqual(await page.evaluate(() => rerouted), [['a', 'u']],
+    'a moving obstacle reroutes the blocked automatic wire and skips unaffected and manually fixed wires')
+  const fullLayoutMatches = () => page.evaluate(() => {
+    const geometry = () => JSON.stringify({
+      lines: view.lines.map(line => [line.index, line.source, line.path, line.bounds]),
+      traces: view.traces.map(trace => [trace.source, trace.path]), junctions: view.junctions,
+      hits: [[245, 132], [301, 132], [301, 240]].map(([x, y]) => view.wireAt({ x, y })?.line.index),
+    })
+    const preview = geometry()
+    view.rebuildLines()
+    view.render()
+    return preview === geometry()
+  })
+  assert(await fullLayoutMatches(), 'moving an obstacle preserves shared strokes, junctions and wire hit order')
+  await page.keyboard.press('Escape')
+  await page.mouse.up()
+  assert(await fullLayoutMatches(), 'cancelling restores the original shared wire geometry and hit order')
+  await page.evaluate(() => { delete view.wirePath })
   const fixed = { ...trunk, points: [{ x: 216, y: 132 }, { x: 216, y: 252 }, { x: 348, y: 252 }, { x: 348, y: 132 }] }
   await resetWires([a, u, { ...onWire, y: 252 }], [fixed])
   assert.deepEqual((await defaultPath()).slice(1, -1), fixed.points, 'a saved wire keeps its explicit waypoints')

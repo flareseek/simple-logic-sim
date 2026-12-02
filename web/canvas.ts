@@ -56,7 +56,7 @@ export interface CanvasCallbacks {
 }
 type Placed = { node: Component; pins: Pin[]; bounds: Bounds; outputSignals?: Endpoint[] }
 type Trace = { source: Endpoint; path: Point[]; bounds: Bounds }
-type Line = Trace & { wire: Wire; index: number }
+type Line = Trace & { wire: Wire; index: number; bodyDetour: boolean }
 type Hit = { line: Line; segment: number; at: Point; junction?: Junction }
 type Draft = { start: Pin; path: Point[]; axis: 'h' | 'v'; trunk?: Point[]; tappedLine?: Line }
 type Placement = { node: Component; branch?: { draft: Draft; path: Point[] } }
@@ -599,28 +599,65 @@ export class CircuitCanvas {
     return path
   }
 
-  private rebuildLines() {
+  private rebuildLines(changedNodes?: ReadonlySet<string>) {
     this.routingObstacles = null
     this.autoWire = null
-    const nets = new Map<string, Point[][]>()
-    this.sources.clear()
-    this.lines = []
+    this.viewDirty = true
     let bodyIndex: WireBodyIndex | undefined
-    for (const [index, wire] of this.doc.wires.entries()) {
-      const a = this.getPin(wire.from, wire.from.side ?? 'out'),
-        b = this.getPin(wire.to, wire.to.side ?? 'in')
-      if (!a || !b) continue
+    const layout = (wire: Wire, from: Pin, to: Pin) => {
       const g = this.gesture
       const points = g?.type === 'move' && g.moved
         ? translatedWirePoints(wire, g.ids, g.delta.x, g.delta.y)
         : wire.points
-      let path = this.wirePath(a, b, points)
-      if (!points.length && this.items.size > (a.node === b.node ? 1 : 2)) {
+      const initial = this.wirePath(from, to, points)
+      let path = initial
+      if (!points.length && this.items.size > (from.node === to.node ? 1 : 2)) {
         bodyIndex ??= new WireBodyIndex(Array.from(this.items.values(), item => item.node))
-        path = this.clearAutomaticPath(path, a, b, bodyIndex)
+        path = this.clearAutomaticPath(initial, from, to, bodyIndex)
       }
-      const source = endpoint(this.netSource(a))
-      this.lines.push({ index, wire, source, path, bounds: lineBounds(path) })
+      return { path, bounds: lineBounds(path), bodyDetour: path !== initial }
+    }
+
+    if (changedNodes) {
+      const area = { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity }
+      for (const id of changedNodes) {
+        const body = symbolFootprint(this.items.get(id)!.node)
+        area.left = Math.min(area.left, body.left)
+        area.top = Math.min(area.top, body.top)
+        area.right = Math.max(area.right, body.right)
+        area.bottom = Math.max(area.bottom, body.bottom)
+      }
+      let sharedChanged = false
+      for (const line of this.lines) {
+        const { wire } = line
+        // A previously clear automatic path only changes if a body lands on it.
+        // Retry all previous detours since a body may have vacated an earlier candidate.
+        if (!line.bodyDetour && !changedNodes.has(wire.from.node) && !changedNodes.has(wire.to.node)) {
+          if (wire.points.length || !intersects(area, line.bounds) || !crossesBody(line.path, area)) continue
+        }
+        const from = this.getPin(wire.from, wire.from.side ?? 'out')!
+        const to = this.getPin(wire.to, wire.to.side ?? 'in')!
+        Object.assign(line, layout(wire, from, to))
+        if (this.sharedPaintOrder.size && this.sharedPaintOrder.has(signalKey(line.source))) sharedChanged = true
+      }
+      // Unbranched traces already reference their individual lines.
+      if (!sharedChanged) return
+    } else {
+      this.lines = []
+      for (const [index, wire] of this.doc.wires.entries()) {
+        const from = this.getPin(wire.from, wire.from.side ?? 'out')
+        const to = this.getPin(wire.to, wire.to.side ?? 'in')
+        if (!from || !to) continue
+        this.lines.push({ index, wire, source: endpoint(this.netSource(from)), ...layout(wire, from, to) })
+      }
+    }
+    this.rebuildTraces()
+  }
+
+  private rebuildTraces() {
+    const nets = new Map<string, Point[][]>()
+    this.sources.clear()
+    for (const { source, path } of this.lines) {
       const key = signalKey(source)
       const net = nets.get(key)
       if (net) net.push(path)
@@ -639,7 +676,6 @@ export class CircuitCanvas {
       const source = this.sources.get(net)!
       for (const path of paths) this.traces.push({ source, path, bounds: lineBounds(path) })
     }
-    this.viewDirty = true
   }
 
   private screen(e: Pick<MouseEvent, 'clientX' | 'clientY'>): Point {
@@ -990,7 +1026,7 @@ export class CircuitCanvas {
       if (percent === g.sizePercent) return false
       g.sizePercent = percent
       this.previewResize(g)
-      this.rebuildLines()
+      this.rebuildLines(new Set([g.node.id]))
       return true
     }
     if (!g.moved && !dragged) return false
@@ -1002,7 +1038,7 @@ export class CircuitCanvas {
     if (!same(delta, g.delta)) {
       g.delta = delta
       this.previewNodes(g)
-      this.rebuildLines()
+      this.rebuildLines(g.ids)
       return true
     }
     return started
@@ -1092,11 +1128,11 @@ export class CircuitCanvas {
     this.releaseGesture()
     if (g?.type === 'move' && g.moved) {
       for (const node of g.nodes) this.items.set(node.id, this.makeItem(node))
-      this.rebuildLines()
+      this.rebuildLines(g.ids)
     } else if (g?.type === 'resize') {
       const node = this.doc.nodes.find(node => node.id === g.node.id)
       if (node) this.items.set(node.id, this.makeItem(node))
-      this.rebuildLines()
+      this.rebuildLines(new Set([g.node.id]))
     } else if (g?.type === 'startWire' && this.draft) {
       this.draft = null
       this.callbacks.message('')

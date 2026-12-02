@@ -2,6 +2,7 @@ use crate::arithmetic::{self, NumericType, ShiftType};
 use crate::memory::{FlipFlopType, Sampling, Storage, StorageUpdate};
 use crate::signal::Signal;
 use serde::Deserialize;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -231,9 +232,10 @@ impl Kind {
 }
 
 #[derive(Deserialize)]
-struct CircuitSpec {
+struct CircuitSpec<'a> {
     nodes: Vec<NodeSpec>,
-    wires: Vec<Wire>,
+    #[serde(borrow)]
+    wires: Vec<Wire<'a>>,
 }
 
 #[derive(Deserialize)]
@@ -275,15 +277,18 @@ fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
 }
 
 #[derive(Deserialize)]
-struct Pin {
-    node: String,
+struct Pin<'a> {
+    #[serde(borrow)]
+    node: Cow<'a, str>,
     pin: usize,
 }
 
 #[derive(Deserialize)]
-struct Wire {
-    from: Pin,
-    to: Pin,
+struct Wire<'a> {
+    #[serde(borrow)]
+    from: Pin<'a>,
+    #[serde(borrow)]
+    to: Pin<'a>,
 }
 
 pub(crate) struct Node {
@@ -1107,6 +1112,16 @@ impl Circuit {
             })
     }
 
+    // Most live edits preserve node order. A removed or reordered node falls back
+    // to the ID map so another node at the same position cannot inherit its state.
+    pub(crate) fn index_with_hint(&self, id: &str, hint: usize) -> Option<usize> {
+        if self.nodes.get(hint).is_some_and(|node| node.id == id) {
+            Some(hint)
+        } else {
+            self.by_id.get(id).copied()
+        }
+    }
+
     fn pin_id(&self, slot: usize) -> (&str, usize) {
         let node = &self.nodes[self.owners[slot]];
         (&node.id, slot - node.first)
@@ -1139,7 +1154,7 @@ impl Circuit {
     ) -> Vec<bool> {
         let mut stale = old_pending.to_vec();
         for (j, old) in previous.nodes.iter().enumerate() {
-            let Some(&i) = self.by_id.get(&old.id) else {
+            let Some(i) = self.index_with_hint(&old.id, j) else {
                 stale[j] = true;
                 continue;
             };
@@ -1282,8 +1297,9 @@ impl Circuit {
         let retained: Vec<_> = self
             .nodes
             .iter()
-            .map(|node| {
-                previous.by_id.get(&node.id).copied().filter(|&i| {
+            .enumerate()
+            .map(|(index, node)| {
+                previous.index_with_hint(&node.id, index).filter(|&i| {
                     let old = &previous.nodes[i];
                     old.kind == node.kind
                         && old.width == node.width
@@ -1363,9 +1379,8 @@ impl Circuit {
             let affected =
                 self.edit_affected_nodes(previous, old_levels, old_pending, &retained, &changed);
             let old_affected = |j: usize| {
-                self.by_id
-                    .get(&previous.nodes[j].id)
-                    .is_none_or(|&i| affected[i])
+                self.index_with_hint(&previous.nodes[j].id, j)
+                    .is_none_or(|i| affected[i])
             };
             let new_fixed = self.fixed_levels(
                 levels,

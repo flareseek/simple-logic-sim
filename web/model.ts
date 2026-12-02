@@ -465,8 +465,13 @@ interface ElectricalNet {
   width: number
 }
 
+interface SharedWiring {
+  nodes: Map<string, Component>
+  nets: ElectricalNet[]
+}
+
 /** Physical connections are undirected. A tunnel has one pin in both directions. */
-function electricalNets(nodes: Map<string, Component>, wires: Wire[]): ElectricalNet[] {
+function electricalNets(nodes: Map<string, Component>, wires: Wire[]): SharedWiring {
   const pins = new Map<string, NetPin>()
   function terminal(e: Endpoint, side: PinSide) {
     const component = nodes.get(e.node)
@@ -524,34 +529,38 @@ function electricalNets(nodes: Map<string, Component>, wires: Wire[]): Electrica
     // A chain of probes alone retains the largest visible width until it joins a fixed-width pin.
     if (!net.width) net.width = net.sinks.reduce((width, pin) => Math.max(width, nodes.get(pin.node)!.width), 1)
   }
-  return [...groups.values()]
+  return { nodes, nets: [...groups.values()] }
 }
 
 // Most circuits are just fan-out trees, with one incoming wire per sink and no aliases.
 function needsElectricalNets(nodes: Iterable<Component>, wires: Wire[]): boolean {
   for (const node of nodes) if (node.kind === 'Tunnel') return true
-  const inputs = new Set<string>()
+  const receiversByPin = new Map<number, Set<string>>()
   for (const { from, to } of wires) {
     if (from.side || to.side) return true
-    const key = terminalKey(to, 'in')
-    if (inputs.has(key)) return true
-    inputs.add(key)
+    let receivers = receiversByPin.get(to.pin)
+    if (!receivers) {
+      receivers = new Set()
+      receiversByPin.set(to.pin, receivers)
+    }
+    if (receivers.has(to.node)) return true
+    receivers.add(to.node)
   }
   return false
 }
 
 function checkWires(nodes: Map<string, Component>, wires: Wire[], inferProbeWidths: boolean) {
   if (needsElectricalNets(nodes.values(), wires)) {
-    const nets = electricalNets(nodes, wires)
+    const wiring = electricalNets(nodes, wires)
     if (inferProbeWidths) {
-      for (const net of nets) {
+      for (const net of wiring.nets) {
         for (const sink of net.sinks) {
           const node = nodes.get(sink.node)!
           if (node.kind === 'Probe') node.width = net.width
         }
       }
     }
-    return
+    return wiring
   }
   for (const { from, to } of wires) {
     const source = nodes.get(from.node), sink = nodes.get(to.node)
@@ -565,13 +574,17 @@ function checkWires(nodes: Map<string, Component>, wires: Wire[], inferProbeWidt
   }
 }
 
+export function createWire(source: WireSource, target: WireTarget, points: Point[]): Wire {
+  return { from: endpoint(source, 'in'), to: endpoint(target, 'out'), points: points.map(point) }
+}
+
 export function connectPins(doc: CircuitDocument, source: WireSource, target: WireTarget, points: Point[]): Wire {
-  const wire = { from: endpoint(source, 'in'), to: endpoint(target, 'out'), points: points.map(point) }
+  const wire = createWire(source, target, points)
   checkWires(new Map(doc.nodes.map(n => [n.id, n])), [...doc.wires, wire], false)
   return wire
 }
 
-export function validateDocument(data: unknown): CircuitDocument {
+function readDocument(data: unknown) {
   if (!record(data) || data.version !== 1)
     throw Error('Unsupported circuit file version. Expected version 1.')
   if (typeof data.name !== 'string' || !Array.isArray(data.nodes) || !Array.isArray(data.wires))
@@ -679,8 +692,21 @@ export function validateDocument(data: unknown): CircuitDocument {
     if (!record(raw) || !Array.isArray(raw.points)) throw Error('A wire is missing its route.')
     return { from: endpoint(raw.from, 'in'), to: endpoint(raw.to, 'out'), points: raw.points.map(point) }
   })
-  checkWires(nodes, wires, true)
-  return { version: 1, name: data.name, nodes: [...nodes.values()], wires }
+  const wiring = checkWires(nodes, wires, true)
+  const document: CircuitDocument = { version: 1, name: data.name, nodes: [...nodes.values()], wires }
+  return { document, wiring }
+}
+
+export function validateDocument(data: unknown): CircuitDocument {
+  return readDocument(data).document
+}
+
+/** Validate and compile a single document revision using the same inferred net widths. */
+export function prepareDocument(data: unknown) {
+  const { document, wiring } = readDocument(data)
+  const wireSources = new Map<string, Endpoint>()
+  const circuit = compileTopology(document, wireSources, wiring)
+  return { document, wireSources, circuit }
 }
 
 interface EngineNode {
@@ -708,6 +734,13 @@ interface EngineCircuit {
 /** Map connected physical terminals to the engine output whose value appears on the wire. */
 export function topology(doc: CircuitDocument, wireSources?: Map<string, Endpoint>): EngineCircuit {
   wireSources?.clear()
+  const wiring = needsElectricalNets(doc.nodes, doc.wires)
+    ? electricalNets(new Map(doc.nodes.map(n => [n.id, n])), doc.wires)
+    : undefined
+  return compileTopology(doc, wireSources, wiring)
+}
+
+function compileTopology(doc: CircuitDocument, wireSources: Map<string, Endpoint> | undefined, wiring?: SharedWiring): EngineCircuit {
   const nodes: EngineNode[] = doc.nodes.map(({ id, kind, width, inputCount, inputWidth, extensionType, transistorType,
     flipFlopType, addressBits, contents, selectBits, outputBits, numericType, shiftType, value }) => ({
     id,
@@ -730,7 +763,7 @@ export function topology(doc: CircuitDocument, wireSources?: Map<string, Endpoin
     }),
     ...(kind === 'Input' && { value }),
   }))
-  if (!needsElectricalNets(doc.nodes, doc.wires)) {
+  if (!wiring) {
     const wires = doc.wires.map(({ from, to }) => {
       if (wireSources) {
         wireSources.set(terminalKey(from, 'out'), from)
@@ -741,7 +774,7 @@ export function topology(doc: CircuitDocument, wireSources?: Map<string, Endpoin
     return { nodes, wires }
   }
 
-  const byId = new Map(doc.nodes.map(n => [n.id, n]))
+  const byId = wiring.nodes
   function internalId(base: string) {
     let id = base
     while (byId.has(id)) id = '#' + id
@@ -750,7 +783,7 @@ export function topology(doc: CircuitDocument, wireSources?: Map<string, Endpoin
   const comparePins = (a: Endpoint, b: Endpoint) =>
     a.node < b.node ? -1 : a.node > b.node ? 1 : a.pin - b.pin
   const wires: EngineCircuit['wires'] = []
-  for (const net of electricalNets(byId, doc.wires)) {
+  for (const net of wiring.nets) {
     let driver = net.drivers[0]
     if (!driver) {
       const first = net.sinks.reduce((a, b) => comparePins(a, b) < 0 ? a : b)

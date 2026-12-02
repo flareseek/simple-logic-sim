@@ -1356,30 +1356,32 @@ fn adding_a_bus_adapter_on_a_held_latch_control_preserves_its_value() {
 
 #[test]
 fn editing_a_held_latch_preserves_state_and_clock_phase_for_new_probes() {
+    // Imported IDs may need JSON escaping in both wire endpoints.
+    let q = "Q\"出力";
     let mut nodes = vec![
         input("s", "0"),
         input("r", "1"),
         node("clk", "Clock", 1),
-        node("q", "NAND", 1),
+        node(q, "NAND", 1),
         node("nq", "NAND", 1),
     ];
     let mut wires = vec![
-        wire("s", 0, "q", 0),
+        wire("s", 0, q, 0),
         wire("r", 0, "nq", 0),
-        wire("q", 0, "nq", 1),
-        wire("nq", 0, "q", 1),
+        wire(q, 0, "nq", 1),
+        wire("nq", 0, q, 1),
     ];
     let mut run = Run::new(nodes.clone(), wires.clone());
     run.settle(1);
     run.set("s", "1");
     run.sim.toggle_clocks();
     run.settle(1);
-    assert_eq!(run.value("q"), "1");
+    assert_eq!(run.value(q), "1");
 
     nodes[0]["value"] = json!("1");
     nodes.reverse();
     nodes.extend([node("new-clock", "Clock", 1), node("probe", "Output", 1)]);
-    wires.push(wire("q", 0, "probe", 0));
+    wires.push(wire(q, 0, "probe", 0));
     let document = json!({ "nodes": nodes, "wires": wires }).to_string();
     assert!(run.sim.edited(r#"{"nodes":[],"wires":42}"#).is_err());
     run.sim = run.sim.edited(&document).unwrap();
