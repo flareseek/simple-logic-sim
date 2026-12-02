@@ -82,7 +82,14 @@ await withBrowser(async (page, _version, origin) => {
   await page.keyboard.press('v');
   assert.equal(await page.locator('[data-tool="pan"]').getAttribute('aria-pressed'), 'true');
   await page.keyboard.down('x');
+  await page.keyboard.down('ShiftLeft');
+  await page.keyboard.down('ShiftRight');
+  await page.keyboard.down('ShiftRight'); // A repeat still represents one held key.
+  await signal('Pad', '00000101');
+  await page.keyboard.up('ShiftLeft');
   await page.keyboard.down('ArrowRight');
+  await signal('Pad', '10000101');
+  await page.keyboard.up('ShiftRight');
   await signal('Pad', '10000001');
   await page.keyboard.up('x');
   await signal('Pad', '10000000');
@@ -93,9 +100,10 @@ await withBrowser(async (page, _version, origin) => {
     window.testPad = { connected: true, mapping: 'standard', axes: [0, -1], buttons: [{ pressed: true }] };
     Object.defineProperty(navigator, 'getGamepads', { configurable: true, value: () => [window.testPad] });
   });
+  const connectGamepad = connected => page.evaluate(value => { window.testPad.connected = value; }, connected);
   await el('runtime-display').focus();
   await signal('Pad', '00010001');
-  await page.evaluate(() => { window.testPad = null; });
+  await connectGamepad(false);
   await signal('Pad', '00000000');
   assert.equal((await save()).nodes.find(n => n.id === 'Pad').value, '10101010');
 
@@ -130,6 +138,63 @@ await withBrowser(async (page, _version, origin) => {
   ];
   assert.deepEqual(await trace(), expected);
   assert.deepEqual(await framePixel(), [18, 52, 86, 255]);
+
+  const bindKey = async (bit, key) => {
+    await el('controller-key-' + bit).click();
+    await page.keyboard.press(key);
+  };
+  await el('runtime-setup').click();
+  await bindKey(7, 'x'); // Move X from bit 0 and remove ArrowRight from bit 7.
+  await bindKey(3, 'Space');
+  await el('controller-key-clear-5').click();
+  await apply();
+  await edge(3);
+  await el('runtime-stop-reason').getByText('Paused at bus breakpoint').waitFor();
+  assert.deepEqual(await trace(), expected);
+  assert.deepEqual(await framePixel(), [18, 52, 86, 255]);
+  const mapped = await save();
+  assert.deepEqual(mapped.runtime.controllerKeys, [
+    [], ['KeyZ'], ['ShiftLeft', 'ShiftRight'], ['Space'], ['ArrowUp'], [], ['ArrowLeft'], ['KeyX'],
+  ]);
+  await el('undo').click();
+  assert.deepEqual((await save()).runtime, saved.runtime);
+  await el('redo').click();
+  assert.deepEqual((await save()).runtime, mapped.runtime);
+
+  await open({ ...mapped, name: 'Custom controller keys' });
+  await el('runtime-setup').click();
+  await el('controller-keys-reset').click();
+  await el('runtime-cancel').click();
+  await el('controller-input').focus();
+  await page.keyboard.down('ArrowRight');
+  await page.keyboard.down('ArrowDown');
+  await page.keyboard.down('Space');
+  await signal('Pad', '00001000');
+  await page.keyboard.down('x');
+  await signal('Pad', '10001000');
+  await page.keyboard.up('Space');
+  await signal('Pad', '10000000');
+  await page.keyboard.up('x');
+  await signal('Pad', '00000000');
+  await page.keyboard.up('ArrowDown');
+  await page.keyboard.up('ArrowRight');
+  await connectGamepad(true);
+  await signal('Pad', '00010001');
+  await connectGamepad(false);
+  await signal('Pad', '00000000');
+
+  await el('runtime-setup').click();
+  await el('controller-key-0').click();
+  await page.keyboard.press('Escape');
+  assert(await el('runtime-dialog').isVisible(), 'Escape cancels key capture inside the dialog');
+  await el('controller-keys-reset').click();
+  await apply();
+  assert.deepEqual((await save()).runtime, saved.runtime);
+  await el('controller-input').focus();
+  await page.keyboard.down('x');
+  await signal('Pad', '00000001');
+  await page.keyboard.up('x');
+  await signal('Pad', '00000000');
 
   await open({ ...saved, name: 'Reopened runtime board' });
   assert.deepEqual(await trace(), []);
@@ -227,5 +292,52 @@ await withBrowser(async (page, _version, origin) => {
   await triggered();
   await edge(1);
   assert.equal((await save()).runtime.trigger.value, 'ZX10ZX10');
+
+  // A key edit must preserve the capture and the saved form of an optional bus edge.
+  for (const sampling of [{ strobe: pin('Clock') }, { strobe: pin('Clock'), edge: 'rising' }, { edge: 'falling' }]) {
+    const bus = { ...saved.runtime.bus, ...sampling };
+    await open({ ...saved, name: 'Imported bus sampling', runtime: { bus, controller: 'Pad' } });
+    await page.locator('.trace-scroll').scrollIntoViewIfNeeded();
+    await el('step').click();
+    await edge(1);
+    await el('bus-trace').locator('tr').first().waitFor();
+    await el('runtime-setup').click();
+    await bindKey(4, 'w');
+    await apply();
+    assert.deepEqual(await trace(), [expected[0]], 'editing controller keys preserves captured bus transactions');
+    assert.deepEqual((await save()).runtime.bus, bus);
+  }
+
+  const sources = Array.from({ length: 220 }, (_, i) =>
+    node('source-' + i, 'Input', 1, 96 + 144 * (i % 20), 720 + 96 * Math.floor(i / 20),
+      { label: 'Test signal', value: '0' }));
+  await open({ ...circuit, name: 'Large controller board', nodes: [...circuit.nodes, ...sources],
+    runtime: { controller: 'Pad' } });
+  await el('runtime-setup').click();
+  const options = id => el(id).locator('option').count();
+  assert.equal(await options('trigger-signal'), 0);
+  assert.equal(await options('display-frame'), 0);
+  assert.equal(await options('bus-address'), 0);
+  await el('trigger-enabled').check();
+  assert.equal(await options('trigger-signal'), 201);
+  assert.equal(await options('bus-address'), 0);
+  await el('runtime-filter').fill('source-219');
+  await choose('trigger-signal', 'source-219');
+  assert.match(await el('trigger-signal').locator('option:checked').textContent(), /Test signal.*source-219/);
+  await el('trigger-enabled').uncheck();
+  await el('bus-enabled').check();
+  await el('runtime-filter').fill('source-218');
+  await el('trigger-enabled').check();
+  assert.equal(await el('trigger-signal').inputValue(), JSON.stringify(pin('source-219')));
+  assert.equal(await options('trigger-signal'), 3, 'include the draft pin outside the current filter');
+  await el('bus-enabled').uncheck();
+  await apply();
+  assert.deepEqual((await save()).runtime, {
+    controller: 'Pad', trigger: { signal: pin('source-219'), edge: 'rising' },
+  });
+  await el('runtime-setup').click();
+  assert.equal(await options('trigger-signal'), 202, 'include the saved pin beyond the first 200');
+  assert.equal(await el('trigger-signal').inputValue(), JSON.stringify(pin('source-219')));
+  await el('runtime-cancel').click();
 });
-console.log('Runtime I/O passed keyboard and gamepad input, framebuffer, bus breakpoints, hierarchical signal triggers, fast snapshots and file round trip.');
+console.log('Runtime I/O passed controller key mapping, gamepad input, framebuffer, bus breakpoints, hierarchical signal triggers, fast snapshots and file round trip.');

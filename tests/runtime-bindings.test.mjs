@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { prepareDocument, validateDocument } from '../web/model/document.ts';
-import { observerBindings } from '../web/model/runtime.ts';
+import { disconnectRemovedNodes, observerBindings } from '../web/model/runtime.ts';
 
 const pin = node => ({ node, pin: 0 });
 const node = (id, kind, width, value) => ({ id, label: id, kind, width, value, x: 0, y: 0 });
@@ -48,4 +48,39 @@ test('runtime selection of a tunnel observes the resolved physical bus', () => {
   const result = prepareDocument(doc);
   const observed = observerBindings(result.document.runtime, result.wireSources).bus.address;
   assert.equal(result.circuit.nodes.find(n => n.id === observed.node).kind, 'Resolved Net');
+});
+
+const defaultKeys = [['KeyX'], ['KeyZ'], ['ShiftLeft', 'ShiftRight'], ['Enter'],
+  ['ArrowUp'], ['ArrowDown'], ['ArrowLeft'], ['ArrowRight']];
+const customKeys = [['KeyQ', 'Space'], [], ['Digit0'], ['NumpadEnter'], ['KeyW'], ['KeyS'], ['KeyA'], ['KeyD']];
+
+test('controller key groups round trip by bit; legacy and explicit defaults save identically', () => {
+  const save = controllerKeys => validateDocument({ ...board, runtime: { ...board.runtime, controllerKeys } });
+  assert.deepEqual(save(undefined).runtime, board.runtime);
+  const reversedAliases = defaultKeys.map(keys => [...keys].reverse());
+  assert.deepEqual(save(reversedAliases).runtime, board.runtime);
+  const saved = save(customKeys);
+  assert.deepEqual(saved.runtime.controllerKeys, customKeys);
+  assert.deepEqual(validateDocument(JSON.parse(JSON.stringify(saved))).runtime, saved.runtime);
+  assert.deepEqual(observerBindings(saved.runtime, new Map()), observerBindings(board.runtime, new Map()));
+  const unbound = Array.from({ length: 8 }, () => []);
+  assert.deepEqual(save(unbound).runtime.controllerKeys, unbound);
+});
+
+test('controller key imports reject malformed groups, reserved codes and duplicate assignments', () => {
+  const invalid = [null, {}, [], [...customKeys, []], customKeys.slice(1),
+    ...['KeyQ', [null], [''], ['Unidentified'], ['Escape'], ['Tab'], ['Key A'], ['KeyQ', 'KeyQ'], ['KeyW']]
+      .map(group => [group, ...customKeys.slice(1)])];
+  for (const controllerKeys of invalid) {
+    assert.throws(() => validateDocument({ ...board, runtime: { controller: 'pad', controllerKeys } }), /controller/i);
+  }
+  assert.throws(() => validateDocument({ ...board, runtime: { controllerKeys: customKeys } }), /controller/i);
+});
+
+test('removing or resizing the controller input also disconnects its key mapping', () => {
+  const runtime = { controller: 'pad', controllerKeys: customKeys, display: board.runtime.display };
+  assert.deepEqual(disconnectRemovedNodes(runtime, new Set(['pad'])), { display: runtime.display });
+  assert.deepEqual(disconnectRemovedNodes(runtime, new Set(['other'])), runtime);
+  const nodes = board.nodes.map(n => n.id === 'pad' ? node('pad', 'Input', 4, '0000') : n);
+  assert.deepEqual(prepareDocument({ ...board, nodes, runtime }, true).document.runtime, { display: runtime.display });
 });

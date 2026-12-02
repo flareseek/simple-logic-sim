@@ -49,7 +49,9 @@ Each action adds its ports and connects the device in one undoable edit. The pro
 
 For an existing pixel bus, **Configure → Pixel display** also accepts 1–8 bits of grayscale, RGB565 or RGB888. Pixels scan left to right, top to bottom. A rising frame sync presents the previous frame and starts a new one. A simultaneous pixel strobe writes the first pixel of the new frame. Unwritten pixels appear black and an unknown pixel appears magenta.
 
-Controller bits 0–7 correspond to A, B, Select, Start, Up, Down, Left and Right. Use X, Z, Shift, Enter and the arrows while the controller or display has focus. Losing focus releases the buttons. Live button presses affect the simulation independently of the saved input value and Undo history.
+Controller bits 0–7 correspond to A, B, Select, Start, Up, Down, Left and Right. The default keys are X, Z, either Shift, Enter and the four arrows. To customize them, open **Runtime I/O → Configure**, choose an 8-bit **Controller input**, click the key beside a bit, and press the key you want. For example, assign **W** to **bit 4 (Up)**, then click **Apply**. With **Focus controller** selected, holding W drives `00010000`. Assigning a key already in use moves it to the selected bit. You can clear individual bindings or restore the defaults. The circuit file stores the applied mapping.
+
+The controller and the display both accept input while focused. Losing focus releases all buttons. Live button presses affect the simulation independently of the saved input value and Undo history.
 
 ### Trace a bus or stop on a signal
 

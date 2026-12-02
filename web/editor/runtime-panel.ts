@@ -1,28 +1,30 @@
 import '../runtime.css'
 import markup from './runtime-panel.html?raw'
 import { normalizeValue, type CircuitDocument, type Endpoint } from '../model'
+import { defaultControllerKeys } from '../model/controller-keys'
 import { runtimePins, type RuntimeBindings, type RuntimePin } from '../model/runtime'
 import type { Result } from '../simulation'
+import { ControllerKeyEditor, controllerKeyHint } from './controller-key-editor'
 import { el } from './dom'
 
-// NES parallel controller byte, least significant bit first.
-const keys: Record<string, number> = {
-  KeyX: 0, KeyZ: 1, ShiftLeft: 2, ShiftRight: 2, Enter: 3,
-  ArrowUp: 4, ArrowDown: 5, ArrowLeft: 6, ArrowRight: 7,
-}
+// Standard gamepad button indices in controller bit order.
 const padButtons = [0, 1, 8, 9, 12, 13, 14, 15]
 
-function gamepadMask(pad: Gamepad | undefined) {
-  if (!pad) return 0
-  let value = 0
-  for (const [bit, button] of padButtons.entries())
-    if (pad.buttons[button]?.pressed) value |= 1 << bit
-  const [x, y] = pad.axes
-  if (x < -.5) value |= 1 << 6
-  if (x > .5) value |= 1 << 7
-  if (y < -.5) value |= 1 << 4
-  if (y > .5) value |= 1 << 5
-  return value
+function gamepadMask(pads: (Gamepad | null)[]) {
+  for (let i = 0; i < pads.length; i++) {
+    const pad = pads[i]
+    if (!pad?.connected || pad.mapping !== 'standard') continue
+    let value = 0
+    for (let bit = 0; bit < padButtons.length; bit++)
+      if (pad.buttons[padButtons[bit]]?.pressed) value |= 1 << bit
+    const x = pad.axes[0], y = pad.axes[1]
+    if (x < -.5) value |= 1 << 6
+    if (x > .5) value |= 1 << 7
+    if (y < -.5) value |= 1 << 4
+    if (y > .5) value |= 1 << 5
+    return value
+  }
+  return 0
 }
 
 function busValue(bits: string) {
@@ -39,7 +41,11 @@ export class RuntimePanel {
   private dialog: HTMLDialogElement
   private canvas: HTMLCanvasElement
   private pixels?: ImageData
+  private keyEditor: ControllerKeyEditor
+  private keyGroups?: typeof defaultControllerKeys
+  private keyMasks = new Map<string, number>()
   private keysDown = new Set<string>()
+  private keyboard = 0
   private gamepad = 0
   private lastMask = 0
   private focused = false
@@ -56,6 +62,7 @@ export class RuntimePanel {
   ) {
     const panel = el('runtime-panel')
     panel.innerHTML = markup
+    this.keyEditor = new ControllerKeyEditor()
     this.canvas = el<HTMLCanvasElement>('runtime-display')
     this.dialog = el<HTMLDialogElement>('runtime-dialog')
     const traceViewport = panel.querySelector('.trace-scroll')!
@@ -72,7 +79,7 @@ export class RuntimePanel {
     this.dialog.oncancel = event => {
       if (el<HTMLButtonElement>('runtime-apply').disabled) event.preventDefault()
     }
-    for (const id of ['display-enabled', 'bus-enabled', 'break-enabled', 'bus-strobe', 'trigger-enabled', 'trigger-signal'])
+    for (const id of ['break-enabled', 'bus-strobe', 'trigger-signal'])
       el(id).onchange = () => this.showFields()
     panel.onkeydown = event => {
       // Let the compact inspector handle Escape once its modal is closed.
@@ -107,14 +114,15 @@ export class RuntimePanel {
     this.showSurface()
   }
 
-  bindDocument(doc: CircuitDocument) {
+  bindDocument(doc: CircuitDocument, resetObservers = true) {
     const next = doc.runtime ?? {}
     if (this.bindings.controller !== next.controller) {
       this.releaseController(doc.nodes.some(n => n.id === this.bindings.controller && n.kind === 'Input' && n.width === 8))
     }
-    // Each installed topology has newly resolved observation pins.
-    if (this.bindings.display || next.display) this.clearDisplay()
-    this.clearTrace()
+    if (resetObservers) {
+      if (this.bindings.display || next.display) this.clearDisplay()
+      this.clearTrace()
+    }
     this.bindings = next
     this.showSurface()
   }
@@ -183,14 +191,36 @@ export class RuntimePanel {
     el('runtime-surface').hidden = !this.bindings.display && !this.bindings.controller
     el('runtime-controller').hidden = !this.bindings.controller
     el('runtime-bus').hidden = !this.bindings.bus
+    if (!this.bindings.controller) return
+    const keys = this.bindings.controllerKeys ?? defaultControllerKeys
+    const previous = this.keyGroups
+    this.keyGroups = keys
+    if (keys === previous || previous?.every((codes, bit) =>
+      codes.length === keys[bit].length && codes.every((code, i) => code === keys[bit][i]))) return
+    this.keyMasks.clear()
+    for (const [bit, codes] of keys.entries())
+      for (const code of codes) this.keyMasks.set(code, 1 << bit)
+    el('controller-keys').textContent = controllerKeyHint(keys)
+    this.updateKeyboard()
   }
 
   private key(event: KeyboardEvent, pressed: boolean) {
-    if (!this.focused || !Object.hasOwn(keys, event.code)) return
+    if (!this.focused || !this.keyMasks.has(event.code)) return
     event.preventDefault()
+    if (this.keysDown.has(event.code) === pressed) return
     if (pressed) this.keysDown.add(event.code)
     else this.keysDown.delete(event.code)
-    this.sendMask()
+    this.updateKeyboard()
+  }
+
+  private updateKeyboard() {
+    this.keyboard = 0
+    for (const code of this.keysDown) {
+      const mask = this.keyMasks.get(code)
+      if (mask === undefined) this.keysDown.delete(code)
+      else this.keyboard |= mask
+    }
+    if (this.focused) this.sendMask()
   }
 
   private startController() {
@@ -203,33 +233,32 @@ export class RuntimePanel {
   private poll = () => {
     if (!this.focused) return
     try {
-      const pads = Array.from(navigator.getGamepads?.() ?? [])
-      this.gamepad = gamepadMask(pads.find((p): p is Gamepad => !!p?.connected && p.mapping === 'standard'))
+      this.gamepad = gamepadMask(navigator.getGamepads())
+      this.pollId = requestAnimationFrame(this.poll)
     } catch {
       // Some embedding contexts disable the Gamepad API. Keyboard input still works.
       this.gamepad = 0
-      this.sendMask()
-      return
     }
     this.sendMask()
-    this.pollId = requestAnimationFrame(this.poll)
   }
 
   private releaseController(send = true) {
     cancelAnimationFrame(this.pollId)
     this.focused = false
     this.keysDown.clear()
+    this.keyboard = 0
     this.gamepad = 0
     if (send) this.sendMask()
-    this.lastMask = 0
-    el('controller-byte').textContent = '00000000'
+    if (this.lastMask !== 0) {
+      this.lastMask = 0
+      el('controller-byte').textContent = '00000000'
+    }
   }
 
   private sendMask() {
     const node = this.bindings.controller
     if (!node) return
-    let mask = this.gamepad
-    for (const key of this.keysDown) mask |= 1 << keys[key]
+    const mask = this.gamepad | this.keyboard
     if (mask === this.lastMask) return
     this.lastMask = mask
     const bits = mask.toString(2).padStart(8, '0')
@@ -240,39 +269,53 @@ export class RuntimePanel {
   private open() {
     const doc = this.getDocument()
     const cfg = doc.runtime ?? {}
-    this.dialogPins = runtimePins(doc.nodes)
-    field('display-enabled').checked = !!cfg.display
-    field('bus-enabled').checked = !!cfg.bus
+    this.dialogPins = []
+    const display = field('display-enabled'), bus = field('bus-enabled'), trigger = field('trigger-enabled')
+    display.checked = !!cfg.display
+    bus.checked = !!cfg.bus
     field('break-enabled').checked = !!cfg.breakpoint
-    field('trigger-enabled').checked = !!cfg.trigger
+    trigger.checked = !!cfg.trigger
     const filter = field('runtime-filter')
     filter.value = ''
-    el('runtime-filter-label').hidden = this.dialogPins.length <= 200
     const signals = [
-      { id: 'trigger-signal', selected: cfg.trigger?.signal },
-      { id: 'display-pixel', selected: cfg.display?.pixel, accepts: (w: number) => w <= 8 || w === 16 || w === 24 },
-      { id: 'display-strobe', selected: cfg.display?.strobe, accepts: (w: number) => w === 1 },
-      { id: 'display-frame', selected: cfg.display?.frame, accepts: (w: number) => w === 1 },
-      { id: 'bus-address', selected: cfg.bus?.address },
-      { id: 'bus-data', selected: cfg.bus?.data },
-      { id: 'bus-rw', selected: cfg.bus?.rw, accepts: (w: number) => w === 1 },
-      { id: 'bus-strobe', selected: cfg.bus?.strobe, accepts: (w: number) => w === 1, empty: 'Every clock edge' },
+      { group: trigger, id: 'trigger-signal', selected: cfg.trigger?.signal },
+      { group: display, id: 'display-pixel', selected: cfg.display?.pixel, accepts: (w: number) => w <= 8 || w === 16 || w === 24 },
+      { group: display, id: 'display-strobe', selected: cfg.display?.strobe, accepts: (w: number) => w === 1 },
+      { group: display, id: 'display-frame', selected: cfg.display?.frame, accepts: (w: number) => w === 1 },
+      { group: bus, id: 'bus-address', selected: cfg.bus?.address },
+      { group: bus, id: 'bus-data', selected: cfg.bus?.data },
+      { group: bus, id: 'bus-rw', selected: cfg.bus?.rw, accepts: (w: number) => w === 1 },
+      { group: bus, id: 'bus-strobe', selected: cfg.bus?.strobe, accepts: (w: number) => w === 1, empty: 'Every clock edge' },
     ]
-    // Large circuits can expose hundreds of thousands of pins. Limit mounted
-    // options while retaining each draft selection as the user filters.
-    const labels = new Set<string>(), duplicates = new Set<string>()
-    for (const {label} of this.dialogPins) {
-      if (labels.has(label)) duplicates.add(label)
-      labels.add(label)
-    }
-    const fillSignals = (initial: boolean) => {
+    for (const { group, id } of signals)
+      if (!group.checked) select(id).replaceChildren()
+    // A controller-only edit needs no signal list. Build each group's options
+    // on demand, preserving its draft selection when the filter changes.
+    const renderedQuery = new Map<string, string>(), duplicates = new Set<string>()
+    const fillSignals = () => {
+      const filterLabel = el('runtime-filter-label')
+      if (!display.checked && !bus.checked && !trigger.checked) {
+        filterLabel.hidden = true
+        return
+      }
+      if (!renderedQuery.size) {
+        this.dialogPins = runtimePins(this.getDocument().nodes)
+        const labels = new Set<string>()
+        for (const {label} of this.dialogPins) {
+          if (labels.has(label)) duplicates.add(label)
+          labels.add(label)
+        }
+      }
+      filterLabel.hidden = this.dialogPins.length <= 200
       const query = filter.value.trim().toLocaleLowerCase()
       const matches = query
         ? this.dialogPins.filter(p => p.label.toLocaleLowerCase().includes(query) || p.endpoint.node.toLocaleLowerCase().includes(query))
         : this.dialogPins
-      for (const { id, selected, accepts, empty } of signals) {
+      for (const { group, id, selected, accepts, empty } of signals) {
+        if (!group.checked || renderedQuery.get(id) === query) continue
         const selector = select(id)
-        const value = initial ? (selected ? JSON.stringify(selected) : '') : selector.value
+        const value = renderedQuery.has(id) ? selector.value : (selected ? JSON.stringify(selected) : '')
+        renderedQuery.set(id, query)
         const options = document.createDocumentFragment()
         options.append(new Option(empty ?? 'Select signal', ''))
         function option(pin: RuntimePin) {
@@ -301,8 +344,12 @@ export class RuntimePanel {
         ? 'Showing up to 200 pins per selector. Narrow the search to see more.'
         : matches.length + (matches.length === 1 ? ' matching pin' : ' matching pins')
     }
-    fillSignals(true)
-    filter.oninput = () => fillSignals(false)
+    fillSignals()
+    filter.oninput = fillSignals
+    for (const group of [display, bus, trigger]) group.onchange = () => {
+      fillSignals()
+      this.showFields()
+    }
     select('bus-edge').value = cfg.bus?.edge ?? 'rising'
     field('break-address').value = cfg.breakpoint ? busValue(cfg.breakpoint.address) : ''
     field('break-data').value = cfg.breakpoint?.data ? busValue(cfg.breakpoint.data) : ''
@@ -314,6 +361,7 @@ export class RuntimePanel {
     for (const node of doc.nodes)
       if (node.kind === 'Input' && node.width === 8) controller.add(new Option(node.label || node.id, node.id))
     controller.value = cfg.controller ?? ''
+    this.keyEditor.open(cfg.controllerKeys)
     this.showFields()
     el('runtime-error').hidden = true
     this.dialog.showModal()
@@ -351,10 +399,13 @@ export class RuntimePanel {
     }
     if (field('bus-enabled').checked) {
       cfg.bus = { address: signal('bus-address'), data: signal('bus-data'), rw: signal('bus-rw') }
+      const previous = this.bindings.bus
       if (select('bus-strobe').value) {
         cfg.bus.strobe = signal('bus-strobe')
-        cfg.bus.edge = select('bus-edge').value === 'falling' ? 'falling' : 'rising'
-      }
+        const edge = select('bus-edge').value === 'falling' ? 'falling' : 'rising'
+        // Imported strobes may use the implicit rising edge.
+        if (!previous?.strobe || previous.edge || edge === 'falling') cfg.bus.edge = edge
+      } else if (previous?.edge && !previous.strobe) cfg.bus.edge = previous.edge
       if (field('break-enabled').checked) {
         const word = (id: string, port: Endpoint) => {
           const bits = normalizeValue(field(id).value, this.pinWidth(port))
@@ -374,7 +425,10 @@ export class RuntimePanel {
       const value = field('trigger-value').value.trim()
       if (value) cfg.trigger.value = normalizeValue(value, this.pinWidth(port))
     }
-    if (select('controller-binding').value) cfg.controller = select('controller-binding').value
+    if (select('controller-binding').value) {
+      cfg.controller = select('controller-binding').value
+      cfg.controllerKeys = this.keyEditor.read()
+    }
     return cfg
   }
 

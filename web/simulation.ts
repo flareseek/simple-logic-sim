@@ -1,9 +1,9 @@
-import type { RuntimeBindings } from './model/runtime'
+import type { observerBindings } from './model/runtime'
 import type { topology } from './model'
 
 export type Netlist = ReturnType<typeof topology>
 export const MAX_STEP_EDGES = 64
-type BoardSetup = { observers?: Omit<RuntimeBindings, 'controller'>; liveInput?: { node: string; value: string } }
+type BoardSetup = { observers?: ReturnType<typeof observerBindings>; liveInput?: { node: string; value: string } }
 
 export interface Transaction { edge: number; address: string; data: string; rw: string }
 export type Operation =

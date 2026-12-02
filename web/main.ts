@@ -12,6 +12,7 @@ import {
   sheetSignals, topology, visibleLoopNodes,
 } from './model'
 import type { Component, CircuitDocument, Endpoint, Kind, PartDefinition, Point, SheetPath } from './model'
+import { nodesById } from './model/components'
 import { Simulation, type Result } from './simulation'
 
 import { DocumentCommands, type EditEffect } from './editor/commands'
@@ -70,7 +71,7 @@ const simulation = new Simulation(error => playback.unavailable(error))
 const playback = new Playback(commands, () => board, step, notice)
 let controllerBits = '00000000'
 const runtime = new RuntimePanel(() => board, bindings => commands.edit(async () => {
-  const checked = readRuntime(bindings, new Map(board.nodes.map(node => [node.id, node])))
+  const checked = readRuntime(bindings, nodesById(board.nodes))
   if (JSON.stringify(checked) === JSON.stringify(board.runtime)) return
   const next = { ...board }
   if (checked) next.runtime = checked
@@ -598,12 +599,16 @@ async function installBindings(next: CircuitDocument) {
     await installCircuit(next, 'edit')
     return
   }
-  const reply = await simulation.send({ op: 'observe', observers: observerBindings(next.runtime, boardSources) })
+  const observers = observerBindings(next.runtime, boardSources)
+  const current = observerBindings(board.runtime, boardSources)
+  // Keyboard mappings are handled by the editor. Keep the current trace and frame when the pins stay the same.
+  const reply = JSON.stringify(observers) === JSON.stringify(current)
+    ? undefined : await simulation.send({ op: 'observe', observers })
   board = next
   doc = sheetAt(board, tabs.active.path)!
-  runtime.bindDocument(board)
+  runtime.bindDocument(board, reply !== undefined)
   updateDeviceButtons()
-  applyResult(reply)
+  if (reply) applyResult(reply)
 }
 
 function installCircuit(document: CircuitDocument, mode: 'initial' | 'edit' | 'restart') {

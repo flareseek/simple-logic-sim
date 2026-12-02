@@ -7,7 +7,7 @@
   <div id="runtime-controller" hidden>
     <button type="button" id="controller-input" class="outline" aria-describedby="controller-keys">Focus controller</button>
     <output id="controller-byte" aria-label="Controller input bits">00000000</output>
-    <p id="controller-keys">X = A · Z = B · Shift = Select · Enter = Start · Arrows = D-pad</p>
+    <p id="controller-keys"></p>
   </div>
 </div>
 <p id="runtime-stop-reason" role="status" hidden></p>
@@ -62,6 +62,14 @@
     <label for="controller-binding" class="runtime-controller-label">Controller input</label>
     <select id="controller-binding" aria-describedby="controller-help"></select>
     <p id="controller-help" class="runtime-hint">Choose an 8-bit Input for keyboard or standard gamepad controls.</p>
+    <section id="controller-key-editor" aria-labelledby="controller-key-title" hidden>
+      <div class="runtime-heading">
+        <h3 id="controller-key-title">Keyboard mapping</h3>
+        <button type="button" id="controller-keys-reset" class="runtime-link">Restore defaults</button>
+      </div>
+      <p id="controller-key-help" class="runtime-hint">Choose a bit and press a key. Reusing a key moves it to that bit. Press Esc to cancel.</p>
+      <div id="controller-key-rows"></div>
+    </section>
     <p id="runtime-error" role="alert" hidden></p>
     <div class="dialog-actions">
       <button type="button" id="runtime-cancel" class="outline">Cancel</button>

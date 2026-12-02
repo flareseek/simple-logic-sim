@@ -82,4 +82,29 @@
 .runtime-fields .runtime-hint, .runtime-wide { grid-column: 1 / -1; }
 #runtime-dialog .runtime-wide.runtime-switch { margin: 10px 0 0; }
 #runtime-dialog .runtime-controller-label { margin-top: 14px; font-size: 13px; color: var(--ink); }
+#controller-key-editor { margin-top: 12px; }
+#controller-key-rows {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+  gap: 6px 14px;
+  margin-top: 8px;
+}
+.controller-key-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) 24px;
+  align-items: center;
+  gap: 4px;
+}
+#runtime-dialog .controller-key-row label { margin: 0; }
+.controller-key {
+  min-height: 27px;
+  height: auto;
+  padding: 3px 5px;
+  overflow-wrap: anywhere;
+  font-size: 11px;
+}
+.controller-key[aria-pressed='true'] { background: #e8f2e9; border-color: var(--green); }
+.controller-key-clear { height: 27px; border-radius: 4px; color: var(--muted); font-size: 16px; }
+.controller-key-clear:hover { background: #eef3eb; color: var(--ink); }
+#controller-keys { overflow-wrap: anywhere; }
 #runtime-error { margin-top: 8px; font-size: 12px; color: #833d26; }

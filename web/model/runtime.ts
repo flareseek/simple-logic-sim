@@ -1,4 +1,5 @@
 import { partPorts, pinWidths, type Component, type Endpoint } from './components.ts'
+import { readControllerKeys } from './controller-keys.ts'
 import { isRecord } from './validation.ts'
 import { terminalKey } from './wiring.ts'
 
@@ -8,6 +9,7 @@ export interface RuntimeBindings {
   breakpoint?: { address: string; rw?: 'read' | 'write'; data?: string }
   trigger?: { signal: Endpoint; edge: 'rising' | 'falling' | 'change'; value?: string }
   controller?: string
+  controllerKeys?: string[][]
 }
 
 export interface RuntimePin { endpoint: Endpoint; width: number; label: string }
@@ -22,7 +24,10 @@ export function disconnectRemovedNodes(bindings: RuntimeBindings, ids: ReadonlyS
     delete next.breakpoint
   }
   if (removed(trigger?.signal)) delete next.trigger
-  if (controller !== undefined && ids.has(controller)) delete next.controller
+  if (controller !== undefined && ids.has(controller)) {
+    delete next.controller
+    delete next.controllerKeys
+  }
   return Object.keys(next).length ? next : undefined
 }
 
@@ -32,14 +37,19 @@ function readableWidths(node: Component) {
 }
 
 export function runtimePins(nodes: Component[]): RuntimePin[] {
-  return nodes.flatMap(node => {
+  const pins: RuntimePin[] = []
+  for (const node of nodes) {
     const widths = readableWidths(node)
-    return widths.map((width, pin) => ({
-      endpoint: { node: node.id, pin }, width,
-      label: [node.label || node.kind, node[partPorts]?.out[pin]?.label ?? (widths.length > 1 ? 'Pin ' + pin : ''),
-        width + 'b'].filter(Boolean).join(' · '),
-    }))
-  })
+    const prefix = (node.label || node.kind) + ' · '
+    const outputs = node[partPorts]?.out
+    for (let pin = 0; pin < widths.length; pin++) {
+      const width = widths[pin]
+      const name = outputs?.[pin]?.label ?? (widths.length > 1 ? 'Pin ' + pin : '')
+      const label = prefix + (name ? name + ' · ' : '') + width + 'b'
+      pins.push({ endpoint: { node: node.id, pin }, width, label })
+    }
+  }
+  return pins
 }
 
 /** Files are checked strictly. Editing a port only disconnects devices that lost a compatible pin. */
@@ -105,6 +115,11 @@ export function readRuntime(raw: unknown, nodes: ReadonlyMap<string, Component>,
     const node = typeof raw.controller === 'string' && nodes.get(raw.controller)
     if (!node || node.kind !== 'Input' || node.width !== 8) throw Error('A controller must drive an 8-bit Input.')
     result.controller = node.id
+  })
+  if (raw.controllerKeys !== undefined) group(() => {
+    if (!result.controller) throw Error('Controller key mappings require a connected controller.')
+    const keys = readControllerKeys(raw.controllerKeys)
+    if (keys) result.controllerKeys = keys
   })
   return Object.keys(result).length ? result : undefined
 }
