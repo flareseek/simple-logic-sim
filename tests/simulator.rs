@@ -307,6 +307,58 @@ fn changing_floating_branches_on_a_shared_drain_preserves_a_latch() {
 }
 
 #[test]
+fn adding_a_released_driver_to_an_existing_shared_feedback_wire_preserves_q() {
+    let mut nodes = vec![
+        input("set", "0"),
+        input("zero", "0"),
+        input("released", "Z"),
+        node("q", "NOR", 1),
+        node("nq", "NOR", 1),
+        gate("shared", "Resolved Net", 1, 2),
+        input("enable", "0"),
+    ];
+    let mut wires = vec![
+        wire("set", 0, "nq", 0),
+        wire("zero", 0, "q", 0),
+        wire("nq", 0, "q", 1),
+        wire("q", 0, "shared", 0),
+        wire("released", 0, "shared", 1),
+        wire("shared", 0, "nq", 1),
+    ];
+    let mut run = Run::new(nodes.clone(), wires.clone());
+    run.set("set", "1");
+    run.settle(1);
+    run.set("set", "0");
+    run.settle(1);
+    assert_eq!((run.value("q"), run.value("nq")), ("1", "0"));
+    nodes[5]["inputCount"] = json!(3);
+    nodes.push(node("spare", "Controlled Buffer", 1));
+    wires.extend([
+        wire("spare", 0, "shared", 2),
+        wire("zero", 0, "spare", 0),
+        wire("enable", 0, "spare", 1),
+    ]);
+    run.sim = run
+        .sim
+        .edited(&json!({"nodes":nodes,"wires":wires}).to_string())
+        .unwrap();
+    assert_eq!(run.settle(1).0["status"], "stable");
+    assert_eq!(run.value("spare"), "Z");
+    assert_eq!((run.value("q"), run.value("nq")), ("1", "0"));
+    // Hold Q high while the spare drives zero, then release the bus again.
+    run.set("set", "1");
+    run.set("enable", "1");
+    assert_eq!(run.settle(1).0["status"], "stable");
+    assert_eq!(run.value("shared"), "X");
+    run.set("enable", "0");
+    assert_eq!(run.settle(1).0["status"], "stable");
+    assert_eq!(run.value("shared"), "1");
+    run.set("set", "0");
+    assert_eq!(run.settle(1).0["status"], "stable");
+    assert_eq!((run.value("q"), run.value("nq")), ("1", "0"));
+}
+
+#[test]
 fn newly_closing_an_enabled_return_through_a_shared_drain_starts_unknown() {
     let mut nodes = vec![
         input("on", "1"),
@@ -2145,6 +2197,80 @@ fn simultaneous_nor_latch_release_loses_only_the_ambiguous_bits() {
         assert_eq!(run.settle(1).0["status"], "stable");
         assert_eq!(run.value("q"), "0000");
         assert_eq!(run.value("nq"), "1111");
+    }
+}
+
+#[test]
+fn logic_gates_relaying_latch_feedback_resolve_each_lane_by_its_controls() {
+    for (kind, asserted, released) in [("NOR", "11", "00"), ("NAND", "00", "11")] {
+        for (relay, controls, expected_q, expected_nq) in [
+            ("AND", "10", "X0", "X1"),
+            ("OR", "01", "X1", "X0"),
+            ("XOR", "00", "XX", "XX"),
+            ("XNOR", "11", "XX", "XX"),
+        ] {
+            let mut run = Run::new(
+                vec![
+                    input("both", asserted),
+                    input("control", controls),
+                    node("q", kind, 2),
+                    node("nq", kind, 2),
+                    node("relay", relay, 2),
+                ],
+                vec![
+                    wire("both", 0, "q", 0),
+                    wire("both", 0, "nq", 0),
+                    wire("q", 0, "relay", 1),
+                    wire("control", 0, "relay", 0),
+                    wire("relay", 0, "nq", 1),
+                    wire("nq", 0, "q", 1),
+                ],
+            );
+            assert_eq!(run.settle(1).0["status"], "stable");
+            run.set("both", released);
+            assert_eq!(run.settle(1).0["status"], "stable", "{kind}: {relay}");
+            assert_eq!((run.value("q"), run.value("nq")), (expected_q, expected_nq));
+            if matches!(relay, "XOR" | "XNOR") {
+                run.set("both", asserted);
+                run.set("control", if relay == "XOR" { "01" } else { "10" });
+                run.settle(1);
+                run.set("both", released);
+                assert_eq!(run.settle(1).0["status"], "oscillating", "{kind}: {relay}");
+            }
+        }
+    }
+}
+
+#[test]
+fn an_inverting_parallel_feedback_path_does_not_turn_a_forced_value_into_x() {
+    for invert in ["10", "11"] {
+        let mut run = Run::new(
+            vec![
+                input("release", "11"),
+                input("invert", invert),
+                node("q", "NOR", 2),
+                gate("nq", "NOR", 2, 3),
+                node("relay", "XOR", 2),
+            ],
+            vec![
+                wire("release", 0, "q", 0),
+                wire("release", 0, "nq", 0),
+                wire("q", 0, "nq", 1),
+                wire("q", 0, "relay", 0),
+                wire("invert", 0, "relay", 1),
+                wire("relay", 0, "nq", 2),
+                wire("nq", 0, "q", 1),
+            ],
+        );
+        run.settle(1);
+        run.set("release", "00");
+        assert_eq!(run.settle(1).0["status"], "stable");
+        let expected = if invert == "10" {
+            ("1X", "0X")
+        } else {
+            ("11", "00")
+        };
+        assert_eq!((run.value("q"), run.value("nq")), expected);
     }
 }
 

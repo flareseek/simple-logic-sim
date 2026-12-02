@@ -594,6 +594,8 @@ struct LatchPeer {
 struct LatchPath {
     enables: Vec<(usize, Signal)>,
     other_drivers: Vec<usize>,
+    side_inputs: Vec<(Kind, usize)>,
+    inverted: bool,
 }
 
 impl LatchPath {
@@ -607,6 +609,19 @@ impl LatchPath {
         while let Some(&parent) = parents.get(&slot) {
             let part = &nodes[owners[slot]];
             match part.kind {
+                Kind::Not => path.inverted = !path.inverted,
+                Kind::And | Kind::Or | Kind::Xor | Kind::Xnor => {
+                    if part.kind == Kind::Xnor {
+                        path.inverted = !path.inverted;
+                    }
+                    path.side_inputs.extend(
+                        part.inputs
+                            .iter()
+                            .flatten()
+                            .filter(|&&s| s != parent)
+                            .map(|&s| (part.kind, s)),
+                    );
+                }
                 Kind::ControlledBuffer | Kind::Transistor => {
                     let active = if part.kind == Kind::Transistor
                         && part.transistor_type == TransistorType::P
@@ -632,13 +647,41 @@ impl LatchPath {
         path
     }
 
-    fn transparent_bits(&self, levels: &[Signal]) -> u128 {
+    // A straightforward race requires positive feedback from the other gate.
+    // A parallel path that could transmit its inverse can change the outcome.
+    fn relay_masks(&self, levels: &[Signal]) -> (u128, u128) {
         if self.enables.iter().any(|&(en, on)| levels[en] != on) {
-            return 0;
+            return (0, 0);
         }
-        self.other_drivers
+        let released = self
+            .other_drivers
             .iter()
-            .fold(u128::MAX, |mask, &s| mask & levels[s].floating_bits())
+            .fold(u128::MAX, |mask, &s| mask & levels[s].floating_bits());
+        let mut conducting = released;
+        let mut possibly_conducting = released;
+        let mut phase = Signal {
+            known: u128::MAX,
+            bits: if self.inverted { u128::MAX } else { 0 },
+        };
+        for &(kind, slot) in &self.side_inputs {
+            let control = levels[slot];
+            match kind {
+                Kind::And => {
+                    conducting &= control.ones();
+                    possibly_conducting &= !control.zeros();
+                }
+                Kind::Or => {
+                    conducting &= control.zeros();
+                    possibly_conducting &= !control.ones();
+                }
+                Kind::Xor | Kind::Xnor => phase = phase.xor(control),
+                _ => unreachable!(),
+            }
+        }
+        (
+            conducting & phase.zeros(),
+            possibly_conducting & !phase.zeros(),
+        )
     }
 }
 
@@ -893,9 +936,8 @@ impl Circuit {
                 for &i in component {
                     feedback[i] = Some(component[0]);
                 }
-                // A feedback path can cross buffers or a shared wire with one
-                // driver in this group. External enables and competing drivers
-                // must be checked at the time the latch releases.
+                // Follow a relay only when this group supplies a single feedback
+                // signal to it. The external inputs determine its behavior at release.
                 let internal = |slot: usize| feedback[owners[slot]] == Some(component[0]);
                 let mut parents = HashMap::new();
                 let mut single_driver_nets = HashMap::new();
@@ -903,8 +945,8 @@ impl Circuit {
                 for &i in component {
                     let gate = &nodes[i];
                     if matches!(gate.kind, Kind::Nand | Kind::Nor) {
-                        chain.push((gate.first, false));
-                        while let Some((slot, inverted)) = chain.pop() {
+                        chain.push(gate.first);
+                        while let Some(slot) = chain.pop() {
                             for &(sink, pin) in &sinks[slot] {
                                 let next = &nodes[sink];
                                 if !internal(next.first) {
@@ -912,6 +954,20 @@ impl Circuit {
                                 }
                                 let pass = match next.kind {
                                     Kind::Buffer | Kind::Not => true,
+                                    Kind::And | Kind::Or | Kind::Xor | Kind::Xnor => {
+                                        let external_sides = next
+                                            .inputs
+                                            .iter()
+                                            .all(|s| s.is_some_and(|s| s == slot || !internal(s)));
+                                        let cancels = matches!(next.kind, Kind::Xor | Kind::Xnor)
+                                            && next
+                                                .inputs
+                                                .iter()
+                                                .filter(|&&s| s == Some(slot))
+                                                .count()
+                                                .is_multiple_of(2);
+                                        external_sides && !cancels
+                                    }
                                     Kind::Transistor | Kind::ControlledBuffer => {
                                         pin == 0 && next.inputs[1].is_some_and(|en| !internal(en))
                                     }
@@ -926,11 +982,8 @@ impl Circuit {
                                     _ => false,
                                 };
                                 if pass && parents.insert(next.first, slot).is_none() {
-                                    let next_inverted = inverted ^ (next.kind == Kind::Not);
-                                    if !next_inverted {
-                                        latch_sources.insert(next.first, gate.first);
-                                    }
-                                    chain.push((next.first, next_inverted));
+                                    latch_sources.insert(next.first, gate.first);
+                                    chain.push(next.first);
                                 }
                             }
                         }
@@ -945,12 +998,7 @@ impl Circuit {
                     && !component.iter().any(|&i| {
                         let n = &nodes[i];
                         matches!(n.kind, Kind::Nand | Kind::Nor)
-                            && n.inputs.iter().flatten().any(|&s| {
-                                // A same-gate return or an inverted relay tap can
-                                // actively control the pair when its controls release.
-                                origin(s) == n.first
-                                    || (parents.contains_key(&s) && !latch_sources.contains_key(&s))
-                            })
+                            && n.inputs.iter().flatten().any(|&s| origin(s) == n.first)
                     });
                 for &i in component {
                     let node = &nodes[i];
@@ -1175,10 +1223,9 @@ impl Circuit {
         }
     }
 
-    // A newly inserted junction already has a level on the physical wires it
-    // joins. Start its new upstream components at X and propagate from the
-    // retained drivers before a transient X can reach an established latch.
-    fn seed_new_nets(
+    // Initialize new junctions and new drivers on existing junctions from
+    // their retained inputs before an artificial X can reach a held latch.
+    fn seed_new_bus_parts(
         &self,
         mut work: Vec<usize>,
         retained: &[Option<usize>],
@@ -1246,7 +1293,7 @@ impl Circuit {
             .collect();
         let mut new_feedback = vec![false; self.nodes.len()];
         let mut retains_storage = false;
-        let mut new_nets = Vec::new();
+        let mut new_bus_parts = Vec::new();
         for (i, &old) in retained.iter().enumerate() {
             let node = &self.nodes[i];
             if let Some(j) = old {
@@ -1257,8 +1304,13 @@ impl Circuit {
                 // New sources already have a drive level when connected. An
                 // artificial X here could disturb live storage on the first wave.
                 levels[node.first] = node.source;
-            } else if node.kind == Kind::ResolvedNet {
-                new_nets.push(i);
+            } else if node.kind == Kind::ResolvedNet
+                || self.sinks[node.first..node.first + node.outputs()]
+                    .iter()
+                    .flatten()
+                    .any(|&(sink, _)| self.nodes[sink].kind == Kind::ResolvedNet)
+            {
+                new_bus_parts.push(i);
             }
             if let Some(group) = self.feedback[i] {
                 let old_member = old.filter(|&j| previous.feedback[j].is_some());
@@ -1273,8 +1325,8 @@ impl Circuit {
                 new_feedback[group] |= !retained_feedback;
             }
         }
-        if retains_storage && !new_nets.is_empty() {
-            self.seed_new_nets(new_nets, &retained, levels);
+        if retains_storage && !new_bus_parts.is_empty() {
+            self.seed_new_bus_parts(new_bus_parts, &retained, levels);
         }
         if !new_feedback.contains(&true) {
             return;
@@ -1737,9 +1789,14 @@ impl Circuit {
                     link.directions
                         .iter()
                         .fold(new.known & !resolved, |mask, paths| {
-                            mask & paths
-                                .iter()
-                                .fold(0, |bits, path| bits | path.transparent_bits(levels))
+                            let mut follows = 0;
+                            let mut opposes = 0;
+                            for path in paths {
+                                let (positive, negative) = path.relay_masks(levels);
+                                follows |= positive;
+                                opposes |= negative;
+                            }
+                            mask & follows & !opposes
                         });
                 if !link.isolated && ambiguous != 0 {
                     let group = self.feedback[self.owners[*slot]]
