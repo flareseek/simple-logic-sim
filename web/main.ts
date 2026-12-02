@@ -367,9 +367,14 @@ const pendingInspectorEdits = new Map<Element, Promise<boolean>>()
 // Keep the live controls when the same component is updated. A Worker reply
 // can arrive after the user has tabbed into the next field and started typing.
 function displayField(id: string, value: string) {
-  const field = el<HTMLInputElement>(id)
-  if (field.defaultValue !== value) field.defaultValue = value
-  if (!fieldsWithDrafts.has(field) && field.value !== value) field.value = value
+  const field = el<HTMLInputElement | HTMLSelectElement>(id)
+  // A spinner or select can submit another value before its previous reply arrives.
+  if (pendingInspectorEdits.has(field)) return
+  if (field instanceof HTMLInputElement) {
+    if (field.defaultValue !== value) field.defaultValue = value
+    if (fieldsWithDrafts.has(field)) return
+  }
+  if (field.value !== value) field.value = value
 }
 
 function setComponentSize(id: string, percent: number, center?: Point) {
@@ -459,17 +464,17 @@ function renderProperties() {
       displayField('component-width', String(n.width))
       if (hasSelectBits) displayField('component-select-bits', String(n.selectBits ?? 1))
       if (bitSelector) displayField('component-output-bits', String(n.outputBits ?? 1))
-      if (modeProperty) el<HTMLSelectElement>('arithmetic-mode').value = n[modeProperty]!
+      if (modeProperty) displayField('arithmetic-mode', n[modeProperty]!)
       if (addressed) displayField('address-bits', String(n.addressBits ?? MEMORY_DEFAULTS.addressBits))
-      if (n.kind === 'Flip-Flop') el<HTMLSelectElement>('flip-flop-type').value = n.flipFlopType ?? 'd'
+      if (n.kind === 'Flip-Flop') displayField('flip-flop-type', n.flipFlopType ?? 'd')
       if (extender) {
         displayField('component-input-width', String(n.inputWidth ?? BIT_EXTENDER_DEFAULTS.inputWidth))
-        el<HTMLSelectElement>('component-extension-type').value = n.extensionType ?? BIT_EXTENDER_DEFAULTS.extensionType
+        displayField('component-extension-type', n.extensionType ?? BIT_EXTENDER_DEFAULTS.extensionType)
       }
       if (transistor) {
         panel.querySelector('.selection-title > i')!.innerHTML = icon(partIcon!, 24)
-        el<HTMLSelectElement>('component-transistor-type').value = n.transistorType ?? TRANSISTOR_DEFAULTS.transistorType
-        el<HTMLSelectElement>('component-gate-location').value = n.gateLocation ?? TRANSISTOR_DEFAULTS.gateLocation
+        displayField('component-transistor-type', n.transistorType ?? TRANSISTOR_DEFAULTS.transistorType)
+        displayField('component-gate-location', n.gateLocation ?? TRANSISTOR_DEFAULTS.gateLocation)
       }
       displayField('component-size', String(n.sizePercent ?? 100))
       if (supportsInputCount(n.kind)) displayField('component-input-count', String(n.inputCount ?? 2))
@@ -727,6 +732,7 @@ function renderProperties() {
       void edit.then(() => {
         if (pendingInspectorEdits.get(control) === edit) {
           pendingInspectorEdits.delete(control)
+          if (control.isConnected) renderProperties()
           updateEditControls()
         }
       })

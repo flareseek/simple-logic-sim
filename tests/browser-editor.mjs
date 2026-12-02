@@ -355,10 +355,32 @@ await withBrowser(async (page, _version, origin) => {
   // saved with the chosen width, including partial unknowns.
   await open({
     version: 1, name: 'Editable input',
-    nodes: [{id:'bus',kind:'Input',width:4,value:'0101',x:200,y:200,label:'Bus'}], wires: [],
+    nodes: [{id:'bus',kind:'Input',width:4,value:'0101',x:200,y:200,label:'Bus'},
+      {id:'shift',kind:'Shifter',width:8,x:452,y:200,label:'Shift'}], wires: [],
   });
   await textIs('#project-title', 'Editable input');
   await tool('select'); await click(200, 200);
+  async function holdSecondEdit(first, second) {
+    await holdReply();
+    await first();
+    await replyHeld();
+    await second();
+    // Deliver the first change while the second change is still pending.
+    await page.evaluate(() => { window.releaseEditorReply(); window.holdNextEditorReply = true; });
+    await replyHeld();
+  }
+  const increment = () => el('#component-width').press('ArrowUp');
+  await holdSecondEdit(increment, increment);
+  await increment();
+  await releaseReply();
+  assert.equal((await save()).nodes[0].width, 7, 'three width increments survive delayed Worker replies');
+  await click(452, 200);
+  const mode = el('#arithmetic-mode');
+  await holdSecondEdit(() => mode.selectOption('logical-right'), () => mode.selectOption('arithmetic-right'));
+  assert.equal(await mode.inputValue(), 'arithmetic-right', 'the latest selected shift mode stays visible');
+  await releaseReply();
+  assert.equal((await save()).nodes[1].shiftType, 'arithmetic-right');
+  await click(200, 200);
   await el('#component-label').fill('');
   await composing('입력');
   await page.keyboard.press('Enter');
