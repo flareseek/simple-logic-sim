@@ -60,6 +60,21 @@ For example, with **Data Bits** set to 8 and **Output Bits** set to 3, a Bit Sel
 
 When a select bit is `X` or `Z`, each output bit keeps the value shared by all possible selections. For example, a MUX choosing between `1010` and `1011` with an unknown select produces `101X`.
 
+## Arithmetic
+
+The eight **Arithmetic** parts default to 8 data bits and support widths from 1 to 128. On a right-facing binary part, the upper left pin is operand A and the lower left pin is B.
+
+| Part | Operation and outputs |
+| --- | --- |
+| Adder / Subtractor | Compute A + B + carry-in or A − B − borrow-in. The right pin gives the result and the bottom pin gives the unsigned carry or borrow. |
+| Multiplier | Computes the unsigned product A × B plus the top input. The right pin gives the low word and the bottom pin gives the high word. Two 128-bit words can carry the complete 256-bit result. |
+| Divider | The top input and A form the upper and lower halves of the unsigned dividend. Divide by B to get the low word of the quotient on the right and the remainder below. A zero divisor is treated as one. |
+| Negator / Absolute | Compute two’s-complement negation or absolute value at the chosen width. The most negative input keeps its bit pattern for both operations. |
+| Comparator | Set **Numeric Type** to unsigned or signed (two’s complement). The three one-bit outputs, top to bottom, represent A > B, A = B and A < B. |
+| Shifter | Wire the data to the upper input and the distance to the lower input. **Shift Type** offers logical left/right, arithmetic right and rotate left/right. An 8-bit shifter takes a 3-bit distance. |
+
+The top input of an Adder, Subtractor, Multiplier or Divider defaults to zero when disconnected or when all of its bits are at high impedance (`Z`). Connect the carry or borrow output of a low-word stage to the top input of the next stage to extend addition or subtraction. [Logisim arithmetic reference](https://www.cburch.com/logisim/docs/2.7/en/html/libs/arith/index.html)
+
 ## Memory
 
 - **Flip-Flop** stores one bit and provides Q and its complement. Choose D to capture data, T to toggle when T is high, JK to set, reset, or toggle, or SR to set or reset. Asserting S and R together on a rising edge produces `X`.

@@ -102,7 +102,8 @@ impl Engine {
                         | Kind::ControlledBuffer
                         | Kind::ResolvedNet
                         | Kind::BitSelector
-                ) || n.storage.is_some()
+                ) || n.kind.is_arithmetic()
+                    || n.storage.is_some()
                     || (n.kind == Kind::BitExtender
                         && n.width > n.input_width
                         && matches!(n.extension_type, ExtensionType::Zero | ExtensionType::One))
@@ -404,7 +405,8 @@ impl Engine {
             };
             let values: Vec<_> = self.levels[first..first + node.outputs()]
                 .iter()
-                .map(|s| s.binary(node.output_width()))
+                .enumerate()
+                .map(|(pin, s)| s.binary(node.output_width(pin)))
                 .collect();
             map.serialize_entry(&node.id, &values).unwrap();
         }

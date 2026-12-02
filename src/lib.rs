@@ -1,6 +1,7 @@
 //! Browser-independent, event-driven simulation of four-valued logic.
 //! Geometry stays with the editor. Source edits preserve settled state, and
 //! each budgeted advance commits complete, synchronous propagation rounds.
+mod arithmetic;
 mod circuit;
 mod engine;
 mod memory;

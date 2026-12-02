@@ -1,6 +1,6 @@
-import { BIT_EXTENDER_DEFAULTS, componentScale, plexerChannelCount, type Component, type Point, type Rotation } from './model'
+import { BIT_EXTENDER_DEFAULTS, componentScale, isArithmetic, plexerChannelCount, type ArithmeticKind, type Component, type Point, type Rotation } from './model'
 import {
-  baseBodyHeight, flipLabelSide, isMemory, isPlexer, LED_PIN_SIDE, LED_SIDE, MEMORY_HALF_WIDTH, PIN_SIDE, pinOffsetX, pinWidthLabel, rotateOffset, selectionHalfHeight, selectionHalfWidth, TRANSISTOR_PIN_OFFSET, tunnelLabel, tunnelShape, verticalPins, type Pin,
+  ARITHMETIC_HALF_WIDTH, baseBodyHeight, flipLabelSide, hasArithmeticAuxPins, isMemory, isPlexer, LED_PIN_SIDE, LED_SIDE, MEMORY_HALF_WIDTH, PIN_SIDE, pinOffsetX, pinWidthLabel, rotateOffset, selectionHalfHeight, selectionHalfWidth, TRANSISTOR_PIN_OFFSET, tunnelLabel, tunnelShape, verticalPins, type Pin,
 } from './canvas-geometry'
 
 const INK = '#2c4241',
@@ -14,9 +14,15 @@ const WIDTH_FONT = '500 9px ' + MONO
 const LABEL_WIDTH = 155
 
 function labelLayout(node: Component) {
+  // Above a four-sided part, leave the top contacts and their readouts clear.
+  if (hasArithmeticAuxPins(node.kind)) {
+    const right = !node.rotation || node.rotation === 90
+    return { x: right ? (node.rotation === 90 ? 20 : 8) : -23, y: -baseBodyHeight(node) / 2 - 3,
+      align: right ? 'left' : 'right', baseline: 'bottom' } as const
+  }
   const vertical = verticalPins(node), flip = flipLabelSide(node)
   const bus = node.kind === 'Splitter' || node.kind === 'Joiner'
-  const distance = baseBodyHeight(node) / 2 + (bus || isMemory(node.kind) || isPlexer(node.kind) ? 3 : node.kind === 'Probe' ? 2 : 0)
+  const distance = baseBodyHeight(node) / 2 + (bus || isMemory(node.kind) || isPlexer(node.kind) || isArithmetic(node.kind) ? 3 : node.kind === 'Probe' ? 2 : 0)
   const offset = flip ? distance : -distance
   return {
     x: vertical ? offset : 0, y: vertical ? 0 : offset,
@@ -272,6 +278,53 @@ const flipFlopInputs = {
   jk: ['J', 'CLK', 'CLR', 'K'], sr: ['S', 'CLK', 'CLR', 'R'],
 } as const
 
+const arithmeticSymbols = {
+  Adder: ['+', ['A', 'B', 'Cin'], ['Sum', 'Cout']],
+  Subtractor: ['−', ['A', 'B', 'Bin'], ['Diff', 'Bout']],
+  Multiplier: ['×', ['A', 'B', 'Cin'], ['Lo', 'Hi']],
+  Divider: ['÷', ['A', 'B', 'Upper'], ['Q', 'Rem']],
+  Comparator: ['CMP', ['A', 'B'], ['>', '=', '<']],
+  Shifter: ['LSL', ['D', 'Dist'], []],
+  Negator: ['−x', [], []],
+  Absolute: ['|x|', [], []],
+} as const
+const shiftSymbols = {
+  'logical-left': 'LSL', 'logical-right': 'LSR', 'arithmetic-right': 'ASR', 'rotate-left': 'ROL', 'rotate-right': 'ROR',
+} as const
+
+function arithmetic(ctx: CanvasRenderingContext2D, node: Component, kind: ArithmeticKind, nodePins: Pin[]) {
+  const half = ARITHMETIC_HALF_WIDTH, height = baseBodyHeight(node)
+  ctx.fillStyle = '#f3f7f0'
+  ctx.beginPath()
+  ctx.roundRect(-half, -height / 2, half * 2, height, 3)
+  ctx.fill()
+  ctx.stroke()
+  const [symbol, inputs, outputs] = arithmeticSymbols[kind]
+  const title = kind === 'Shifter' ? shiftSymbols[node.shiftType ?? 'logical-left'] : symbol
+  if (node.rotation) ctx.rotate(-node.rotation * Math.PI / 180)
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  ctx.fillStyle = ACCENT
+  ctx.font = '600 ' + (title.length === 1 ? 18 : 12) + 'px ' + MONO
+  ctx.fillText(title, 0, kind === 'Comparator' ? -6 : 0)
+  if (kind === 'Comparator') {
+    ctx.font = '500 9px ' + SANS
+    ctx.fillText(node.numericType ?? 'unsigned', 0, 7)
+  }
+  ctx.fillStyle = INK
+  ctx.font = '500 9px ' + MONO
+  const scale = componentScale(node)
+  for (const pin of nodePins) {
+    const input = pin.side === 'in'
+    const label = (input ? inputs : outputs)[pin.pin]
+    if (!label) continue
+    const inward = rotateOffset({ x: input ? 1 : -1, y: 0 }, pin.rotation)
+    // Place upright labels inside their own edge after any rotation.
+    const inset = 12 + (inward.x ? ctx.measureText(label).width / 2 + 4 : 7)
+    ctx.fillText(label, (pin.x - node.x) / scale + inward.x * inset, (pin.y - node.y) / scale + inward.y * inset)
+  }
+}
+
 function memory(ctx: CanvasRenderingContext2D, node: Component, nodePins: Pin[]) {
   const h = baseBodyHeight(node), w = MEMORY_HALF_WIDTH
   ctx.fillStyle = '#f3f7f0'
@@ -492,10 +545,16 @@ export function drawNode(
   }
   const rowAxis = rotateOffset({ x: 0, y: 1 }, node.rotation)
   const plexerKind = isPlexer(node.kind) ? node.kind : undefined
+  const arithmeticKind = isArithmetic(node.kind) ? node.kind : undefined
+  const auxiliary = hasArithmeticAuxPins(node.kind)
   for (const pin of nodePins) {
     if (node.kind === 'Transistor') break // Its three leads are part of the symbol.
     const y = ((pin.x - node.x) * rowAxis.x + (pin.y - node.y) * rowAxis.y) / scale
     const isInput = pin.side === 'in'
+    if (auxiliary && (isInput ? pin.pin === 2 : pin.pin === 1)) {
+      trace(ctx, [{ x: 0, y }, { x: 0, y: (isInput ? -1 : 1) * h / 2 }])
+      continue
+    }
     if (plexerKind && isInput && (pin.rotation ?? 0) !== (node.rotation ?? 0)) {
       trace(ctx, [{ x: 0, y }, { x: 0, y: h / 2 - 5 }])
       continue
@@ -524,6 +583,7 @@ export function drawNode(
   else if (node.kind === 'Transistor') transistor(ctx, node)
   else if (node.kind === 'Bit Extender') bitExtender(ctx, node)
   else if (plexerKind) plexer(ctx, node, plexerKind)
+  else if (arithmeticKind) arithmetic(ctx, node, arithmeticKind, nodePins)
   else if (isMemory(node.kind)) memory(ctx, node, nodePins)
   else {
     gate(ctx, node.kind, h)
@@ -572,9 +632,9 @@ export function drawNode(
     ctx.fillStyle = pin.side === 'in' ? INK : signalColor(val)
     ctx.fillRect(px - PIN_SIDE / 2, py - PIN_SIDE / 2, PIN_SIDE, PIN_SIDE)
     if (pin.side === 'out' && node.kind !== 'Input' && node.kind !== 'Clock') {
-      const left = node.rotation === 180
-      const y = node.rotation === 90 ? py + 8 : py - 8
-      readout(ctx, val, px + (left ? -5 : 5), y, left ? 'right' : 'left', node.rotation, caption, node.kind === 'Demultiplexer')
+      const left = pin.rotation === 180
+      const y = pin.rotation === 90 ? py + 8 : py - 8
+      readout(ctx, val, px + (left ? -5 : 5), y, left ? 'right' : 'left', pin.rotation, caption, node.kind === 'Demultiplexer' || auxiliary)
     }
   }
   ctx.restore()

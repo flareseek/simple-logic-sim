@@ -1,4 +1,4 @@
-import { componentScale, pinWidths, plexerChannelCount, supportsSelectBits, type Component, type Endpoint, type Point, type Rotation } from './model.ts'
+import { componentScale, isArithmetic, pinWidths, plexerChannelCount, supportsSelectBits, type Component, type Endpoint, type Point, type Rotation } from './model.ts'
 export { translatedWirePoints } from './model.ts'
 
 export const GRID = 12
@@ -7,6 +7,7 @@ export const PIN_SIDE = 7
 export const LED_PIN_SIDE = 4
 export const TRANSISTOR_PIN_OFFSET = 2 * GRID
 export const MEMORY_HALF_WIDTH = 4 * GRID
+export const ARITHMETIC_HALF_WIDTH = 3 * GRID
 const EXTENDER_FILL_OFFSET = 3 * GRID
 export const snap = (n: number) => Math.round(n / GRID) * GRID
 export const same = (a: Point, b: Point) => a.x === b.x && a.y === b.y
@@ -45,6 +46,11 @@ export function isPlexer(kind: Component['kind']): kind is 'Multiplexer' | 'Demu
   return supportsSelectBits(kind) || kind === 'Bit Selector'
 }
 
+/** These parts have a cascading input above the symbol and a second output below. */
+export function hasArithmeticAuxPins(kind: Component['kind']) {
+  return kind === 'Adder' || kind === 'Subtractor' || kind === 'Multiplier' || kind === 'Divider'
+}
+
 export function fitViewport(bounds: Bounds, width: number, height: number) {
   const centerX = bounds.left / 2 + bounds.right / 2
   const centerY = bounds.top / 2 + bounds.bottom / 2
@@ -69,6 +75,7 @@ export function baseBodyHeight(node: Component): number {
   if (node.kind === 'Transistor') return 32
   if (node.kind === 'Tunnel') return tunnelShape(node).halfHeight * 2
   if (isMemory(node.kind)) return Math.max(2, pinWidths(node, 'to').length) * 2 * GRID
+  if (hasArithmeticAuxPins(node.kind) || node.kind === 'Comparator') return 6 * GRID
   if (supportsSelectBits(node.kind)) return plexerChannelCount(node) * 2 * GRID
   const rows = node.kind === 'Splitter' || node.kind === 'Joiner' ? node.width : node.inputCount ?? 2
   return Math.max(2, rows) * 24
@@ -134,6 +141,7 @@ const symbolEdges = {
 } as const
 
 export function symbolFootprint(node: Component): Bounds {
+  if (isArithmetic(node.kind)) return componentBounds(node, ARITHMETIC_HALF_WIDTH + 1, baseBodyHeight(node) / 2 + 1)
   if (isMemory(node.kind)) return componentBounds(node, MEMORY_HALF_WIDTH + 1, baseBodyHeight(node) / 2 + 1)
   if (isPlexer(node.kind)) return componentBounds(node, 33, baseBodyHeight(node) / 2 + 1)
   if (node.kind === 'LED') return componentBounds(node, LED_SIDE / 2)
@@ -159,13 +167,14 @@ export function selectionBounds(node: Component): Bounds {
 
 export function selectionHalfHeight(node: Component): number {
   if (node.kind === 'Transistor') return TRANSISTOR_PIN_OFFSET + SELECTION_VERTICAL_PADDING
-  if (isPlexer(node.kind)) return baseBodyHeight(node) / 2 + GRID + SELECTION_VERTICAL_PADDING
+  if (isPlexer(node.kind) || hasArithmeticAuxPins(node.kind)) return baseBodyHeight(node) / 2 + GRID + SELECTION_VERTICAL_PADDING
   if (node.kind === 'Bit Extender' && node.extensionType === 'input')
     return EXTENDER_FILL_OFFSET + SELECTION_VERTICAL_PADDING
   return node.kind === 'LED' ? GRID : baseBodyHeight(node) / 2 + SELECTION_VERTICAL_PADDING
 }
 
 export function selectionHalfWidth(node: Component): number {
+  if (isArithmetic(node.kind)) return ARITHMETIC_HALF_WIDTH + GRID + SELECTION_VERTICAL_PADDING
   if (isMemory(node.kind)) return MEMORY_HALF_WIDTH + GRID + SELECTION_VERTICAL_PADDING
   if (node.kind === 'LED') return GRID
   if (node.kind === 'Transistor') return TRANSISTOR_PIN_OFFSET + SELECTION_VERTICAL_PADDING
@@ -174,6 +183,7 @@ export function selectionHalfWidth(node: Component): number {
 
 /** Pin center in unscaled, unrotated symbol coordinates. */
 export function pinOffsetX(node: Component, side: Side): number {
+  if (isArithmetic(node.kind)) return (side === 'in' ? -1 : 1) * (ARITHMETIC_HALF_WIDTH + GRID)
   if (isMemory(node.kind)) return (side === 'in' ? -1 : 1) * (MEMORY_HALF_WIDTH + GRID)
   if (node.kind === 'LED') return -10
   if (node.kind === 'Transistor') return side === 'in' ? -TRANSISTOR_PIN_OFFSET : TRANSISTOR_PIN_OFFSET
@@ -201,16 +211,20 @@ export function pins(node: Component): Pin[] {
   const result: Pin[] = []
   const scale = componentScale(node)
   const plexer = isPlexer(node.kind)
+  const auxiliary = hasArithmeticAuxPins(node.kind)
   for (const side of ['in', 'out'] as const) {
     const widths = pinWidths(node, side === 'in' ? 'to' : 'from')
     const x = pinOffsetX(node, side)
-    const rows = plexer && side === 'in' ? widths.length - 1 : widths.length
+    const rows = widths.length - (auxiliary || (plexer && side === 'in') ? 1 : 0)
     for (const [pin, width] of widths.entries()) {
       // J/K and S/R sit together above CLK and CLR. Their second data pin is endpoint 3.
       const row = node.kind === 'Flip-Flop' && side === 'in' && widths.length === 4 ? [0, 2, 3, 1][pin] : pin
       let lead = { x, y: (row - (rows - 1) / 2) * 24 }
       let turn = node.kind === 'Tunnel' && side === 'out' ? 180 : 0
-      if (plexer && side === 'in' && pin === rows) {
+      if (auxiliary && pin === rows) {
+        lead = { x: 0, y: (side === 'in' ? -1 : 1) * (baseBodyHeight(node) / 2 + GRID) }
+        turn = 90
+      } else if (plexer && side === 'in' && pin === rows) {
         lead = { x: 0, y: baseBodyHeight(node) / 2 + GRID }
         turn = 270
       } else if (node.kind === 'Transistor' || node.kind === 'Bit Extender' || node.kind === 'Controlled Buffer') {

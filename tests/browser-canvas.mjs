@@ -105,6 +105,14 @@ await withBrowser(async (page, _version, origin) => {
       ['Demultiplexer', undefined, [null, 'S', '0', '1']],
       ['Decoder', undefined, ['S', '0', '1']],
       ['Bit Selector', undefined, [null, 'S']],
+      ['Adder', undefined, ['A', 'B', 'Cin', 'Sum', 'Cout']],
+      ['Subtractor', undefined, ['A', 'B', 'Bin', 'Diff', 'Bout']],
+      ['Multiplier', undefined, ['A', 'B', 'Cin', 'Lo', 'Hi']],
+      ['Divider', undefined, ['A', 'B', 'Upper', 'Q', 'Rem']],
+      ['Comparator', undefined, ['A', 'B', '>', '=', '<']],
+      ['Shifter', undefined, ['D', 'Dist']],
+      ['Negator', undefined, []],
+      ['Absolute', undefined, []],
     ]
     const icons = [...new Set(cases.map(([kind]) => kind))].map(kind => icon(kind))
     if (icons.includes(icon('missing')) || new Set(icons).size !== icons.length) return 'Missing palette symbol'
@@ -138,7 +146,25 @@ await withBrowser(async (page, _version, origin) => {
     }
     return null
   })
-  assert.equal(componentPaint, null, 'memory and plexer pin labels stay upright and clear of captions and bus readouts')
+  assert.equal(componentPaint, null, 'pin labels stay upright and clear of captions and bus readouts')
+
+  const arithmeticModes = await page.evaluate(async () => {
+    const { drawNode } = await import('/web/canvas-symbols.ts')
+    const { pins } = await import('/web/canvas-geometry.ts')
+    for (const [kind, option, setting, expected] of [
+      ['Comparator', 'numericType', 'unsigned', 'unsigned'], ['Comparator', 'numericType', 'signed', 'signed'],
+      ...Object.entries({ 'logical-left': 'LSL', 'logical-right': 'LSR', 'arithmetic-right': 'ASR',
+        'rotate-left': 'ROL', 'rotate-right': 'ROR' }).map(([mode, glyph]) => ['Shifter', 'shiftType', mode, glyph]),
+    ]) {
+      const node = { id: 'a', kind, label: kind, width: 8, x: 100, y: 100, [option]: setting, rotation: 90 }
+      const ctx = new OffscreenCanvas(200, 200).getContext('2d'), labels = []
+      ctx.fillText = text => labels.push(text)
+      drawNode(ctx, node, pins(node), undefined, false, false, null)
+      if (!labels.includes(expected)) return { kind, setting, labels }
+    }
+    return null
+  })
+  assert.equal(arithmeticModes, null, 'arithmetic symbols identify their configured operation')
 
   const signalColors = await page.evaluate(async () => {
     const { signalColor, ledColor } = await import('/web/canvas-symbols.ts')

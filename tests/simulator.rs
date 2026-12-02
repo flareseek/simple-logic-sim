@@ -3442,3 +3442,249 @@ fn plexers_rewiring_an_unselected_group_or_demux_output_keeps_a_held_bit() {
         assert_eq!(run.value("q"), "1");
     }
 }
+
+#[test]
+fn arithmetic_units_expose_each_output_width_and_cascade() {
+    let mut run = Run::new(
+        vec![
+            input("a", "1111"),
+            input("b", "0011"),
+            input("count", "10"),
+            node("add", "Adder", 4),
+            node("sub", "Subtractor", 4),
+            node("mul", "Multiplier", 4),
+            node("div", "Divider", 4),
+            node("neg", "Negator", 4),
+            node("abs", "Absolute", 4),
+            node("cmp", "Comparator", 4),
+            node("shift", "Shifter", 4),
+            node("carry", "Probe", 1),
+            node("high", "Probe", 1),
+        ],
+        vec![
+            wire("a", 0, "add", 0),
+            wire("b", 0, "add", 1),
+            wire("add", 0, "sub", 0),
+            wire("b", 0, "sub", 1),
+            wire("add", 1, "sub", 2),
+            wire("a", 0, "mul", 0),
+            wire("b", 0, "mul", 1),
+            wire("mul", 0, "div", 0),
+            wire("b", 0, "div", 1),
+            wire("mul", 1, "div", 2),
+            wire("b", 0, "neg", 0),
+            wire("neg", 0, "abs", 0),
+            wire("a", 0, "cmp", 0),
+            wire("b", 0, "cmp", 1),
+            wire("b", 0, "shift", 0),
+            wire("count", 0, "shift", 1),
+            wire("add", 1, "carry", 0),
+            wire("mul", 1, "high", 0),
+        ],
+    );
+    assert_eq!(run.settle(1).0["status"], "stable");
+    for (id, expected) in [
+        ("add", vec!["0010", "1"]),
+        ("sub", vec!["1110", "1"]),
+        ("mul", vec!["1101", "0010"]),
+        ("div", vec!["1111", "0000"]),
+        ("neg", vec!["1101"]),
+        ("abs", vec!["0011"]),
+        ("cmp", vec!["1", "0", "0"]),
+        ("shift", vec!["1100"]),
+        ("carry", vec!["1"]),
+        ("high", vec!["0010"]),
+    ] {
+        assert_eq!(run.signals[id], expected, "{id}");
+    }
+}
+
+#[test]
+fn arithmetic_settings_and_secondary_pin_widths_are_validated() {
+    for (kind, field, setting) in [
+        ("Comparator", "numericType", "invalid"),
+        ("Adder", "numericType", "signed"),
+        ("Shifter", "shiftType", "invalid"),
+        ("Divider", "shiftType", "logical-left"),
+    ] {
+        let mut part = node("p", kind, 4);
+        part[field] = json!(setting);
+        let doc = json!({"nodes":[part],"wires":[]});
+        assert!(
+            Simulator::new(&doc.to_string()).is_err(),
+            "{kind} {field} {setting}"
+        );
+    }
+    for (kind, pin, width) in [
+        ("Adder", 1, 4),
+        ("Subtractor", 1, 4),
+        ("Multiplier", 1, 1),
+        ("Divider", 1, 1),
+        ("Comparator", 0, 4),
+        ("Comparator", 2, 4),
+    ] {
+        let doc = json!({"nodes":[node("p",kind,4),node("out","Output",width)],
+            "wires":[wire("p",pin,"out",0)]});
+        assert!(
+            Simulator::new(&doc.to_string()).is_err(),
+            "{kind} output {pin} cannot drive {width} bits"
+        );
+    }
+}
+
+#[test]
+fn arithmetic_mode_edits_change_live_values_without_rewiring() {
+    let mut cmp = node("cmp", "Comparator", 8);
+    let mut shift = node("sh", "Shifter", 8);
+    let inputs = [
+        input("a", "10000001"),
+        input("b", "00000010"),
+        input("n", "001"),
+    ];
+    let wires = vec![
+        wire("a", 0, "cmp", 0),
+        wire("b", 0, "cmp", 1),
+        wire("a", 0, "sh", 0),
+        wire("n", 0, "sh", 1),
+    ];
+    let mut nodes = inputs.to_vec();
+    nodes.extend([cmp.clone(), shift.clone()]);
+    let mut run = Run::new(nodes.clone(), wires.clone());
+    assert_eq!(run.settle(2).0["status"], "stable");
+    assert_eq!(run.signals["cmp"], ["1", "0", "0"]);
+    assert_eq!(run.value("sh"), "00000010");
+    cmp["numericType"] = json!("signed");
+    shift["shiftType"] = json!("arithmetic-right");
+    nodes[3] = cmp;
+    nodes[4] = shift;
+    run.sim = run
+        .sim
+        .edited(&json!({"nodes":nodes,"wires":wires}).to_string())
+        .unwrap();
+    assert_eq!(run.settle(2).0["status"], "stable");
+    assert_eq!(run.signals["cmp"], ["0", "0", "1"]);
+    assert_eq!(run.value("sh"), "11000000");
+}
+
+#[test]
+fn arithmetic_feedback_follows_the_high_operand_bit_to_the_one_bit_carry() {
+    let mut nodes = vec![
+        input("enable", "0"),
+        input("negative", &format!("1{}", "0".repeat(127))),
+        input("zero", "0"),
+        node("join", "Joiner", 128),
+        node("sum", "Adder", 128),
+        node("invert", "NOT", 1),
+        node("gate", "AND", 1),
+    ];
+    let mut wires = vec![
+        wire("sum", 1, "invert", 0),
+        wire("enable", 0, "gate", 0),
+        wire("invert", 0, "gate", 1),
+        wire("gate", 0, "join", 127),
+        wire("join", 0, "sum", 0),
+        wire("negative", 0, "sum", 1),
+    ];
+    for i in 0..127 {
+        wires.push(wire("zero", 0, "join", i));
+    }
+    nodes.push(node("probe", "Probe", 128));
+    wires.push(wire("sum", 1, "probe", 0));
+    let mut run = Run::new(nodes, wires);
+    assert_eq!(run.settle(4).0["status"], "stable");
+    assert_eq!(run.value("probe"), "0");
+    run.set("enable", "1");
+    let report = run.settle(1).0;
+    assert_eq!(report["status"], "oscillating");
+    for id in ["sum", "join", "invert", "gate"] {
+        assert!(
+            report["loopNodes"].as_array().unwrap().contains(&json!(id)),
+            "{id}: {report}"
+        );
+    }
+    run.set("enable", "0");
+    assert_eq!(run.settle(1).0["status"], "stable");
+    assert_eq!(run.value("probe"), "0");
+}
+
+#[test]
+fn steady_shift_distance_excludes_unrouted_bits_from_oscillation() {
+    let mut run = Run::new(
+        vec![
+            input("enable", "0"),
+            input("distance", "0"),
+            node("gate", "AND", 1),
+            node("invert", "NOT", 1),
+            node("join", "Joiner", 2),
+            node("split", "Splitter", 2),
+            node("follower", "Buffer", 1),
+            json!({"id":"sh","kind":"Shifter","width":2,"shiftType":"logical-right"}),
+        ],
+        vec![
+            wire("enable", 0, "gate", 0),
+            wire("invert", 0, "gate", 1),
+            wire("gate", 0, "join", 0),
+            wire("gate", 0, "follower", 0),
+            wire("follower", 0, "join", 1),
+            wire("join", 0, "sh", 0),
+            wire("distance", 0, "sh", 1),
+            wire("sh", 0, "split", 0),
+            wire("split", 0, "invert", 0),
+        ],
+    );
+    assert_eq!(run.settle(1).0["status"], "stable");
+    run.set("enable", "1");
+    let report = run.settle(1).0;
+    assert_eq!(report["status"], "oscillating");
+    let members = report["loopNodes"].as_array().unwrap();
+    assert!(members.contains(&json!("sh")));
+    assert!(!members.contains(&json!("follower")), "{members:?}");
+}
+
+#[test]
+fn unused_arithmetic_cascade_pin_stays_zero_with_an_undriven_net() {
+    let mut run = Run::new(
+        vec![
+            input("a", "0111"),
+            input("b", "0011"),
+            input("flag", "Z"),
+            input("extra", "ZZZZ"),
+            node("add", "Adder", 4),
+            node("sub", "Subtractor", 4),
+            node("mul", "Multiplier", 4),
+            node("div", "Divider", 4),
+        ],
+        {
+            let mut wires = Vec::new();
+            for id in ["add", "sub", "mul", "div"] {
+                wires.extend([
+                    wire("a", 0, id, 0),
+                    wire("b", 0, id, 1),
+                    wire(
+                        if matches!(id, "add" | "sub") {
+                            "flag"
+                        } else {
+                            "extra"
+                        },
+                        0,
+                        id,
+                        2,
+                    ),
+                ]);
+            }
+            wires
+        },
+    );
+    assert_eq!(run.settle(1).0["status"], "stable");
+    assert_eq!(run.signals["add"], ["1010", "0"]);
+    assert_eq!(run.signals["sub"], ["0100", "0"]);
+    assert_eq!(run.signals["mul"], ["0101", "0001"]);
+    assert_eq!(run.signals["div"], ["0010", "0001"]);
+    run.set("flag", "X");
+    run.set("extra", "X000");
+    assert_eq!(run.settle(1).0["status"], "stable");
+    assert_eq!(run.signals["add"], ["101X", "0"]);
+    assert_eq!(run.signals["sub"], ["0XXX", "0"]);
+    assert!(run.value("mul").contains('X'));
+    assert!(run.value("div").contains('X'));
+}

@@ -1,3 +1,4 @@
+use crate::arithmetic::{self, NumericType, ShiftType};
 use crate::memory::{FlipFlopType, Sampling, Storage, StorageUpdate};
 use crate::signal::Signal;
 use serde::Deserialize;
@@ -40,6 +41,22 @@ pub(crate) enum Kind {
     Decoder,
     #[serde(rename = "Bit Selector")]
     BitSelector,
+    #[serde(rename = "Adder")]
+    Adder,
+    #[serde(rename = "Subtractor")]
+    Subtractor,
+    #[serde(rename = "Multiplier")]
+    Multiplier,
+    #[serde(rename = "Divider")]
+    Divider,
+    #[serde(rename = "Negator")]
+    Negator,
+    #[serde(rename = "Comparator")]
+    Comparator,
+    #[serde(rename = "Shifter")]
+    Shifter,
+    #[serde(rename = "Absolute")]
+    Absolute,
     #[serde(rename = "Transistor")]
     Transistor,
     #[serde(rename = "Resolved Net")]
@@ -100,7 +117,22 @@ impl Kind {
     pub(crate) fn is_gate(self) -> bool {
         self.has_interchangeable_inputs()
             || self.is_plexer()
+            || self.is_arithmetic()
             || matches!(self, Self::Not | Self::Buffer | Self::ControlledBuffer)
+    }
+
+    pub(crate) fn is_arithmetic(self) -> bool {
+        matches!(
+            self,
+            Self::Adder
+                | Self::Subtractor
+                | Self::Multiplier
+                | Self::Divider
+                | Self::Negator
+                | Self::Absolute
+                | Self::Comparator
+                | Self::Shifter
+        )
     }
 
     fn has_select_bits(self) -> bool {
@@ -188,7 +220,8 @@ impl Kind {
                 3 + usize::from(matches!(flip_flop, FlipFlopType::Jk | FlipFlopType::Sr))
             }
             Self::Register | Self::Ram => 4,
-            Self::Rom | Self::Decoder => 1,
+            Self::Rom | Self::Decoder | Self::Absolute | Self::Negator => 1,
+            Self::Adder | Self::Subtractor | Self::Multiplier | Self::Divider => 3,
             Self::Multiplexer => (1 << select_bits) + 1,
             Self::Joiner => width.into(),
             Self::BitExtender => 1 + usize::from(extension == ExtensionType::Input),
@@ -222,6 +255,10 @@ struct NodeSpec {
     extension_type: Option<ExtensionType>,
     #[serde(default, rename = "transistorType", deserialize_with = "present")]
     transistor_type: Option<TransistorType>,
+    #[serde(default, rename = "numericType", deserialize_with = "present")]
+    numeric_type: Option<NumericType>,
+    #[serde(default, rename = "shiftType", deserialize_with = "present")]
+    shift_type: Option<ShiftType>,
     #[serde(default, rename = "flipFlopType", deserialize_with = "present")]
     flip_flop_type: Option<FlipFlopType>,
     #[serde(default, rename = "addressBits", deserialize_with = "present")]
@@ -258,6 +295,8 @@ pub(crate) struct Node {
     select_bits: u8,
     pub(crate) extension_type: ExtensionType,
     transistor_type: TransistorType,
+    numeric_type: NumericType,
+    shift_type: ShiftType,
     pub(crate) flip_flop_type: FlipFlopType,
     pub(crate) storage: Option<Box<Storage>>,
     pub(crate) inputs: Box<[Option<usize>]>,
@@ -272,6 +311,8 @@ impl Node {
             && self.extension_type == old.extension_type
             && self.transistor_type == old.transistor_type
             && self.flip_flop_type == old.flip_flop_type
+            && self.numeric_type == old.numeric_type
+            && self.shift_type == old.shift_type
     }
 
     fn cancels_known_driver(&self, slot: usize) -> bool {
@@ -295,6 +336,37 @@ impl Node {
             Kind::Input | Kind::Clock => self.source,
             Kind::Output | Kind::Probe | Kind::Led => return None,
             Kind::FlipFlop | Kind::Register | Kind::Ram | Kind::Rom => unreachable!(),
+            Kind::Adder
+            | Kind::Subtractor
+            | Kind::Multiplier
+            | Kind::Divider
+            | Kind::Negator
+            | Kind::Absolute
+            | Kind::Comparator
+            | Kind::Shifter => {
+                let outputs = arithmetic::evaluate(
+                    self.kind,
+                    self.width,
+                    self.numeric_type,
+                    self.shift_type,
+                    |pin| {
+                        if pin != 2 {
+                            return input(pin);
+                        }
+                        // The cascade input defaults to zero when left open, including
+                        // a wire released by every driver. A driven X stays unknown.
+                        let width = self.pin_input_width(pin);
+                        self.inputs[pin]
+                            .map(&read)
+                            .filter(|&s| s != Signal::floating(width))
+                            .unwrap_or_else(|| Signal::zero(width))
+                    },
+                );
+                for (pin, value) in outputs.into_iter().take(self.outputs()).enumerate() {
+                    emit(self.first + pin, value);
+                }
+                return None;
+            }
             Kind::Not => input(0).invert(),
             Kind::Buffer => input(0).logic_value(),
             Kind::ControlledBuffer => match self.inputs[1].map(&read) {
@@ -398,19 +470,17 @@ impl Node {
     }
 
     pub(crate) fn outputs(&self) -> usize {
-        if matches!(self.kind, Kind::Demultiplexer | Kind::Decoder) {
-            1 << self.select_bits
-        } else if self.kind == Kind::Splitter {
-            self.width.into()
-        } else if self.kind == Kind::FlipFlop {
-            2
-        } else {
-            1
+        match self.kind {
+            Kind::Demultiplexer | Kind::Decoder => 1 << self.select_bits,
+            Kind::Splitter => self.width.into(),
+            Kind::FlipFlop | Kind::Adder | Kind::Subtractor | Kind::Multiplier | Kind::Divider => 2,
+            Kind::Comparator => 3,
+            _ => 1,
         }
     }
 
     fn select_pin(&self) -> usize {
-        // For all plexers the select bus follows the data inputs.
+        // Plexers and shifters place their control bus after the data inputs.
         self.inputs.len() - 1
     }
 
@@ -424,12 +494,24 @@ impl Node {
         &self,
         selects: &HashMap<usize, Signal>,
         out: usize,
+        out_bit: usize,
         pin: usize,
         bit: usize,
     ) -> bool {
         let Some(control) = selects.get(&self.first) else {
             return true;
         };
+        if self.kind == Kind::Shifter && pin == 0 {
+            // Shift a single marked data bit. A zero at the destination proves that
+            // no compatible distance can carry this input lane onto the cycle.
+            let marked = Signal {
+                bits: 1 << bit,
+                ..Signal::zero(self.width)
+            };
+            return arithmetic::shift(marked, *control, self.width, self.shift_type).zeros()
+                & (1 << out_bit)
+                == 0;
+        }
         let address = match self.kind {
             Kind::Multiplexer if pin != self.select_pin() => pin,
             Kind::Demultiplexer | Kind::Decoder => out - self.first,
@@ -439,11 +521,47 @@ impl Node {
         (address as u128 & control.known) == control.ones()
     }
 
-    pub(crate) fn output_width(&self) -> u8 {
-        if self.kind == Kind::Splitter {
-            1
-        } else {
-            self.width
+    fn pin_input_width(&self, pin: usize) -> u8 {
+        match (self.kind, pin) {
+            (_, p) if self.is_select_pin(p) => self.select_bits,
+            (Kind::Shifter, 1) => arithmetic::distance_width(self.width),
+            (Kind::Adder | Kind::Subtractor, 2)
+            | (Kind::BitExtender | Kind::Transistor | Kind::ControlledBuffer, 1)
+            | (Kind::Register, 1..)
+            | (Kind::Ram, 2..) => 1,
+            (Kind::Ram, 1) => self.width,
+            _ => self.input_width,
+        }
+    }
+
+    pub(crate) fn output_width(&self, pin: usize) -> u8 {
+        match (self.kind, pin) {
+            (Kind::Splitter | Kind::Comparator, _) | (Kind::Adder | Kind::Subtractor, 1) => 1,
+            _ => self.width,
+        }
+    }
+
+    // Bit dependencies for feedback diagnostics and live topology edits.
+    // Carries propagate upward. A carry or high-product output can depend
+    // on every operand bit, even though the carry output itself is only one bit.
+    fn arithmetic_input_lanes(
+        &self,
+        output: usize,
+        bit: usize,
+        pin: usize,
+    ) -> std::ops::Range<usize> {
+        let width = usize::from(self.pin_input_width(pin));
+        match (self.kind, output) {
+            (Kind::Adder | Kind::Subtractor | Kind::Multiplier | Kind::Negator, 0) => {
+                0..(bit + 1).min(width)
+            }
+            (Kind::Absolute, _) if bit == 0 => 0..1,
+            (Kind::Shifter, _) if pin == 0 => match self.shift_type {
+                ShiftType::LogicalLeft => 0..bit + 1,
+                ShiftType::LogicalRight | ShiftType::ArithmeticRight => bit..width,
+                _ => 0..width,
+            },
+            _ => 0..width,
         }
     }
 }
@@ -584,6 +702,15 @@ impl Circuit {
                     item.id
                 ));
             }
+            if item.numeric_type.is_some() && item.kind != Kind::Comparator {
+                return Err(format!(
+                    "Only a Comparator accepts numericType on '{}'",
+                    item.id
+                ));
+            }
+            if item.shift_type.is_some() && item.kind != Kind::Shifter {
+                return Err(format!("Only a Shifter accepts shiftType on '{}'", item.id));
+            }
             if item.flip_flop_type.is_some() && item.kind != Kind::FlipFlop {
                 return Err(format!(
                     "Only a Flip-Flop accepts flipFlopType on '{}'",
@@ -663,6 +790,8 @@ impl Circuit {
                 select_bits,
                 extension_type,
                 transistor_type: item.transistor_type.unwrap_or_default(),
+                numeric_type: item.numeric_type.unwrap_or_default(),
+                shift_type: item.shift_type.unwrap_or_default(),
                 flip_flop_type,
                 storage,
                 inputs,
@@ -688,21 +817,14 @@ impl Circuit {
                 ));
             }
             let slot = driver.first + wire.from.pin;
-            let width = driver.output_width();
+            let width = driver.output_width(wire.from.pin);
             let target = index(&wire.to.node)?;
             let sink = &mut nodes[target];
             if sink.kind == Kind::Probe {
                 sink.width = width;
                 sink.input_width = width;
             }
-            let input_width = match (sink.kind, wire.to.pin) {
-                (_, pin) if sink.is_select_pin(pin) => sink.select_bits,
-                (Kind::BitExtender | Kind::Transistor | Kind::ControlledBuffer, 1)
-                | (Kind::Register, 1..)
-                | (Kind::Ram, 2..) => 1,
-                (Kind::Ram, 1) => sink.width,
-                _ => sink.input_width,
-            };
+            let input_width = sink.pin_input_width(wire.to.pin);
             if width != input_width {
                 return Err(format!(
                     "Cannot connect a {width}-bit output to a {input_width}-bit input"
@@ -959,7 +1081,15 @@ impl Circuit {
                         None => {
                             matches!(
                                 (node.kind, pin),
-                                (Kind::Transistor, 0) | (Kind::ControlledBuffer, 1)
+                                (Kind::Transistor, 0)
+                                    | (Kind::ControlledBuffer, 1)
+                                    | (
+                                        Kind::Adder
+                                            | Kind::Subtractor
+                                            | Kind::Multiplier
+                                            | Kind::Divider,
+                                        2
+                                    )
                             ) && node.inputs[pin].is_some()
                         }
                     });
@@ -1247,6 +1377,7 @@ impl Circuit {
                         | Kind::ControlledBuffer
                         | Kind::ResolvedNet
                 ) || n.kind.is_plexer()
+                    || n.kind.is_arithmetic()
                     || n.storage.is_some())
                     && c.feedback[i].is_some_and(|g| groups[g])
             })
@@ -1308,6 +1439,7 @@ impl Circuit {
                         previous.nodes[previous.owners[prior_slot]].routes_lane(
                             &old_selects,
                             prior_slot,
+                            prior_bit,
                             pin,
                             b,
                         ) && old_cycles.get(&(s, b)) == Some(group)
@@ -1321,7 +1453,7 @@ impl Circuit {
                 let after = self
                     .lane_inputs(slot, bit, false)
                     .filter(|&(pin, s, b)| {
-                        self.nodes[self.owners[slot]].routes_lane(&new_selects, slot, pin, b)
+                        self.nodes[self.owners[slot]].routes_lane(&new_selects, slot, bit, pin, b)
                             && active_input(self.owners[slot], s, b)
                     })
                     .filter(|(_, s, b)| members.contains(&(*s, *b)))
@@ -1363,7 +1495,8 @@ impl Circuit {
                 if unstable_groups.contains(&self.feedback[sink]) {
                     continue;
                 }
-                let width = self.nodes[self.owners[driver]].output_width();
+                let node = &self.nodes[self.owners[driver]];
+                let width = node.output_width(driver - node.first);
                 for bit in 0..usize::from(width) {
                     let mut lane = (driver, bit);
                     let mut seen = HashSet::new();
@@ -1402,8 +1535,9 @@ impl Circuit {
         let mut bits = vec![0; self.sinks.len()];
         for (i, node) in self.nodes.iter().enumerate() {
             if self.feedback[i].is_some_and(|group| groups[group]) {
-                bits[node.first..node.first + node.outputs()]
-                    .fill(Signal::zero(node.output_width()).known);
+                for pin in 0..node.outputs() {
+                    bits[node.first + pin] = Signal::zero(node.output_width(pin)).known;
+                }
             }
         }
         bits
@@ -1414,7 +1548,9 @@ impl Circuit {
             .iter()
             .enumerate()
             .filter_map(|(i, node)| {
-                if !node.kind.is_plexer() || self.feedback[i].is_none() {
+                if !(node.kind.is_plexer() || node.kind == Kind::Shifter)
+                    || self.feedback[i].is_none()
+                {
                     return None;
                 }
                 let control = read(node.inputs[node.select_pin()]?);
@@ -1445,6 +1581,9 @@ impl Circuit {
         pins.iter().enumerate().flat_map(move |(i, &input)| {
             let pin = first_pin + i;
             let lanes = match (node.kind, pin) {
+                _ if node.kind.is_arithmetic() => {
+                    node.arithmetic_input_lanes(slot - node.first, bit, pin)
+                }
                 (Kind::BitSelector, 0) => bit..usize::from(node.input_width),
                 (Kind::BitSelector, _) if bit >= usize::from(node.input_width) => 0..0,
                 _ if node.is_select_pin(pin) => 0..usize::from(node.select_bits),
@@ -1702,7 +1841,7 @@ impl Circuit {
                     .is_some_and(|mask| mask & (1 << bit) != 0);
                 self.lane_inputs(slot, bit, was_written)
                     .filter(move |&(pin, s, b)| {
-                        self.nodes[owner].routes_lane(selects, slot, pin, b)
+                        self.nodes[owner].routes_lane(selects, slot, bit, pin, b)
                             && active_input(owner, s, b)
                     })
                     .filter_map(move |(_, s, b)| lane(s, b))
@@ -1715,6 +1854,7 @@ impl Circuit {
                 sinks.flat_map(move |&(sink, pin)| {
                     let node = &self.nodes[sink];
                     let (out, bits) = match node.kind {
+                        kind if kind.is_arithmetic() => (node.first, 0..usize::from(node.width)),
                         Kind::BitSelector if pin == 0 => {
                             let offset = bit % usize::from(node.width);
                             (node.first, offset..offset + 1)
@@ -1747,10 +1887,11 @@ impl Circuit {
                         }
                         _ => (node.first, bit..bit + 1),
                     };
-                    let outputs = if matches!(
-                        node.kind,
-                        Kind::FlipFlop | Kind::Demultiplexer | Kind::Decoder
-                    ) {
+                    let outputs = if node.kind.is_arithmetic()
+                        || matches!(
+                            node.kind,
+                            Kind::FlipFlop | Kind::Demultiplexer | Kind::Decoder
+                        ) {
                         out..out + node.outputs()
                     } else {
                         out..out + 1
@@ -1761,9 +1902,21 @@ impl Circuit {
                         u128::MAX
                     };
                     let bits = bits.filter(move |&b| mask & (1 << b) != 0);
-                    outputs
-                        .filter(move |&out| node.routes_lane(selects, out, pin, bit))
-                        .flat_map(move |s| bits.clone().filter_map(move |b| lane(s, b)))
+                    outputs.flat_map(move |s| {
+                        bits.clone().filter_map(move |b| {
+                            if node.kind.is_arithmetic()
+                                && (b >= usize::from(node.output_width(s - node.first))
+                                    || !node
+                                        .arithmetic_input_lanes(s - node.first, b, pin)
+                                        .contains(&bit))
+                            {
+                                return None;
+                            }
+                            node.routes_lane(selects, s, b, pin, bit)
+                                .then(|| lane(s, b))
+                                .flatten()
+                        })
+                    })
                 })
             },
             |component| {

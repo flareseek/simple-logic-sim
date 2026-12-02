@@ -1,3 +1,5 @@
+export const arithmeticKinds = ['Adder', 'Subtractor', 'Multiplier', 'Divider', 'Negator', 'Comparator', 'Shifter', 'Absolute'] as const
+export type ArithmeticKind = (typeof arithmeticKinds)[number]
 export const kinds = [
   'Input',
   'Output',
@@ -22,12 +24,20 @@ export const kinds = [
   'Demultiplexer',
   'Decoder',
   'Bit Selector',
+  ...arithmeticKinds,
   'Flip-Flop',
   'Register',
   'RAM',
   'ROM',
 ] as const
 export type Kind = (typeof kinds)[number]
+const arithmeticSet: ReadonlySet<Kind> = new Set(arithmeticKinds)
+export function isArithmetic(kind: Kind): kind is ArithmeticKind {
+  return arithmeticSet.has(kind)
+}
+export const shiftTypes = ['logical-left', 'logical-right', 'arithmetic-right', 'rotate-left', 'rotate-right'] as const
+export type ShiftType = (typeof shiftTypes)[number]
+export type NumericType = 'unsigned' | 'signed'
 export const extensionTypes = ['zero', 'one', 'sign', 'input'] as const
 export type ExtensionType = (typeof extensionTypes)[number]
 export const BIT_EXTENDER_DEFAULTS = { width: 16, inputWidth: 8, extensionType: 'sign' } as const
@@ -40,6 +50,9 @@ export const MEMORY_DEFAULTS = { width: 8, addressBits: 8 } as const
 export type MemoryContents = Record<string, string>
 
 export function defaultComponentProperties(kind: Kind) {
+  if (kind === 'Comparator') return { width: 8, numericType: 'unsigned' } as const
+  if (kind === 'Shifter') return { width: 8, shiftType: 'logical-left' } as const
+  if (isArithmetic(kind)) return { width: 8 }
   if (kind === 'Bit Extender') return BIT_EXTENDER_DEFAULTS
   if (supportsSelectBits(kind)) return { width: 1, selectBits: 1 }
   if (kind === 'Bit Selector') return { width: 8, outputBits: 1 }
@@ -82,6 +95,8 @@ export interface Component extends Point {
   inputWidth?: number
   selectBits?: number
   outputBits?: number
+  numericType?: NumericType
+  shiftType?: ShiftType
   extensionType?: ExtensionType
   transistorType?: TransistorType
   gateLocation?: GateLocation
@@ -147,6 +162,16 @@ export function normalizeValue(raw: string, width: number): string {
 
 export function pinWidths(node: Component, side: 'from' | 'to'): number[] {
   const { kind, width } = node
+  switch (kind) {
+    case 'Adder':
+    case 'Subtractor': return side === 'to' ? [width, width, 1] : [width, 1]
+    case 'Multiplier':
+    case 'Divider': return side === 'to' ? [width, width, width] : [width, width]
+    case 'Comparator': return side === 'to' ? [width, width] : [1, 1, 1]
+    case 'Shifter': return side === 'to' ? [width, Math.max(1, Math.ceil(Math.log2(width)))] : [width]
+    case 'Negator':
+    case 'Absolute': return [width]
+  }
   if (supportsSelectBits(kind)) {
     const select = node.selectBits ?? 1, channels = plexerChannelCount(node)
     if (kind === 'Multiplexer') return side === 'to' ? [...Array(channels).fill(width), select] : [width]
@@ -563,6 +588,20 @@ export function validateDocument(data: unknown): CircuitDocument {
     if ((kind === 'Clock' || kind === 'LED' || kind === 'Flip-Flop' || kind === 'Decoder') && width !== 1)
       throw Error(`${kind} has a fixed width of 1 bit.`)
     const node: Component = { id: raw.id, kind, width, label: raw.label, ...point(raw) }
+    if (kind === 'Comparator') {
+      const { numericType = 'unsigned' } = raw
+      if (numericType !== 'unsigned' && numericType !== 'signed') throw Error('Numeric Type must be Unsigned or Signed.')
+      node.numericType = numericType
+    } else if (raw.numericType !== undefined) {
+      throw Error('Numeric Type applies only to a Comparator.')
+    }
+    if (kind === 'Shifter') {
+      const { shiftType = 'logical-left' } = raw
+      if (!shiftTypes.includes(shiftType as ShiftType)) throw Error('Invalid Shift Type.')
+      node.shiftType = shiftType as ShiftType
+    } else if (raw.shiftType !== undefined) {
+      throw Error('Shift Type applies only to a Shifter.')
+    }
     if (supportsSelectBits(kind)) {
       const { selectBits = 1 } = raw
       checkSelectBits(selectBits)
@@ -652,6 +691,8 @@ interface EngineNode {
   inputWidth?: number
   selectBits?: number
   outputBits?: number
+  numericType?: NumericType
+  shiftType?: ShiftType
   extensionType?: ExtensionType
   transistorType?: TransistorType
   flipFlopType?: FlipFlopType
@@ -668,13 +709,15 @@ interface EngineCircuit {
 export function topology(doc: CircuitDocument, wireSources?: Map<string, Endpoint>): EngineCircuit {
   wireSources?.clear()
   const nodes: EngineNode[] = doc.nodes.map(({ id, kind, width, inputCount, inputWidth, extensionType, transistorType,
-    flipFlopType, addressBits, contents, selectBits, outputBits, value }) => ({
+    flipFlopType, addressBits, contents, selectBits, outputBits, numericType, shiftType, value }) => ({
     id,
     kind: kind === 'Tunnel' ? 'Probe' : kind,
     width,
     ...(inputCount !== undefined && { inputCount }),
     ...(supportsSelectBits(kind) && { selectBits: selectBits ?? 1 }),
     ...(kind === 'Bit Selector' && { outputBits: outputBits ?? 1 }),
+    ...(kind === 'Comparator' && { numericType: numericType ?? 'unsigned' }),
+    ...(kind === 'Shifter' && { shiftType: shiftType ?? 'logical-left' }),
     ...(kind === 'Bit Extender' && {
       inputWidth: inputWidth ?? BIT_EXTENDER_DEFAULTS.inputWidth,
       extensionType: extensionType ?? BIT_EXTENDER_DEFAULTS.extensionType,

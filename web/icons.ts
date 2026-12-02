@@ -1,5 +1,7 @@
 // Small, single-stroke symbols are shared by the palette and its inspector.
 const transistorChannel = '<path d="M1 16h6v-4m16 4h-6v-4M5 12h14M7 9h10M10.5 14.5l2.5 2-2.5 2"/>'
+const arithmeticBody = '<rect x="4" y="4" width="16" height="16" rx="1.5"/>'
+const arithmeticPins = '<path d="M1 8h3m-3 8h3m16-4h3M12 1v3m0 16v3"/>'
 const paths: Record<string, string> = {
   Input: '<path d="M3 6h12l5 6-5 6H3z M20 12h3"/><path d="M8 12h5m-2-2 2 2-2 2"/>',
   Output: '<path d="M1 12h4m0-6h12l5 6-5 6H5z"/><circle cx="12" cy="12" r="2"/>',
@@ -25,6 +27,14 @@ const paths: Record<string, string> = {
   Demultiplexer: '<path d="M5 7l14-4v18L5 17zM1 12h4m14-4h4m-4 8h4m-11 3v4"/>',
   Decoder: '<rect x="4" y="4" width="14" height="15" rx="1"/><path d="M18 7h5m-5 5h5m-5 5h5m-12 2v4M8 8h1a3.5 3.5 0 0 1 0 7H8z"/>',
   'Bit Selector': '<rect x="5" y="5" width="14" height="14" rx="1"/><path d="M1 12h4m14 0h4m-11 7v4M8 9h8m-8 4h3m2-2v4h3v-4z"/>',
+  Adder: arithmeticBody + arithmeticPins + '<path d="M8 12h8m-4-4v8"/>',
+  Subtractor: arithmeticBody + arithmeticPins + '<path d="M8 12h8"/>',
+  Multiplier: arithmeticBody + arithmeticPins + '<path d="m9 9 6 6m0-6-6 6"/>',
+  Divider: arithmeticBody + arithmeticPins + '<path d="M8 12h8"/><path d="M12 8.5v.1m0 6.8v.1" stroke-width="2.3"/>',
+  Negator: arithmeticBody + '<path d="M1 12h3m16 0h3M7 12h4m2-2 3 4m0-4-3 4"/>',
+  Comparator: arithmeticBody + '<path d="M1 8h3m-3 8h3m16-9h3m-3 5h3m-3 5h3m-14-9 6 4-6 4"/>',
+  Shifter: arithmeticBody + '<path d="M1 8h3m-3 8h3m16-4h3M8 12h8m-5-4-4 4 4 4"/>',
+  Absolute: arithmeticBody + '<path d="M1 12h3m16 0h3M7.5 8v8m9-8v8m-6.3-6 3.5 4m0-4-3.5 4"/>',
   'Flip-Flop': '<path d="M5 3h14v18H5zM1 7h4m-4 9h4l3-3-3-3m14-3h4m-4 10h4"/><path d="M10 6h1a2 2 0 0 1 0 4h-1z" stroke-width="1.25"/>',
   Register: '<rect x="4" y="5" width="16" height="14" rx="1"/><path d="M1 12h3m16 0h3M7.5 9v6m4.5-6v6m4.5-6v6"/>',
   RAM: '<rect x="4" y="4" width="16" height="16" rx="1"/><path d="M1 8h3m-3 5h3m-3 5h3m16-6h3M8 8h8v8H8zm0 4h8m-4-4v8" stroke-width="1.4"/>',

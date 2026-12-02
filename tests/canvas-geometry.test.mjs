@@ -10,6 +10,39 @@ const point = (x, y) => ({ x, y })
 const source = point(60, 48)
 const sink = point(180, 96)
 
+test('arithmetic operands, auxiliary pins and comparison flags keep their routing directions when rotated', () => {
+  const west = (y, width) => [-48, y, 0, width], east = (y, width) => [48, y, 0, width]
+  const cases = [
+    ...['Adder', 'Subtractor', 'Multiplier', 'Divider'].map(kind => {
+      const aux = kind === 'Adder' || kind === 'Subtractor' ? 1 : 128
+      return [kind, [west(-12, 128), west(12, 128), [0, -48, 90, aux]], [east(0, 128), [0, 48, 90, aux]]]
+    }),
+    ['Comparator', [west(-12, 128), west(12, 128)], [east(-24, 1), east(0, 1), east(24, 1)]],
+    ['Shifter', [west(-12, 128), west(12, 7)], [east(0, 128)]],
+    ...['Negator', 'Absolute'].map(kind => [kind, [west(0, 128)], [east(0, 128)]]),
+  ]
+  for (const [kind, inputs, outputs] of cases) {
+    for (const rotation of [0, 90, 180, 270]) for (const sizePercent of [50, 100, 300]) {
+      const node = { id: 'a', kind, label: kind, x: 240, y: 192, width: 128, sizePercent, rotation }
+      const ends = pins(node), box = selectionBounds(node), body = symbolFootprint(node)
+      const expected = [...inputs, ...outputs].map(([x, y, turn, width], i) => {
+        if (rotation === 90) [x, y] = [-y, x]
+        if (rotation === 180) [x, y] = [-x, -y]
+        if (rotation === 270) [x, y] = [y, -x]
+        const input = i < inputs.length
+        return [input ? 'in' : 'out', input ? i : i - inputs.length, width,
+          node.x + x * sizePercent / 100, node.y + y * sizePercent / 100, (rotation + turn) % 360]
+      })
+      assert.deepEqual(ends.map(p => [p.side, p.pin, p.width, p.x, p.y, p.rotation ?? 0]), expected, kind)
+      for (const p of ends) {
+        assert(box.left < p.x && p.x < box.right && box.top < p.y && p.y < box.bottom)
+        assert(p.x < body.left || p.x > body.right || p.y < body.top || p.y > body.bottom)
+      }
+      if (inputs.length === 3) assert(!crossesBody(autoRoute(ends.at(-1), ends[2], [body]), body))
+    }
+  }
+})
+
 test('plexer channel numbers run top-down and the separate select pin rotates with the symbol', () => {
   for (const kind of ['Multiplexer', 'Demultiplexer', 'Decoder', 'Bit Selector']) {
     for (const selectBits of [1, 3, 7]) {

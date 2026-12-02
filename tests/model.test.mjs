@@ -797,3 +797,45 @@ test('changing plexer select width retains the moving mux select contact and rej
     assert.deepEqual(setSelectBits(connected, 'm', 3).wires, connected.wires)
   }
 })
+
+test('arithmetic parts expose the right data, control and flag widths in saved circuits', () => {
+  for (const width of [1, 5, 8, 128]) {
+    const shiftWidth = Math.max(1, Math.ceil(Math.log2(width)))
+    for (const [kind, inputs, outputs] of [
+      ['Adder', [width, width, 1], [width, 1]],
+      ['Subtractor', [width, width, 1], [width, 1]],
+      ['Multiplier', [width, width, width], [width, width]],
+      ['Divider', [width, width, width], [width, width]],
+      ['Negator', [width], [width]],
+      ['Comparator', [width, width], [1, 1, 1]],
+      ['Shifter', [width, shiftWidth], [width]],
+      ['Absolute', [width], [width]],
+    ]) {
+      assert.equal(defaultComponentProperties(kind).width, 8, kind + ' defaults to 8 bits')
+      const part = component('part', kind, width)
+      const doc = validateDocument({ ...circuit(), nodes: [part, component('p', 'Probe')],
+        wires: [line('part', 'p', outputs.length - 1)] })
+      assert.deepEqual(pinWidths(doc.nodes[0], 'to'), inputs, kind)
+      assert.deepEqual(pinWidths(doc.nodes[0], 'from'), outputs, kind)
+      assert.equal(doc.nodes[1].width, outputs.at(-1))
+      assert.deepEqual(topology(validateDocument(JSON.parse(JSON.stringify(doc)))), topology(doc))
+    }
+  }
+})
+
+test('arithmetic mode settings default consistently and are validated by component kind', () => {
+  function doc(kind, properties = {}) {
+    return validateDocument({ ...circuit(), nodes: [{ ...component('part', kind, 16), ...properties }] })
+  }
+  for (const [kind, prop, modes] of [
+    ['Comparator', 'numericType', ['unsigned', 'signed']],
+    ['Shifter', 'shiftType', ['logical-left', 'logical-right', 'arithmetic-right', 'rotate-left', 'rotate-right']],
+  ]) {
+    assert.equal(defaultComponentProperties(kind)[prop], modes[0])
+    assert.equal(doc(kind).nodes[0][prop], modes[0])
+    assert.equal(topology({ ...circuit(), nodes: [component('part', kind, 16)] }).nodes[0][prop], modes[0])
+    for (const mode of modes) assert.equal(topology(doc(kind, { [prop]: mode })).nodes[0][prop], mode)
+    for (const invalid of [null, '', 'bad', 0]) assert.throws(() => doc(kind, { [prop]: invalid }), /type/i)
+    assert.throws(() => doc('Adder', { [prop]: modes[0] }), /type/i)
+  }
+})

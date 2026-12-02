@@ -1,5 +1,5 @@
 import type { Kind, Endpoint, WireSource, WireTarget, Point, CircuitDocument, Component, Wire } from './model'
-import { componentScale, defaultComponentProperties, terminalKey, MIN_SIZE_PERCENT, MAX_SIZE_PERCENT } from './model'
+import { componentScale, defaultComponentProperties, isArithmetic, terminalKey, MIN_SIZE_PERCENT, MAX_SIZE_PERCENT } from './model'
 import {
   GRID,
   LED_PIN_SIDE,
@@ -9,6 +9,7 @@ import {
   same,
   compact,
   componentBounds,
+  hasArithmeticAuxPins,
   isMemory,
   isPlexer,
   symbolFootprint,
@@ -105,7 +106,7 @@ function elbow(a: Point, b: Point, axis: 'h' | 'v'): Point {
 }
 
 function bodyBounds(node: Component, halfWidth: number): Bounds {
-  if (isMemory(node.kind) || isPlexer(node.kind)) return symbolFootprint(node)
+  if (isMemory(node.kind) || isPlexer(node.kind) || isArithmetic(node.kind)) return symbolFootprint(node)
   if (node.kind === 'LED') return componentBounds(node, LED_SIDE / 2)
   if (node.kind === 'Tunnel') {
     const { halfLength, halfHeight } = tunnelShape(node)
@@ -453,6 +454,16 @@ export class CircuitCanvas {
   private symbolBounds(node: Component): Bounds {
     if (node.kind === 'Tunnel' || node.kind === 'LED') return selectionBounds(node)
     const bounds = componentBounds(node, 60), scale = componentScale(node)
+    if (hasArithmeticAuxPins(node.kind)) {
+      // Four-sided symbols have an offset caption and a value at either output.
+      const caption = Math.min(155, (node.label || node.kind).length * 12)
+      const right = !node.rotation || node.rotation === 90
+      bounds.left -= (right ? 65 : Math.max(65, caption)) * scale
+      bounds.right += (right ? Math.max(65, caption) : 65) * scale
+      bounds.top -= 62 * scale
+      bounds.bottom += 62 * scale
+      return bounds
+    }
     const flip = flipLabelSide(node)
     if (verticalPins(node)) {
       // The label sits beside the body; upright pin readouts extend beyond its end.
@@ -1379,7 +1390,7 @@ export class CircuitCanvas {
       const { x, y } = this.viewportPoint(node)
       return [Math.round(x - side / 2), Math.round(y - side / 2), side, side]
     }
-    const box = isMemory(node.kind) ? symbolFootprint(node) : componentBounds(node, 40)
+    const box = isMemory(node.kind) || isArithmetic(node.kind) ? symbolFootprint(node) : componentBounds(node, 40)
     return [this.origin.x + box.left * this.scale, this.origin.y + box.top * this.scale,
       Math.max(1, (box.right - box.left) * this.scale), Math.max(1, (box.bottom - box.top) * this.scale)]
   }

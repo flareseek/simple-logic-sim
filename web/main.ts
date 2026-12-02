@@ -7,9 +7,9 @@ import { exampleDocument } from './examples'
 import {
   BIT_EXTENDER_DEFAULTS, MEMORY_DEFAULTS, TRANSISTOR_DEFAULTS,
   MAX_ADDRESS_BITS, MAX_DATA_BITS, MAX_GATE_INPUTS, MAX_SELECT_BITS, MAX_SIZE_PERCENT, MIN_SIZE_PERCENT,
-  connectPins, defaultComponentProperties, emptyCircuit, extensionTypes, flipFlopTypes, kinds, moveComponents,
+  arithmeticKinds, connectPins, defaultComponentProperties, emptyCircuit, extensionTypes, flipFlopTypes, isArithmetic, kinds, moveComponents,
   normalizeValue, pinWidths, rebasePoint, resizeComponent, resizeMemory, rotateComponents,
-  setGateLocation, setSelectBits, setTransistorType, supportsInputCount, supportsSelectBits, terminalKey, topology, validateDocument,
+  setGateLocation, setSelectBits, setTransistorType, shiftTypes, supportsInputCount, supportsSelectBits, terminalKey, topology, validateDocument,
 } from './model'
 import type { Component, CircuitDocument, Endpoint, Kind, Point } from './model'
 import { MAX_STEP_EDGES, Simulation, type Result } from './simulation'
@@ -316,10 +316,11 @@ function insertComponents(create: () => Promise<ReadonlySet<string> | undefined>
   }, 'topology')
 }
 
-const groups: [string, Kind[]][] = [
+const groups: [string, readonly Kind[]][] = [
   ['Inputs & outputs', ['Input', 'Output', 'Clock', 'Probe', 'LED']],
   ['Logic gates', ['AND', 'OR', 'Buffer', 'Controlled Buffer', 'NOT', 'NAND', 'NOR', 'XOR', 'XNOR']],
   ['Plexers', ['Multiplexer', 'Demultiplexer', 'Decoder', 'Bit Selector']],
+  ['Arithmetic', arithmeticKinds],
   ['Wiring & bus tools', ['Tunnel', 'Splitter', 'Joiner', 'Bit Extender', 'Transistor']],
   ['Memory', ['Flip-Flop', 'Register', 'RAM', 'ROM']],
 ]
@@ -425,10 +426,12 @@ function renderProperties() {
   const extender = n?.kind === 'Bit Extender'
   const bitSelector = n?.kind === 'Bit Selector'
   const hasSelectBits = n && supportsSelectBits(n.kind)
+  const modeProperty = n?.kind === 'Comparator' ? 'numericType' : n?.kind === 'Shifter' ? 'shiftType' : undefined
   const transistor = n?.kind === 'Transistor'
   const addressed = n?.kind === 'RAM' || n?.kind === 'ROM'
   const partIcon = transistor && n.transistorType === 'n' ? 'NMOS' : n?.kind
   const showSignal = n && (addressed || extender || transistor || bitSelector || n.kind === 'Multiplexer' ||
+    (isArithmetic(n.kind) && n.kind !== 'Comparator') ||
     n.kind === 'Flip-Flop' || n.kind === 'Register' || n.kind === 'Controlled Buffer' || n.kind === 'LED' || (n.width > 32 &&
     (supportsInputCount(n.kind) || n.kind === 'Buffer' || n.kind === 'NOT' || n.kind === 'Joiner' || n.kind === 'Tunnel')))
   const signal = el<HTMLOutputElement>('component-signal')
@@ -448,6 +451,7 @@ function renderProperties() {
       displayField('component-width', String(n.width))
       if (hasSelectBits) displayField('component-select-bits', String(n.selectBits ?? 1))
       if (bitSelector) displayField('component-output-bits', String(n.outputBits ?? 1))
+      if (modeProperty) el<HTMLSelectElement>('arithmetic-mode').value = n[modeProperty]!
       if (addressed) displayField('address-bits', String(n.addressBits ?? MEMORY_DEFAULTS.addressBits))
       if (n.kind === 'Flip-Flop') el<HTMLSelectElement>('flip-flop-type').value = n.flipFlopType ?? 'd'
       if (extender) {
@@ -498,6 +502,7 @@ function renderProperties() {
     `<label for="component-width">${extender ? 'Output Bits' : 'Data Bits'}</label><input id="component-width" type="number" min="1" max="${MAX_DATA_BITS}" step="1">` +
     (hasSelectBits ? `<label for="component-select-bits">Select Bits</label><input id="component-select-bits" type="number" min="1" max="${MAX_SELECT_BITS}" step="1">` : '') +
     (bitSelector ? `<label for="component-output-bits">Output Bits</label><input id="component-output-bits" type="number" min="1" max="${MAX_DATA_BITS}" step="1">` : '') +
+    (modeProperty ? `<label for="arithmetic-mode">${modeProperty === 'numericType' ? 'Numeric Type' : 'Shift Type'}</label><select id="arithmetic-mode"></select>` : '') +
     (extender ? '<label for="component-extension-type">Extension Type</label><select id="component-extension-type"></select>' : '') +
     (n.kind === 'Flip-Flop' ? '<label for="flip-flop-type">Flip-Flop Type</label><select id="flip-flop-type"></select>' : '') +
     (addressed ? `<label for="address-bits">Address Bits</label><input id="address-bits" type="number" min="1" max="${MAX_ADDRESS_BITS}" step="1">` +
@@ -561,6 +566,24 @@ function renderProperties() {
   displayField('component-width', String(n.width))
   width.disabled = n.kind === 'Clock' || n.kind === 'Probe' || n.kind === 'LED' || n.kind === 'Flip-Flop' || n.kind === 'Decoder'
   width.onchange = () => editPinConfiguration(n.id, 'width', width.valueAsNumber)
+  if (modeProperty) {
+    const mode = el<HTMLSelectElement>('arithmetic-mode')
+    const choices = modeProperty === 'numericType' ? ['unsigned', 'signed'] as const : shiftTypes
+    for (const value of choices) {
+      const label = value === 'signed' ? 'Signed (two’s complement)' : (value[0].toUpperCase() + value.slice(1)).replace('-', ' ')
+      mode.add(new Option(label, value))
+    }
+    mode.value = n[modeProperty] ?? choices[0]
+    mode.onchange = () => {
+      const value = choices[mode.selectedIndex]
+      void editCurrentDocument(async () => {
+        const target = doc.nodes.find(item => item.id === n.id)
+        if (!target || target[modeProperty] === value) return
+        const nodes = doc.nodes.map(item => item === target ? { ...target, [modeProperty]: value } : item)
+        await loadTopology({ ...doc, nodes })
+      }, 'topology')
+    }
+  }
   if (hasSelectBits) {
     const field = el<HTMLInputElement>('component-select-bits')
     displayField(field.id, String(n.selectBits ?? 1))

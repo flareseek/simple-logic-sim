@@ -1,0 +1,382 @@
+use crate::circuit::Kind;
+use crate::signal::Signal;
+use serde::Deserialize;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum NumericType {
+    #[default]
+    Unsigned,
+    Signed,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum ShiftType {
+    #[default]
+    LogicalLeft,
+    LogicalRight,
+    ArithmeticRight,
+    RotateLeft,
+    RotateRight,
+}
+
+pub(crate) fn evaluate(
+    kind: Kind,
+    width: u8,
+    numeric: NumericType,
+    shift_type: ShiftType,
+    input: impl Fn(usize) -> Signal,
+) -> [Signal; 3] {
+    let a = input(0);
+    let (value, extra) = match kind {
+        Kind::Adder => add(a, input(1), input(2), width),
+        Kind::Subtractor => subtract(a, input(1), input(2), width),
+        Kind::Multiplier => multiply(a, input(1), input(2), width),
+        Kind::Divider => divide(a, input(1), input(2), width),
+        Kind::Comparator => return compare(a, input(1), width, numeric == NumericType::Signed),
+        Kind::Negator => (negate(a, width), Signal::X),
+        Kind::Absolute => (absolute(a, width), Signal::X),
+        Kind::Shifter => (shift(a, input(1), width, shift_type), Signal::X),
+        _ => unreachable!(),
+    };
+    [value, extra, Signal::X]
+}
+
+fn word(value: u128, known: u128) -> Signal {
+    Signal {
+        bits: value & known,
+        known,
+    }
+}
+
+fn flag(value: bool) -> Signal {
+    word(value.into(), 1)
+}
+
+fn add(a: Signal, b: Signal, carry: Signal, width: u8) -> (Signal, Signal) {
+    let mask = Signal::zero(width).known;
+    let sum = |a: u128, b: u128, c: u128| {
+        let (ab, carry1) = a.overflowing_add(b);
+        let (abc, carry2) = ab.overflowing_add(c);
+        (abc, carry1 || carry2 || abc > mask)
+    };
+    let (low, low_carry) = sum(a.ones(), b.ones(), carry.ones());
+    if a.known == mask && b.known == mask && carry.known == 1 {
+        return (word(low, mask), flag(low_carry));
+    }
+    let max_a = mask & !a.zeros();
+    let max_b = mask & !b.zeros();
+    let (high, high_carry) = sum(max_a, max_b, 1 & !carry.zeros());
+    // Each carry is monotone in its lower input bits. Recover all carry-ins
+    // from sum XOR a XOR b, then keep bits known for both extreme assignments.
+    let low_carries = low ^ a.ones() ^ b.ones();
+    let high_carries = high ^ max_a ^ max_b;
+    let known = a.known & b.known & !(low_carries ^ high_carries);
+    (
+        word(low, known),
+        flag(low_carry).consensus(flag(high_carry)),
+    )
+}
+
+fn subtract(a: Signal, b: Signal, borrow: Signal, width: u8) -> (Signal, Signal) {
+    let (difference, carry) = add(a, b.invert(), borrow.invert(), width);
+    (difference, carry.invert())
+}
+
+fn negate(a: Signal, width: u8) -> Signal {
+    subtract(Signal::zero(width), a, Signal::ZERO, width).0
+}
+
+fn absolute(a: Signal, width: u8) -> Signal {
+    let a = a.logic_value();
+    let sign = 1u128 << (width - 1);
+    if a.known & sign != 0 {
+        return if a.bits & sign == 0 {
+            a
+        } else {
+            negate(a, width)
+        };
+    }
+    // Constrain the sign in each branch before combining possible magnitudes.
+    let nonnegative = word(a.bits, a.known | sign);
+    let negative = word(a.bits | sign, a.known | sign);
+    nonnegative.consensus(negate(negative, width))
+}
+
+fn multiply(a: Signal, b: Signal, carry: Signal, width: u8) -> (Signal, Signal) {
+    let mask = Signal::zero(width).known;
+    if a.known == mask && b.known == mask && carry.known == mask {
+        let (low, high) = a.bits.carrying_mul(b.bits, carry.bits);
+        let upper = if width == 128 {
+            high
+        } else {
+            (high << (128 - width)) | (low >> width)
+        };
+        return (word(low, mask), word(upper, mask));
+    }
+
+    // Add only the partial products that can be nonzero. With an unknown
+    // multiplier bit, a zero in the shifted multiplicand is still known zero.
+    let mut total = carry.logic_value();
+    let mut upper = Signal::zero(width);
+    let mut row = a.logic_value();
+    let mut row_upper = Signal::zero(width);
+    for index in 0..width {
+        let bit = b.bit(index.into());
+        if bit != Signal::ZERO {
+            let (part, part_upper) = if bit.known == 0 {
+                (row.and(Signal::X), row_upper.and(Signal::X))
+            } else {
+                (row, row_upper)
+            };
+            let (next, carried) = add(total, part, Signal::ZERO, width);
+            total = next;
+            upper = add(upper, part_upper, carried, width).0;
+        }
+        let top = row.bit(usize::from(width - 1));
+        row_upper = word(
+            (row_upper.bits << 1) | top.bits,
+            mask & ((row_upper.known << 1) | top.known),
+        );
+        row = word(row.bits << 1, mask & ((row.known << 1) | 1));
+    }
+    (total, upper)
+}
+
+fn divide(low: Signal, divisor: Signal, upper: Signal, width: u8) -> (Signal, Signal) {
+    let mask = Signal::zero(width).known;
+    if divisor.known != mask {
+        return (Signal::X, Signal::X);
+    }
+    let d = divisor.bits.max(1);
+    if d == 1 {
+        return (low.logic_value(), Signal::zero(width));
+    }
+    if low.known != mask || upper.known != mask {
+        return (Signal::X, Signal::X);
+    }
+    if upper.bits == 0 {
+        return (word(low.bits / d, mask), word(low.bits % d, mask));
+    }
+    // Long division of the low half starts with the remainder from the
+    // upper half. Only the low word of the quotient is exposed at the pin.
+    let mut remainder = upper.bits % d;
+    let mut quotient = 0;
+    for index in (0..width).rev() {
+        let overflow = remainder >> 127 != 0;
+        remainder = (remainder << 1) | ((low.bits >> index) & 1);
+        if overflow || remainder >= d {
+            remainder = remainder.wrapping_sub(d);
+            quotient |= 1 << index;
+        }
+    }
+    (word(quotient, mask), word(remainder, mask))
+}
+
+fn compare(a: Signal, b: Signal, width: u8, signed: bool) -> [Signal; 3] {
+    let mask = Signal::zero(width).known;
+    // Flipping the sign bit maps two's-complement order to unsigned order.
+    let sign = if signed { 1u128 << (width - 1) } else { 0 };
+    let bounds = |s: Signal| {
+        let min = (s.bits ^ sign) & s.known;
+        (min, min | (mask & !s.known))
+    };
+    let (min_a, max_a) = bounds(a);
+    let (min_b, max_b) = bounds(b);
+    let gt = flag(min_a > max_b).consensus(flag(max_a > min_b));
+    let lt = flag(max_a < min_b).consensus(flag(min_a < max_b));
+    let eq = if (a.bits ^ b.bits) & a.known & b.known != 0 {
+        Signal::ZERO
+    } else if a.known == mask && b.known == mask {
+        flag(true)
+    } else {
+        Signal::X
+    };
+    [gt, eq, lt]
+}
+
+pub(crate) fn distance_width(width: u8) -> u8 {
+    (u8::BITS - (width - 1).leading_zeros()).max(1) as u8
+}
+
+pub(crate) fn shift(a: Signal, distance: Signal, width: u8, mode: ShiftType) -> Signal {
+    let mask = Signal::zero(width).known;
+    let source = a.logic_value();
+    let result = |distance: u32| {
+        let rotate = distance % u32::from(width);
+        let transform = |v: u128| match mode {
+            ShiftType::LogicalLeft => (v << distance) & mask,
+            ShiftType::LogicalRight => v >> distance,
+            ShiftType::ArithmeticRight => {
+                let fill = if v >> (width - 1) != 0 {
+                    mask ^ (mask >> distance)
+                } else {
+                    0
+                };
+                (v >> distance) | fill
+            }
+            ShiftType::RotateLeft | ShiftType::RotateRight if rotate == 0 => v,
+            ShiftType::RotateLeft => ((v << rotate) | (v >> (u32::from(width) - rotate))) & mask,
+            ShiftType::RotateRight => ((v >> rotate) | (v << (u32::from(width) - rotate))) & mask,
+        };
+        let low = transform(source.bits);
+        let high = transform(mask & !source.zeros());
+        word(low, mask & !(low ^ high))
+    };
+    // The distance bus has at most seven bits for a 128-bit data input.
+    let distance_mask = Signal::zero(distance_width(width)).known;
+    let missing = (distance_mask & !distance.known) as u32;
+    let base = (distance_mask & distance.ones()) as u32;
+    let mut out = result(base);
+    let mut subset = missing;
+    while subset != 0 && out.known != 0 {
+        out = out.consensus(result(base | subset));
+        subset = (subset - 1) & missing;
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bits(value: u128, width: u8) -> Signal {
+        let mut result = Signal::zero(width);
+        result.bits = value & result.known;
+        result
+    }
+
+    fn parse(s: &str) -> Signal {
+        Signal::parse(s, s.len() as u8).unwrap()
+    }
+
+    #[test]
+    fn exhaustive_four_bit_arithmetic() {
+        let w = 4;
+        for a in 0..16 {
+            let aa = bits(a, w);
+            assert_eq!(negate(aa, w), bits(0u128.wrapping_sub(a), w));
+            let signed = |x: u128| if x < 8 { x as i32 } else { x as i32 - 16 };
+            assert_eq!(absolute(aa, w), bits(signed(a).unsigned_abs().into(), w));
+            for b in 0..16 {
+                let bb = bits(b, w);
+                for c in 0..16 {
+                    let cc = bits(c, w);
+                    let product = a * b + c;
+                    assert_eq!(
+                        multiply(aa, bb, cc, w),
+                        (bits(product, w), bits(product >> w, w))
+                    );
+                    let dividend = c * 16 + a;
+                    assert_eq!(
+                        divide(aa, bb, cc, w),
+                        (bits(dividend / b.max(1), w), bits(dividend % b.max(1), w))
+                    );
+                    if c < 2 {
+                        assert_eq!(
+                            add(aa, bb, bits(c, 1), w),
+                            (bits(a + b + c, w), bits((a + b + c) >> w, 1))
+                        );
+                        assert_eq!(
+                            subtract(aa, bb, bits(c, 1), w),
+                            (bits(a.wrapping_sub(b + c), w), bits((a < b + c).into(), 1))
+                        );
+                    }
+                }
+                for s in [false, true] {
+                    let (a, b) = if s {
+                        (signed(a), signed(b))
+                    } else {
+                        (a as i32, b as i32)
+                    };
+                    assert_eq!(
+                        compare(aa, bb, w, s),
+                        [(a > b), (a == b), (a < b)].map(|v| bits(v.into(), 1))
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn full_double_width_math_and_extreme_shift_distances() {
+        let max = bits(u128::MAX, 128);
+        let sign = bits(1 << 127, 128);
+        let zero = Signal::zero(128);
+        assert_eq!(multiply(max, max, max, 128), (zero, max));
+        assert_eq!(divide(zero, max, max, 128), (zero, zero));
+        assert_eq!(
+            divide(max, max, sign, 128),
+            (bits((1 << 127) + 1, 128), sign)
+        );
+        assert_eq!(divide(sign, zero, max, 128), (sign, zero));
+        assert_eq!(absolute(sign, 128), sign);
+        assert_eq!(
+            shift(sign, bits(127, 7), 128, ShiftType::RotateLeft),
+            bits(1 << 126, 128)
+        );
+        let five = parse("10101");
+        assert_eq!(
+            shift(five, parse("111"), 5, ShiftType::ArithmeticRight),
+            parse("11111")
+        );
+        assert_eq!(
+            shift(five, parse("111"), 5, ShiftType::RotateRight),
+            parse("01101")
+        );
+        assert_eq!(
+            shift(five, parse("111"), 5, ShiftType::LogicalLeft),
+            parse("00000")
+        );
+        assert_eq!(
+            shift(parse("1"), parse("1"), 1, ShiftType::RotateRight),
+            parse("1")
+        );
+        for width in [1, 7, 63, 64, 65, 100, 127, 128] {
+            let max = Signal::zero(width).known;
+            let x = bits(max - 1, width);
+            let y = bits(max, width);
+            let carry = bits(1, width);
+            let (low, high) = multiply(x, y, carry, width);
+            assert_eq!(
+                divide(low, y, high, width),
+                (bits((max - 1) + 1 / max, width), bits(1 % max, width))
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_operands_keep_provable_bits() {
+        assert_eq!(
+            add(parse("0X10"), parse("0011"), parse("0"), 4),
+            (parse("XX01"), parse("0"))
+        );
+        assert_eq!(
+            subtract(parse("1010"), parse("0Z00"), parse("0"), 4),
+            (parse("XX10"), parse("0"))
+        );
+        assert_eq!(
+            multiply(parse("X110"), parse("0010"), parse("0000"), 4),
+            (parse("1100"), parse("000X"))
+        );
+        assert_eq!(
+            multiply(parse("ZZZZ"), parse("0000"), parse("010X"), 4),
+            (parse("010X"), parse("0000"))
+        );
+        assert_eq!(negate(parse("00Z0"), 4), parse("XXX0"));
+        assert_eq!(absolute(parse("X001"), 4), parse("0XX1"));
+        assert_eq!(
+            compare(parse("1XX0"), parse("01Z1"), 4, false),
+            [parse("1"), parse("0"), parse("0")]
+        );
+        assert_eq!(
+            compare(parse("1XX0"), parse("01Z1"), 4, true),
+            [parse("0"), parse("0"), parse("1")]
+        );
+        assert_eq!(
+            shift(parse("0001"), parse("0X"), 4, ShiftType::LogicalLeft),
+            parse("00XX")
+        );
+    }
+}
