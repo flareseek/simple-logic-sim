@@ -601,7 +601,9 @@ await withBrowser(async (page, _version, origin) => {
   await page.evaluate(() => view.setTool('select'))
   await click(365, 132)
   assert.deepEqual((await latest('select'))?.ids, ['caption'], 'a pin under the gate label cannot start a wire')
-  await resetWires([a, u, { ...captionGate, label: 'A', rotation: 90, y: 132 }], [trunk])
+  // Keep a manual run beside the short caption while the gate covers its middle.
+  await resetWires([a, u, { ...captionGate, label: 'A', rotation: 90, y: 132 }],
+    [{ ...trunk, points: [{ x: 257, y: 132 }] }])
   await page.evaluate(() => view.setTool('select'))
   await click(257, 132)
   assert.equal(await page.evaluate(() => view.selectedWire), 0, 'the wire beside a short rotated label remains selectable')
@@ -1082,6 +1084,31 @@ await withBrowser(async (page, _version, origin) => {
   const correctedBus = await latest('connect')
 
   const obstacle = { ...u, id: 'obstacle', kind: 'AND' }
+  const onWire = { ...obstacle, x: 300, y: 132 }
+  const defaultPath = () => page.evaluate(() => view.lines[0].path)
+  await resetWires([a, u, onWire], [trunk])
+  const detour = await defaultPath()
+  assert(!crossesBody(detour, symbolFootprint(onWire)), 'a reopened automatic wire clears the intervening gate')
+  const outerLane = detour.find((p, i) => i && p.y !== onWire.y && p.y === detour[i - 1].y)
+  const pixelOnDetour = { ...onWire, kind: 'LED', id: 'pixel', y: outerLane.y }
+  assert(crossesBody(detour, symbolFootprint(pixelOnDetour)))
+  await resetWires([a, u, onWire, pixelOnDetour], [trunk])
+  const secondDetour = await defaultPath()
+  for (const blocker of [onWire, pixelOnDetour])
+    assert(!crossesBody(secondDetour, symbolFootprint(blocker)), 'a detour clears bodies outside the initial wire')
+  await resetWires([a, u, { ...onWire, y: 252 }], [trunk])
+  assert.equal((await defaultPath()).length, 2)
+  await page.evaluate(() => view.setTool('select'))
+  await page.mouse.move(onWire.x, 252)
+  await page.mouse.down()
+  await page.mouse.move(onWire.x, onWire.y)
+  assert.deepEqual(await defaultPath(), detour, 'dragging an unrelated gate onto the wire previews the same detour')
+  await page.mouse.move(onWire.x, 252)
+  assert.equal((await defaultPath()).length, 2, 'moving the obstruction back clears the automatic detour')
+  await page.mouse.up()
+  const fixed = { ...trunk, points: [{ x: 216, y: 132 }, { x: 216, y: 252 }, { x: 348, y: 252 }, { x: 348, y: 132 }] }
+  await resetWires([a, u, { ...onWire, y: 252 }], [fixed])
+  assert.deepEqual((await defaultPath()).slice(1, -1), fixed.points, 'a saved wire keeps its explicit waypoints')
   const manualSink = { ...v, x: 792 }
   const blockers = [[312, 132], [480, 252], [636, 360]].map(([x, y], i) =>
     ({ ...obstacle, id: 'blocker' + i, x, y }))

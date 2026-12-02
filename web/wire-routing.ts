@@ -42,6 +42,57 @@ export function crossesBody(path: Point[], box: Bounds) {
   return path.some((p, i) => i > 0 && crosses(path[i - 1], p, box))
 }
 
+type Body = Bounds & { node: Component }
+type AxisIndex = { bodies: Body[]; start: 'left' | 'top'; span: number }
+
+function orderBodies(bodies: Body[], start: AxisIndex['start'], end: 'right' | 'bottom'): AxisIndex {
+  return { bodies: bodies.slice().sort((a, b) => a[start] - b[start]), start,
+    span: bodies.reduce((max, box) => Math.max(max, box[end] - box[start]), 0) }
+}
+
+function boundary(index: AxisIndex, edge: number, skipEqual: boolean) {
+  let lo = 0, hi = index.bodies.length
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi) / 2), value = index.bodies[mid][index.start]
+    if (value < edge || (skipEqual && value === edge)) lo = mid + 1
+    else hi = mid
+  }
+  return lo
+}
+
+/** For each orthogonal segment, check only the smaller of its two candidate ranges. */
+export class WireBodyIndex {
+  private x: AxisIndex
+  private y: AxisIndex
+
+  constructor(nodes: Iterable<Component>) {
+    const bodies = Array.from(nodes, node => ({ ...symbolFootprint(node), node }))
+    this.x = orderBodies(bodies, 'left', 'right')
+    this.y = orderBodies(bodies, 'top', 'bottom')
+  }
+
+  blockers(path: Point[], from: string, to: string, previous?: Set<Component>) {
+    let found = previous
+    for (let i = 1; i < path.length; i++) {
+      const a = path[i - 1], b = path[i]
+      // A box starting farther back than the widest body cannot reach the segment.
+      const x0 = boundary(this.x, Math.min(a.x, b.x) - this.x.span, false)
+      const x1 = boundary(this.x, Math.max(a.x, b.x), true)
+      if (x0 === x1) continue
+      const y0 = boundary(this.y, Math.min(a.y, b.y) - this.y.span, false)
+      const y1 = boundary(this.y, Math.max(a.y, b.y), true)
+      const useX = x1 - x0 < y1 - y0
+      const candidates = useX ? this.x.bodies : this.y.bodies, limit = useX ? x1 : y1
+      for (let j = useX ? x0 : y0; j < limit; j++) {
+        const box = candidates[j]
+        if (box.node.id !== from && box.node.id !== to && crosses(a, b, box))
+          (found ??= new Set()).add(box.node)
+      }
+    }
+    return found
+  }
+}
+
 function obstructions(path: Point[], bodies: readonly Bounds[], foreign: readonly Track[]) {
   const hits: Obstacle[] = bodies.filter(box => crossesBody(path, box))
   for (const wire of foreign) {

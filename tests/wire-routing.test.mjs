@@ -1,8 +1,24 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { autoBranch, autoRoute, crossesBody } from '../web/wire-routing.ts'
+import { autoBranch, autoRoute, crossesBody, WireBodyIndex } from '../web/wire-routing.ts'
+import { symbolFootprint } from '../web/canvas-geometry.ts'
 
 const p = (x, y) => ({ x, y })
+
+test('automatic wires find obstacles at the edges of rotated and scaled bodies across grid rows', () => {
+  const nodes = Array.from({ length: 40 }, (_, i) => ({
+    id: String(i), kind: i % 3 ? 'AND' : 'Splitter', label: '', width: 16, rotation: (i % 4) * 90,
+    sizePercent: [50, 125, 300][i % 3], x: (i % 8) * 108 - 432.5, y: Math.floor(i / 8) * 108 - 216.25,
+  }))
+  const index = new WireBodyIndex(nodes)
+  for (const node of nodes) {
+    const { left, right, top, bottom } = symbolFootprint(node)
+    const path = [p(left, bottom), p(right, bottom), p(right, top)]
+    const other = nodes[(Number(node.id) + 1) % nodes.length]
+    const expected = new Set(nodes.filter(n => n !== node && n !== other && crossesBody(path, symbolFootprint(n))))
+    assert.deepEqual(index.blockers(path, node.id, other.id) ?? new Set(), expected)
+  }
+})
 
 function checkPath(path, start, end, obstacles, departure = 'out') {
   assert.deepEqual(path[0], start)

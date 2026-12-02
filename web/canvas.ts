@@ -33,7 +33,7 @@ import {
   type Pin,
   type Junction,
 } from './canvas-geometry'
-import { autoBranch, autoRoute, betweenTaps, crossesBody, fromPin, joinBranch, reattachWire, toPin, toWaypoint, type RoutingBounds } from './wire-routing'
+import { autoBranch, autoRoute, betweenTaps, crossesBody, fromPin, joinBranch, reattachWire, toPin, toWaypoint, WireBodyIndex, type RoutingBounds } from './wire-routing'
 import { drawNode, drawWire, hitsNodeLabel, ledColor, signalColor } from './canvas-symbols'
 
 type Tool = 'select' | 'pan' | 'wire' | Kind
@@ -584,12 +584,28 @@ export class CircuitCanvas {
     return reattachWire(from, to, points, endpointBodies)
   }
 
+  private clearAutomaticPath(path: Point[], from: Pin, to: Pin, index: WireBodyIndex) {
+    const blocked = index.blockers(path, from.node, to.node)
+    if (!blocked) return path
+    const ends = [routingBounds(this.items.get(from.node)!.node), routingBounds(this.items.get(to.node)!.node)]
+    // A detour can reach another component outside the original path.
+    // Only retry when we add a previously unseen obstacle.
+    let count
+    do {
+      count = blocked.size
+      path = autoRoute(from, to, ends.concat(Array.from(blocked, routingBounds)))
+      index.blockers(path, from.node, to.node, blocked)
+    } while (blocked.size > count)
+    return path
+  }
+
   private rebuildLines() {
     this.routingObstacles = null
     this.autoWire = null
     const nets = new Map<string, Point[][]>()
     this.sources.clear()
     this.lines = []
+    let bodyIndex: WireBodyIndex | undefined
     for (const [index, wire] of this.doc.wires.entries()) {
       const a = this.getPin(wire.from, wire.from.side ?? 'out'),
         b = this.getPin(wire.to, wire.to.side ?? 'in')
@@ -598,7 +614,11 @@ export class CircuitCanvas {
       const points = g?.type === 'move' && g.moved
         ? translatedWirePoints(wire, g.ids, g.delta.x, g.delta.y)
         : wire.points
-      const path = this.wirePath(a, b, points)
+      let path = this.wirePath(a, b, points)
+      if (!points.length && this.items.size > (a.node === b.node ? 1 : 2)) {
+        bodyIndex ??= new WireBodyIndex(Array.from(this.items.values(), item => item.node))
+        path = this.clearAutomaticPath(path, a, b, bodyIndex)
+      }
       const source = endpoint(this.netSource(a))
       this.lines.push({ index, wire, source, path, bounds: lineBounds(path) })
       const key = signalKey(source)
