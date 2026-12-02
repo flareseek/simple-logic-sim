@@ -50,6 +50,13 @@ await withBrowser(async (page, _version, origin) => {
       }
     }
     try {
+      const busId = '버스 "A"\\핀\n1', probeId = '__proto__';
+      const mixed = '01XZ'.repeat(32);
+      await load({ nodes: [node(busId, 'Input', 128, mixed), node(probeId, 'Probe', 128)],
+        wires: [wire(busId, probeId)] });
+      pin(busId, mixed); pin(probeId, mixed);
+      const unchanged = await input(busId, mixed);
+      equal(Object.keys(unchanged.changes).length, 0, 'unchanged bus has no deltas');
       await checkBufferExamples({
         load, input, pin, step: () => send({ op: 'step' }), edit: circuit => send({ op: 'edit', circuit }),
       });

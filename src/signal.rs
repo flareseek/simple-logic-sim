@@ -47,19 +47,17 @@ impl Signal {
         Ok(signal)
     }
 
-    pub(crate) fn binary(self, width: u8) -> String {
-        (0..width)
-            .rev()
-            .map(|bit| {
-                let mask = 1 << bit;
-                match (self.known & mask != 0, self.bits & mask != 0) {
-                    (true, false) => '0',
-                    (true, true) => '1',
-                    (false, false) => 'X',
-                    (false, true) => 'Z',
-                }
-            })
-            .collect()
+    /// Append one ASCII digit per lane, most significant first.
+    pub(crate) fn write_binary(self, width: u8, value: &mut Vec<u8>) {
+        for bit in (0..width).rev() {
+            let mask = 1 << bit;
+            value.push(match (self.known & mask != 0, self.bits & mask != 0) {
+                (true, false) => b'0',
+                (true, true) => b'1',
+                (false, false) => b'X',
+                (false, true) => b'Z',
+            });
+        }
     }
 
     pub(crate) fn bit(self, bit: usize) -> Self {

@@ -2,7 +2,6 @@ use crate::circuit::{Circuit, ExtensionType, Kind};
 use crate::memory::{Sampling, StorageUpdate};
 use crate::signal::Signal;
 use serde::Serialize;
-use serde::ser::{SerializeMap, Serializer};
 use std::collections::HashMap;
 
 /// One checkpoint for Brent's cycle detection. Updating the distance on pin
@@ -395,10 +394,10 @@ impl Engine {
     }
 
     pub(crate) fn take_changes(&mut self) -> String {
-        let mut bytes = Vec::new();
-        let mut writer = serde_json::Serializer::new(&mut bytes);
-        let mut map = writer.serialize_map(Some(self.changes.len())).unwrap();
-        for i in self.changes.drain(..) {
+        // Even a single-bit output needs eight bytes for `"":["0"]`, plus its ID.
+        let mut bytes = Vec::with_capacity(2 + 8 * self.changes.len());
+        bytes.push(b'{');
+        for (index, i) in self.changes.drain(..).enumerate() {
             self.dirty[i] = false;
             let node = &self.circuit.nodes[i];
             // An observer reads the committed driver even when propagation pauses mid-cycle.
@@ -408,15 +407,23 @@ impl Engine {
             } else {
                 node.first
             };
-            let values: Vec<_> = self.levels[first..first + node.outputs()]
-                .iter()
-                .enumerate()
-                .map(|(pin, s)| s.binary(node.output_width(pin)))
-                .collect();
-            map.serialize_entry(&node.id, &values).unwrap();
+            if index != 0 {
+                bytes.push(b',');
+            }
+            serde_json::to_writer(&mut bytes, &node.id).unwrap();
+            bytes.extend_from_slice(b":[");
+            for pin in 0..node.outputs() {
+                if pin != 0 {
+                    bytes.push(b',');
+                }
+                bytes.push(b'"');
+                self.levels[first + pin].write_binary(node.output_width(pin), &mut bytes);
+                bytes.push(b'"');
+            }
+            bytes.push(b']');
         }
-        map.end().unwrap();
-        String::from_utf8(bytes).expect("serde_json emits UTF-8")
+        bytes.push(b'}');
+        String::from_utf8(bytes).expect("JSON IDs and ASCII signal digits are UTF-8")
     }
 }
 

@@ -1,5 +1,5 @@
 import init, { Simulator } from './pkg/logic_engine'
-import { MAX_STEP_EDGES, type Request, type Result } from './simulation'
+import { MAX_STEP_EDGES, type Request, type WorkerResult } from './simulation'
 
 type Progress = { status: 'running' | 'stable' | 'oscillating'; loopNodes: string[]; evaluated: number }
 let engine: Simulator | undefined
@@ -10,17 +10,22 @@ const STEP_BUDGET_MS = 8
 // chunks; the FIFO below prevents another operation from interleaving an edge.
 async function settle(sim: Simulator, metrics: { evaluated: number; computeMs: number }) {
   let progress: Progress
+  let yieldAt = performance.now() + STEP_BUDGET_MS
   do {
     const started = performance.now()
     progress = JSON.parse(sim.advance(8192))
-    metrics.computeMs += performance.now() - started
+    const finished = performance.now()
+    metrics.computeMs += finished - started
     metrics.evaluated += progress.evaluated
-    if (progress.status === 'running') await yieldWorker()
+    if (progress.status === 'running' && finished >= yieldAt) {
+      await yieldWorker()
+      yieldAt = performance.now() + STEP_BUDGET_MS
+    }
   } while (progress.status === 'running')
   return progress
 }
 
-async function handle(request: Request): Promise<Result> {
+async function handle(request: Request): Promise<WorkerResult> {
   const requested = request.op === 'step' ? (request.edges === undefined ? 1 : request.edges) : 0
   if (request.op === 'step' && (!Number.isInteger(requested) || requested < 1 || requested > MAX_STEP_EDGES))
     throw Error(`Clock edges must be an integer from 1 to ${MAX_STEP_EDGES}.`)
@@ -31,8 +36,8 @@ async function handle(request: Request): Promise<Result> {
   let edgesAdvanced = 0
   try {
     let start = performance.now()
-    if (request.op === 'load') candidate = new Simulator(JSON.stringify(request.circuit))
-    if (request.op === 'edit' && engine) candidate = engine.edited(JSON.stringify(request.circuit))
+    if (request.op === 'load') candidate = new Simulator(request.circuitJson)
+    if (request.op === 'edit' && engine) candidate = engine.edited(request.circuitJson)
     const sim = candidate ?? engine
     if (!sim) throw Error('Load a circuit first.')
     if (request.op === 'input') sim.set_input(request.node, request.value)
@@ -48,7 +53,7 @@ async function handle(request: Request): Promise<Result> {
       if (performance.now() >= deadline) break
     }
     start = performance.now()
-    const changes: Record<string, string[]> = JSON.parse(sim.take_changes())
+    const changesJson = sim.take_changes()
     metrics.computeMs += performance.now() - start
     if (candidate) {
       engine?.free()
@@ -57,8 +62,8 @@ async function handle(request: Request): Promise<Result> {
     }
     return {
       id: request.id,
-      status: progress.status as Result['status'],
-      changes,
+      status: progress.status as WorkerResult['status'],
+      changesJson,
       loopNodes: progress.loopNodes,
       ...metrics,
       edgesAdvanced,
@@ -77,13 +82,13 @@ self.onmessage = ({ data }: MessageEvent<Request>) => {
       self.postMessage({
         id: data.id,
         status: 'error',
-        changes: {},
+        changesJson: '{}',
         loopNodes: [],
         evaluated: 0,
         computeMs: 0,
         edgesAdvanced: 0,
         error: error instanceof Error ? error.message : String(error),
-      } satisfies Result)
+      } satisfies WorkerResult)
     }
   })
 }

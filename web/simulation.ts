@@ -6,7 +6,16 @@ export type Operation =
   | { op: 'load' | 'edit'; circuit: Netlist }
   | { op: 'input'; node: string; value: string }
   | { op: 'step'; edges?: number }
-export type Request = Operation & { id: number }
+export type Request = { id: number } & (
+  | { op: 'load' | 'edit'; circuitJson: string }
+  | Exclude<Operation, { circuit: Netlist }>
+)
+
+export function encodeRequest(id: number, operation: Operation): Request {
+  if ('circuit' in operation) return { id, op: operation.op, circuitJson: JSON.stringify(operation.circuit) }
+  return { id, ...operation }
+}
+
 export interface Result {
   id: number
   status: 'stable' | 'oscillating' | 'error'
@@ -19,15 +28,23 @@ export interface Result {
   error?: string
 }
 
+// The WASM engine already emits JSON. Keep it serialized during the Worker
+// handoff so the browser doesn't clone an array for every changed component.
+export type WorkerResult = Omit<Result, 'changes'> & { changesJson: string }
+
+export function decodeResult({ changesJson, ...result }: WorkerResult): Result {
+  return { ...result, changes: JSON.parse(changesJson) }
+}
+
 export class Simulation {
   private worker?: Worker
   private nextId = 0
-  private pending = new Map<number, { resolve: (r: Result) => void; reject: (e: Error) => void }>()
+  private pending = new Map<number, { resolve: (r: WorkerResult) => void; reject: (e: Error) => void }>()
   constructor(private onFailure: (error: Error) => void) {}
 
   private startWorker() {
     const worker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' })
-    worker.onmessage = ({ data }: MessageEvent<Result>) => {
+    worker.onmessage = ({ data }: MessageEvent<WorkerResult>) => {
       const callback = this.pending.get(data.id)
       if (!callback) return
       this.pending.delete(data.id)
@@ -47,14 +64,14 @@ export class Simulation {
     return worker
   }
   send(operation: Operation): Promise<Result> {
-    return new Promise((resolve, reject) => {
+    return new Promise<WorkerResult>((resolve, reject) => {
       if (!this.worker) {
         if (operation.op !== 'load') throw Error('Restart the simulation to continue.')
         this.worker = this.startWorker()
       }
       const id = ++this.nextId
-      this.worker.postMessage({ id, ...operation })
+      this.worker.postMessage(encodeRequest(id, operation))
       this.pending.set(id, { resolve, reject })
-    })
+    }).then(decodeResult)
   }
 }

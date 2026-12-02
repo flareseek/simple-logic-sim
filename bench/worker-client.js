@@ -1,4 +1,5 @@
 import SimulationWorker from '../web/worker.ts?worker';
+import { decodeResult, encodeRequest } from '../web/simulation';
 
 // One outstanding command at a time, as in a stepped simulation.
 export function openSimulator() {
@@ -28,8 +29,8 @@ export function openSimulator() {
         reject(fatalError);
         resolve = reject = undefined;
       }, 120_000);
-      worker.postMessage({ ...command, id: ++id });
-      return reply;
+      worker.postMessage(encodeRequest(++id, command));
+      return reply.then(decodeResult);
     },
     close() { clearTimeout(timeout); worker.terminate(); },
   };
