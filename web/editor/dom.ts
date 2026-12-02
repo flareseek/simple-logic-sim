@@ -6,3 +6,8 @@ export function isImeKey(event: KeyboardEvent) {
   // The final key can still carry the IME key code after compositionend.
   return event.isComposing || event.keyCode === 229
 }
+
+export function isDeleteShortcut(event: KeyboardEvent) {
+  return (event.key === 'Delete' || event.key === 'Backspace') &&
+    !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey
+}

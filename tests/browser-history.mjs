@@ -3,7 +3,7 @@ import { withBrowser } from './browser-session.mjs';
 import { workbench } from './workbench.mjs';
 
 await withBrowser(async (page, _version, origin) => {
-  const { save: saved, uploadCircuit } = workbench(page);
+  const { click, save: saved, uploadCircuit } = workbench(page);
   await page.setViewportSize({ width: 1600, height: 940 });
   await page.goto(origin + '/?example=d-latch');
   const el = selector => page.locator(selector);
@@ -21,9 +21,9 @@ await withBrowser(async (page, _version, origin) => {
   await el('#component-value').fill('0');
   assert(await undo.isEnabled(), 'the first inspector draft can be undone with one toolbar activation');
   await undo.click();
-  await page.waitForFunction(() => !document.querySelector('#redo').disabled);
-  assert.equal(await el('#component-value').inputValue(), '1');
-  assert(await undo.isDisabled());
+  // Redo is available as soon as Undo is queued. The input changes when the Worker replies.
+  await page.waitForFunction(() => document.querySelector('#component-value').value === '1');
+  assert(await undo.isDisabled() && await redo.isEnabled());
   await el('#component-value').fill('0b1');
   await el('#component-value').press('Enter');
   assert(await undo.isDisabled() && await redo.isEnabled(), 'a different spelling of the current value keeps history intact');
@@ -197,6 +197,34 @@ await withBrowser(async (page, _version, origin) => {
   await page.reload();
   await signal('d', '1');
   assert.equal(prompts, afterSave, 'a saved circuit can be reloaded without a discard prompt');
+
+  const netLabel = 'Address\r\nBus';
+  const linked = { version: 1, name: 'Imported tunnel labels', nodes: [
+    { id: 'i', kind: 'Input', x: 0, y: 0, width: 1, value: '1', label: 'I' },
+    { id: 't', kind: 'Tunnel', x: 200, y: 0, width: 1, label: netLabel },
+    { id: 'u', kind: 'Tunnel', x: 0, y: 120, width: 1, label: netLabel },
+    { id: 'p', kind: 'Probe', x: 200, y: 120, width: 1, label: 'P' },
+  ], wires: [
+    { from: { node: 'i', pin: 0 }, to: { node: 't', pin: 0 }, points: [] },
+    { from: { node: 'u', pin: 0 }, to: { node: 'p', pin: 0 }, points: [] },
+  ] };
+  await uploadCircuit(linked, 'tunnels.json');
+  await signal('p', '1');
+  await click(200, 0);
+  const tunnelLabel = el('#component-label');
+  assert.equal(await tunnelLabel.inputValue(), 'AddressBus');
+  await tunnelLabel.press('End');
+  await tunnelLabel.pressSequentially('x');
+  await tunnelLabel.press('Backspace');
+  assert(await undo.isDisabled(), 'restoring the displayed label leaves the circuit clean');
+  await tunnelLabel.press('Tab');
+  assert.deepEqual(await saved(), linked, 'abandoning a label edit preserves the exact tunnel connection');
+  await signal('p', '1');
+  await field('#component-label', 'Other bus');
+  await signal('p', 'Z');
+  await undo.click();
+  await signal('p', '1');
+  assert.deepEqual(await saved(), linked);
 
   await page.goto(origin + '/?example=d-flip-flop');
   await page.getByTitle('Inspect D', {exact: true}).click();

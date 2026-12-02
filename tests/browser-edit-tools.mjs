@@ -64,6 +64,22 @@ await withBrowser(async (page, _version, origin) => {
   const repeated = (await save()).nodes.slice(2);
   assert.deepEqual(repeated.map(({ x, y }) => [x, y]), pasted.nodes.map(n => [n.x + 48, n.y + 72]),
     'subsequent on-screen pastes continue from the previous group');
+  const limit = Number.MAX_SAFE_INTEGER;
+  // At this fractional anchor a nominal 48-unit step rounds up to 48.5 and pushes the bend outside.
+  const edgeCircuit = { ...doc, name: 'Upper grid limit',
+    nodes: doc.nodes.map((n, i) => ({ ...n, x: (2 ** 52 - 0.5) + i * 432, y: limit })),
+    wires: [{ ...doc.wires[0], points: [{ x: limit - 48, y: limit - 144 }] }] };
+  await open(edgeCircuit);
+  await canvas.focus();
+  await page.keyboard.press(mod + '+a');
+  await page.keyboard.press(mod + '+c');
+  await page.keyboard.press(mod + '+v');
+  const edgePaste = await save();
+  assert.equal(edgePaste.nodes.length, 4, 'keyboard paste keeps components and saved bends within the editable grid');
+  const offsetX = edgePaste.nodes[2].x - edgeCircuit.nodes[0].x;
+  const offsetY = edgePaste.nodes[2].y - edgeCircuit.nodes[0].y;
+  assert(offsetX < 0 || offsetY < 0, 'the copy is offset even at the upper grid corner');
+  assert.deepEqual(edgePaste.wires[1].points, [{ x: limit - 48 + offsetX, y: limit - 144 + offsetY }]);
   const leftEdge = -Number.MAX_SAFE_INTEGER;
   await open({ ...doc, name: 'Grid limit', nodes: doc.nodes.map((n, i) => ({ ...n, x: leftEdge + i * 432 })),
     wires: [{ ...doc.wires[0], points: [{ x: leftEdge + 120, y: 192 }] }] });

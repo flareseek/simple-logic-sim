@@ -457,6 +457,10 @@ await withBrowser(async (page, _version, origin) => {
     doc.wires.unshift({ from: { node: 'b', pin: 0 }, to: { node: 'v', pin: 0 }, points: [] })
     refresh()
   })
+  for (const chord of ['Control+Backspace', 'Meta+Delete', 'Alt+Delete', 'Shift+Delete']) {
+    await page.keyboard.press(chord)
+    assert.equal(await latest('delete'), undefined, chord + ' must keep the selected wire intact')
+  }
   await page.keyboard.press('Delete')
   assert.equal((await latest('delete'))?.index, 1)
 

@@ -129,3 +129,36 @@ Drag timings cover synchronous pointer handling and canvas drawing. Each of thre
 Memory timings cover text conversion in the model. Each workload used three warm-ups and 15 alternating measurement pairs, with the formatted text and parsed words checked for equality. When one quarter of the words included an unknown bit, formatting took 44.6 → 14.2 ms and parsing took 46.3 → 22.9 ms.
 
 All six standard NOT-chain workloads matched their signal and evaluation oracles. Across three paired runs, the 100,000-gate dense case took 46.6 → 57.4 ms from clock edge to frame. A follow-up alternated both builds ten times in one Chromium process. Its dense edge-to-frame medians were 46.2 → 44.7 ms, with individual run means spanning 40–69 ms. Dense preparation took 384.2 → 396.5 ms in that follow-up. The 1,000-gate sparse case averaged 16.6 ms to frame in both builds.
+
+## Shifts, memory resizing and canvas redraws
+
+These measurements compare individual changes against `109add3` on an Apple M3 Pro using Node 24.19.0 and headless Chromium 149.0.7827.55. Each row gives the median across three paired runs.
+
+| Operation | Workload | Before (ms) | After (ms) |
+| --- | --- | ---: | ---: |
+| Propagate an input change until stable in release WASM | 4,096 128-bit shifters, one bit set in the data, all seven distance bits unknown | 6.20 | 0.58 |
+| Same propagation with mixed X/Z data | Same shifters and unknown distance | 3.72 | 0.45 |
+| Increase RAM/ROM address width from 16 to 18 bits | 32,768 stored 128-bit words, one quarter containing X | 18.92 | 5.07 |
+| Widen memory words from 64 to 128 bits | Same number of stored words | 25.48 | 10.03 |
+| Redraw a 1024 × 640 canvas at device pixel ratio 1 | Four connected input, NOT, buffer and probe chains | 0.89 | 0.16 |
+| Step a settled combinational circuit | 512 NOT gates, from Step activation to the updated edge counter | 5.75 | 0.05 |
+
+Shifter runs used six warm-ups and 25 measured input transitions. Across five shift modes and widths up to 128 bits, 7,680 outputs matched the previous WASM. A fully known distance with mixed X/Z data took 0.20 → 0.21 ms. Memory runs used four warm-ups and 17 alternating samples. Narrowing populated words from 128 to 65 bits took 19.86 → 14.56 ms.
+
+Canvas runs used three warm-up batches and nine measured batches of 24 signal updates, with one bitmap snapshot per batch. Pixels matched across 40 combinations of zoom, pan and device pixel ratio. The Step timings are the mean of 25 activations per run after five warm-ups. Across those 25 steps the edge counter advanced, the canvas pixels stayed identical, and redraws fell from 25 to zero. Changing an input afterward updated the probe.
+
+The combined changes passed the six standard NOT-chain workloads in three alternating pairs of runs. With 100,000 gates the sparse edge-to-frame median went from 5.1 to 3.1 ms and the dense median from 46.6 to 44.1 ms. Preparing these circuits took 354.8 → 360.2 ms and 324.4 → 336.2 ms respectively. Both 1,000-gate workloads measured 16.6 ms per edge before and after.
+
+Ten further alternating pairs of the 100,000-gate dense case in one Chromium process measured 43.4 → 41.4 ms from edge to frame. Preparation measured 345.4 → 331.6 ms in this series, with overlapping ranges of 321–399 ms before and 311–375 ms after.
+
+## Wide bus pin validation
+
+The fixture connected each pin of 256 pairs of 128-bit splitters and joiners, for 32,768 wires. The validator now checks an individual bit pin against the bus width directly. The table gives median times in Node 24.19.0 on an Apple M3 Pro, across three runs with five warm-ups and 15 alternating samples per version in each run.
+
+| Wire order | Validate document (ms) | Prepare document for the editor (ms) |
+| --- | ---: | ---: |
+| Connect pin 0 on every pair, then pin 1 on every pair, and so on | 13.18 → 2.23 | 26.28 → 14.25 |
+| Connect all 128 pins on each pair before moving to the next | 2.76 → 2.26 | 14.13 → 14.20 |
+| Control circuit with 8,192 one-bit NOT gates in a chain | 1.59 → 1.72 | 4.26 → 4.26 |
+
+Each comparison checked the validated document, compiled engine circuit and wire-source map for equality.

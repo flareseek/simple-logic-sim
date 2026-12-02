@@ -115,9 +115,13 @@ impl Node {
                 0..(bit + 1).min(width)
             }
             (Kind::Absolute, _) if bit == 0 => 0..1,
-            (Kind::Shifter, _) if pin == 0 => match self.shift_type {
-                ShiftType::LogicalLeft => 0..bit + 1,
-                ShiftType::LogicalRight | ShiftType::ArithmeticRight => bit..width,
+            (Kind::Shifter, _) => match (pin, self.shift_type) {
+                (0, ShiftType::LogicalLeft) => 0..bit + 1,
+                (0, ShiftType::LogicalRight | ShiftType::ArithmeticRight) => bit..width,
+                // The sign of an arithmetic right shift and the sole bit of a
+                // one-bit rotation are copied at every possible distance.
+                (1, ShiftType::ArithmeticRight) if bit + 1 == usize::from(self.width) => 0..0,
+                (1, ShiftType::RotateLeft | ShiftType::RotateRight) if self.width == 1 => 0..0,
                 _ => 0..width,
             },
             _ => 0..width,

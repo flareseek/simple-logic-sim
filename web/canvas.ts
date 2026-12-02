@@ -1,5 +1,6 @@
-import type { Kind, Endpoint, WireSource, WireTarget, Point, CircuitDocument, Component } from './model'
-import { componentScale, defaultComponentProperties, isArithmetic, samePin, sameWireEndpoints, MIN_SIZE_PERCENT, MAX_SIZE_PERCENT } from './model'
+import type { Kind, Endpoint, Wire, WireSource, WireTarget, Point, CircuitDocument, Component } from './model'
+import { componentScale, defaultComponentProperties, isArithmetic, rebasePoint, samePin, sameWireEndpoints, MIN_SIZE_PERCENT, MAX_SIZE_PERCENT } from './model'
+import { isDeleteShortcut } from './editor/dom'
 import {
   GRID,
   LED_PIN_SIDE,
@@ -27,7 +28,7 @@ import {
 import { autoBranch, autoRoute, betweenTaps, fromPin, joinBranch, toPin, toWaypoint } from './wire-routing'
 import { drawNode, drawWire, hitsNodeLabel, ledColor, signalColor } from './canvas-symbols'
 import {
-  CanvasLayout, bodyBounds, endpoint, inBox, intersects, lineBounds, routingBounds, signalKey,
+  CanvasLayout, bodyBounds, endpoint, inBox, includeBounds, intersects, lineBounds, routingBounds, signalKey,
   type Line, type Placed, type Trace,
 } from './canvas-layout'
 
@@ -314,23 +315,40 @@ export class CircuitCanvas {
     this.zoomAt(this.scale * factor, { x: this.width / 2, y: this.height / 2 })
   }
 
-  keyboardPasteAnchor(nodes: readonly Point[], origin: Point, lastPaste: Point): Point {
-    const next = { x: lastPaste.x + 4 * GRID, y: lastPaste.y + 6 * GRID }
+  keyboardPasteAnchor(nodes: readonly Point[], wires: readonly Wire[], origin: Point, lastPaste: Point): Point {
+    const step = { x: 4 * GRID, y: 6 * GRID }
+    let target = { x: lastPaste.x + step.x, y: lastPaste.y + step.y }
     const leftTop = this.world({ x: 0, y: 0 })
     const rightBottom = this.world({ x: this.width, y: this.height })
-    let width = 0, height = 0
-    for (const node of nodes) {
-      const dx = node.x - origin.x, dy = node.y - origin.y
-      const x = next.x + dx, y = next.y + dy
-      if (x >= leftTop.x && x <= rightBottom.x && y >= leftTop.y && y <= rightBottom.y) return next
-      width = Math.max(width, dx)
-      height = Math.max(height, dy)
+    const viewport = { left: leftTop.x, top: leftTop.y, right: rightBottom.x, bottom: rightBottom.y }
+    const bounds = lineBounds(nodes)
+    if (!nodes.some(node => inBox(rebasePoint(node, origin, target), viewport))) {
+      // Center a group that fits. For a very large group, keep a real component in view.
+      const center = this.world({ x: this.width / 2, y: this.height / 2 })
+      const width = bounds.right - bounds.left, height = bounds.bottom - bounds.top
+      const dx = width <= viewport.right - viewport.left ? width / 2 : nodes[0].x - origin.x
+      const dy = height <= viewport.bottom - viewport.top ? height / 2 : nodes[0].y - origin.y
+      target = { x: snap(center.x - dx), y: snap(center.y - dy) }
     }
-    // Center a group that fits. For a very large group, keep a real component in view.
-    const center = this.world({ x: this.width / 2, y: this.height / 2 })
-    const dx = width <= rightBottom.x - leftTop.x ? width / 2 : nodes[0].x - origin.x
-    const dy = height <= rightBottom.y - leftTop.y ? height / 2 : nodes[0].y - origin.y
-    return { x: snap(center.x - dx), y: snap(center.y - dy) }
+    // Saved bends can extend beyond the components. Leave room for the entire copy.
+    for (const wire of wires) includeBounds(bounds, lineBounds(wire.points))
+    const limit = Number.MAX_SAFE_INTEGER
+    const excess = (low: number, high: number) => low < -limit ? low + limit : Math.max(0, high - limit)
+    const overflow = (anchor: Point) => {
+      const low = rebasePoint({ x: bounds.left, y: bounds.top }, origin, anchor)
+      const high = rebasePoint({ x: bounds.right, y: bounds.bottom }, origin, anchor)
+      return { x: excess(low.x, high.x), y: excess(low.y, high.y) }
+    }
+    const outside = overflow(target)
+    if (outside.x || outside.y) {
+      target.x -= outside.x + Math.sign(outside.x) * step.x
+      target.y -= outside.y + Math.sign(outside.y) * step.y
+      // A group spanning the grid may have no room for an inward step on one axis.
+      const remaining = overflow(target)
+      if (remaining.x) target.x = lastPaste.x
+      if (remaining.y) target.y = lastPaste.y
+    }
+    return target
   }
 
   fit() {
@@ -882,7 +900,7 @@ export class CircuitCanvas {
       this.callbacks.message('')
       return
     }
-    if ((e.key === 'Delete' || e.key === 'Backspace') && this.deleteSelectedWire()) {
+    if (isDeleteShortcut(e) && this.deleteSelectedWire()) {
       e.preventDefault()
       e.stopPropagation()
     }
@@ -1155,10 +1173,21 @@ export class CircuitCanvas {
     while (step < 10) step *= 2
     const offset = (v: number) => ((v % step) + step) % step
     ctx.fillStyle = '#c7cdc4'
-    for (let x = offset(this.origin.x); x < this.width; x += step) {
-      for (let y = offset(this.origin.y); y < this.height; y += step)
-        ctx.fillRect(Math.floor(x), Math.floor(y), 1, 1)
+    // A path and fillRect have different edge coverage at fractional device pixel ratios.
+    if (!Number.isInteger(this.dpr)) {
+      for (let x = offset(this.origin.x); x < this.width; x += step)
+        for (let y = offset(this.origin.y); y < this.height; y += step)
+          ctx.fillRect(Math.floor(x), Math.floor(y), 1, 1)
+      return
     }
+    const row = new Path2D()
+    for (let x = offset(this.origin.x); x < this.width; x += step)
+      row.rect(Math.floor(x), 0, 1, 1)
+    for (let y = offset(this.origin.y); y < this.height; y += step) {
+      ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, Math.floor(y) * this.dpr)
+      ctx.fill(row)
+    }
+    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0)
   }
 
   private viewportPoint({ x, y }: Point): Point {

@@ -9,7 +9,9 @@ export function downloadCircuit(circuit: CircuitDocument) {
   link.href = URL.createObjectURL(
     new Blob([JSON.stringify(circuit, null, 2)], { type: 'application/json' }),
   )
-  const name = circuit.name.match(/[\p{L}\p{N}]+\p{M}*|[_. -]+/gu)?.join('').trim()
+  // Keep logic operators such as + and ⊕ distinct in the suggested filename.
+  const name = circuit.name.replace(/[<>:"/\\|?*\p{Cc}\p{Bidi_Control}\u2028\u2029]/gu, '')
+    .trim().replace(/^[.\s]+/u, '')
   link.download = (name || 'circuit') + '.logic.json'
   link.click()
   setTimeout(() => URL.revokeObjectURL(link.href), 1000)

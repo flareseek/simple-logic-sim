@@ -1,5 +1,6 @@
 import type { Point } from './model'
 import { icon } from './icons'
+import { isDeleteShortcut } from './editor/dom'
 
 export interface MenuAction {
   label: string
@@ -71,7 +72,7 @@ menu.onkeydown = event => {
   } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
     const step = event.key === 'ArrowDown' ? 1 : -1
     buttons[(index + step + buttons.length) % buttons.length]?.focus()
-  } else if (event.key === 'Delete' || event.key === 'Backspace') {
+  } else if (isDeleteShortcut(event)) {
     menu.querySelector<HTMLButtonElement>('[aria-label="Delete"],[aria-label="Delete wire"]')?.click()
   } else if (event.key === 'Home') buttons[0]?.focus()
   else if (event.key === 'End') buttons.at(-1)?.focus()

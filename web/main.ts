@@ -12,7 +12,7 @@ import type { Component, CircuitDocument, Endpoint, Kind, Point } from './model'
 import { Simulation, type Result } from './simulation'
 
 import { DocumentCommands } from './editor/commands'
-import { el } from './editor/dom'
+import { el, isDeleteShortcut } from './editor/dom'
 import { bindFileControls, downloadCircuit } from './editor/files'
 import { ComponentInspector } from './editor/inspector'
 import { bindDrawers, renderPalette, setDrawer } from './editor/palette'
@@ -355,13 +355,15 @@ function editMemory(id: string) {
 }
 
 function applyResult(result: Result) {
-  monitor.update(result.changes)
-  displaySimulation(result)
+  const signalsChanged = monitor.update(result.changes)
+  // Clearing an oscillation highlight also repaints the board, even with no signal delta.
+  const hasHighlights = Boolean(result.loopNodes.length || playback.result?.loopNodes.length)
+  displaySimulation(result, signalsChanged || hasHighlights)
 }
 
-function displaySimulation(result: Result) {
+function displaySimulation(result: Result, redraw = true) {
   playback.accept(result)
-  view.setValues(monitor.values, result.loopNodes)
+  if (redraw) view.setValues(monitor.values, result.loopNodes)
   playback.render()
   if (result.status === 'oscillating') notice(el('engine-status').title, true)
 }
@@ -578,6 +580,14 @@ window.addEventListener('keydown', (event) => {
     }
     return
   }
+  if (isDeleteShortcut(event)) {
+    if (view.deleteSelectedWire()) event.preventDefault()
+    else if (mayHaveSelection) {
+      event.preventDefault()
+      removeNodes()
+    }
+    return
+  }
   switch (key) {
     case 'r':
       if (mayHaveSelection) {
@@ -609,13 +619,6 @@ window.addEventListener('keydown', (event) => {
         notice('')
       } else chooseTool('select')
       break
-    case 'delete':
-    case 'backspace':
-      if (view.deleteSelectedWire()) event.preventDefault()
-      else if (mayHaveSelection) {
-        event.preventDefault()
-        removeNodes()
-      }
   }
 })
 
@@ -662,7 +665,7 @@ function pasteSelection(at?: Point) {
     const contents = clipboard
     if (!contents) return
     const copies = new Map(contents.nodes.map(node => [node.id, newComponentId()]))
-    const target = at ?? view.keyboardPasteAnchor(contents.nodes, contents.origin, contents.lastPaste)
+    const target = at ?? view.keyboardPasteAnchor(contents.nodes, contents.wires, contents.origin, contents.lastPaste)
     const labels = existingLabels()
     const nextSuffix = new Map<string, number>()
     const place = (point: Point) => rebasePoint(point, contents.origin, target)

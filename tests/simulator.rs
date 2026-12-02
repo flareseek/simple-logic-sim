@@ -4250,6 +4250,96 @@ fn arithmetic_feedback_follows_the_high_operand_bit_to_the_one_bit_carry() {
 }
 
 #[test]
+fn feeding_a_shifted_sign_back_to_the_distance_preserves_the_stored_sign() {
+    let mut nodes = vec![
+        input("force", "1111"),
+        input("zero", "0"),
+        node("q", "OR", 4),
+        json!({"id":"shift","kind":"Shifter","width":4,"shiftType":"arithmetic-right"}),
+        node("split", "Splitter", 4),
+        node("dist", "Joiner", 2),
+    ];
+    let mut wires = vec![
+        wire("force", 0, "q", 0),
+        wire("shift", 0, "q", 1),
+        wire("q", 0, "shift", 0),
+        wire("dist", 0, "shift", 1),
+        wire("shift", 0, "split", 0),
+        wire("zero", 0, "dist", 0),
+        wire("zero", 0, "dist", 1),
+    ];
+    let mut run = Run::new(nodes.clone(), wires.clone());
+    run.settle(1);
+    run.set("force", "0000");
+    run.settle(1);
+    assert_eq!(run.value("q"), "1111");
+
+    nodes[0]["value"] = json!("0000");
+    wires[5] = wire("split", 3, "dist", 0);
+    run.sim = run
+        .sim
+        .edited(&json!({"nodes":nodes,"wires":wires}).to_string())
+        .unwrap();
+    assert_eq!(run.settle(1).0["status"], "stable");
+    assert_eq!(run.value("q"), "1111");
+    assert_eq!(run.value("dist"), "01");
+}
+
+#[test]
+fn shift_distance_feedback_does_not_make_the_sign_an_oscillator() {
+    let mut wires = vec![
+        wire("en", 0, "ring", 0),
+        wire("ring", 0, "ring", 1),
+        wire("ring", 0, "data", 3),
+        wire("data", 0, "shift", 0),
+        wire("dist", 0, "shift", 1),
+        wire("shift", 0, "split", 0),
+        wire("split", 3, "dist", 0),
+        wire("zero", 0, "dist", 1),
+    ];
+    for bit in 0..3 {
+        wires.push(wire("zero", 0, "data", bit));
+    }
+    let mut run = Run::new(
+        vec![
+            input("en", "0"),
+            input("zero", "0"),
+            node("ring", "NAND", 1),
+            node("data", "Joiner", 4),
+            json!({"id":"shift","kind":"Shifter","width":4,"shiftType":"arithmetic-right"}),
+            node("split", "Splitter", 4),
+            node("dist", "Joiner", 2),
+        ],
+        wires,
+    );
+    run.settle(1);
+    run.set("en", "1");
+    assert_eq!(run.settle(1).0["loopNodes"], json!(["ring"]));
+}
+
+#[test]
+fn rotating_one_bit_cannot_oscillate_through_the_distance_pin() {
+    for mode in ["rotate-left", "rotate-right"] {
+        let mut run = Run::new(
+            vec![
+                input("en", "0"),
+                node("ring", "NAND", 1),
+                json!({"id":"shift","kind":"Shifter","width":1,"shiftType":mode}),
+            ],
+            vec![
+                wire("en", 0, "ring", 0),
+                wire("ring", 0, "ring", 1),
+                wire("ring", 0, "shift", 0),
+                wire("shift", 0, "shift", 1),
+            ],
+        );
+        run.settle(1);
+        run.set("en", "1");
+        assert_eq!(run.settle(1).0["loopNodes"], json!(["ring"]), "{mode}");
+    }
+}
+
+#[test]
 fn steady_shift_distance_excludes_unrouted_bits_from_oscillation() {
     let mut run = Run::new(
         vec![

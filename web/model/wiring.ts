@@ -1,5 +1,5 @@
 import {
-  nodesById, pinWidths, type CircuitDocument, type Component, type Endpoint, type PinSide, type Point,
+  hasBusBitPins, nodesById, pinWidths, type CircuitDocument, type Component, type Endpoint, type PinSide, type Point,
   type Wire, type WireSource, type WireTarget,
 } from './components.ts'
 import { readPoint, isRecord } from './validation.ts'
@@ -26,10 +26,11 @@ export function terminalKey(e: Endpoint, side: PinSide): string {
 }
 
 function pinWidthLookup(side: 'from' | 'to') {
-  // Consecutive wires can visit every pin of the same wide splitter or joiner.
   let last: Component | undefined
   let widths: number[] = []
   return (node: Component, at: Endpoint) => {
+    // Look up a single bus bit without expanding all its siblings into an array.
+    if (hasBusBitPins(node.kind, side) && Number.isInteger(at.pin) && at.pin >= 0 && at.pin < node.width) return 1
     if (node !== last) {
       widths = pinWidths(node, side)
       last = node

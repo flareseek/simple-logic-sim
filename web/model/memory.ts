@@ -2,17 +2,26 @@ import { hasMemoryContents, MEMORY_DEFAULTS, type Component, type MemoryContents
 import { checkAddressBits, checkDataWidth, isRecord } from './validation.ts'
 import { normalizeValue } from './values.ts'
 
-export function checkedContents(raw: unknown, width: number, addressBits: number): MemoryContents {
+type WordMode = 'validate' | 'resize'
+
+function checkedWord(raw: unknown, address: string, width: number, mode: WordMode): string {
+  if (typeof raw === 'string' && raw.length === width && /^[01X]+$/.test(raw)) return raw
+  if (mode === 'resize') {
+    const word = normalizeValue('0b' + raw, width)
+    if (!word.includes('Z')) return word
+  }
+  throw Error(`The word at address ${address} must contain exactly ${width} binary digits (0, 1, X).`)
+}
+
+export function checkedContents(raw: unknown, width: number, addressBits: number, mode: WordMode = 'validate'): MemoryContents {
   if (!isRecord(raw)) throw Error('Memory contents must be an object mapping decimal addresses to binary words.')
   const contents: MemoryContents = {}
   const capacity = 2 ** addressBits
   const zero = '0'.repeat(width)
   for (const address of Object.keys(raw)) {
-    const word = raw[address]
     if (!/^(0|[1-9][0-9]*)$/.test(address) || Number(address) >= capacity)
       throw Error(`Invalid memory address “${address}” for ${addressBits} address bits.`)
-    if (typeof word !== 'string' || word.length !== width || !/^[01X]+$/.test(word))
-      throw Error(`The word at address ${address} must contain exactly ${width} binary digits (0, 1, X).`)
+    const word = checkedWord(raw[address], address, width, mode)
     if (word !== zero) contents[address] = word
   }
   return contents
@@ -78,10 +87,6 @@ export function resizeMemory(node: Component, width: number, addressBits: number
   if (!hasMemoryContents(node.kind)) throw Error('Memory dimensions apply only to RAM and ROM.')
   if (width === node.width && addressBits === (node.addressBits ?? MEMORY_DEFAULTS.addressBits)) return node
   const resized = { ...node, width, addressBits }
-  if (node.contents) {
-    const words = Object.entries(node.contents).map(([address, word]) =>
-      [address, normalizeValue('0b' + word, width)])
-    resized.contents = checkedContents(Object.fromEntries(words), width, addressBits)
-  }
+  if (node.contents) resized.contents = checkedContents(node.contents, width, addressBits, 'resize')
   return resized
 }

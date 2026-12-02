@@ -117,16 +117,31 @@ fn absolute(a: Signal, width: u8) -> Signal {
     nonnegative.consensus(negate(negative, width))
 }
 
+fn uncertain_bits(inputs: [Signal; 3], mask: u128) -> u32 {
+    inputs.iter().map(|s| (mask & !s.known).count_ones()).sum()
+}
+
 fn multiply(a: Signal, b: Signal, carry: Signal, width: u8) -> (Signal, Signal) {
     let mask = Signal::width_mask(width);
-    if a.known == mask && b.known == mask && carry.known == mask {
-        let (low, high) = a.bits.carrying_mul(b.bits, carry.bits);
+    let product = |a: u128, b: u128, carry: u128| {
+        let (low, high) = a.carrying_mul(b, carry);
         let upper = if width == 128 {
             high
         } else {
             (high << (128 - width)) | (low >> width)
         };
-        return (word(low, mask), word(upper, mask));
+        (word(low, mask), word(upper, mask))
+    };
+    if a.known == mask && b.known == mask && carry.known == mask {
+        return product(a.bits, b.bits, carry.bits);
+    }
+    // One uncertain input has just two possible products. Its contributions
+    // to different partial-product rows must change together.
+    if uncertain_bits([a, b, carry], mask) == 1 {
+        let max = |s: Signal| mask & !s.zeros();
+        let (low, high) = product(a.ones(), b.ones(), carry.ones());
+        let (other_low, other_high) = product(max(a), max(b), max(carry));
+        return (low.consensus(other_low), high.consensus(other_high));
     }
 
     let a = a.logic_value();
@@ -234,10 +249,7 @@ fn divide(low: Signal, divisor: Signal, upper: Signal, width: u8) -> (Signal, Si
         )
     };
     let possible_remainders = remainder_range(0, max_d - 1);
-    let unknown_bits = [low, divisor, upper]
-        .iter()
-        .map(|s| (mask & !s.known).count_ones())
-        .sum::<u32>();
+    let unknown_bits = uncertain_bits([low, divisor, upper], mask);
     // These are the upper quotient words at the two extremes. A change can
     // wrap the low quotient word through zero, destroying its common prefix.
     if unknown_bits > 1 && min_upper / max_d != max_upper / min_d {
@@ -308,8 +320,10 @@ pub(crate) fn distance_width(width: u8) -> u8 {
 
 pub(crate) fn shift(a: Signal, distance: Signal, width: u8, mode: ShiftType) -> Signal {
     let mask = Signal::width_mask(width);
-    let source = a.logic_value();
-    let result = |distance: u32| {
+    let shifted = |source: Signal, distance: u32| {
+        if distance == 0 {
+            return source;
+        }
         let rotate = distance % u32::from(width);
         let transform = |v: u128| match mode {
             ShiftType::LogicalLeft => (v << distance) & mask,
@@ -326,19 +340,27 @@ pub(crate) fn shift(a: Signal, distance: Signal, width: u8, mode: ShiftType) -> 
             ShiftType::RotateLeft => ((v << rotate) | (v >> (u32::from(width) - rotate))) & mask,
             ShiftType::RotateRight => ((v >> rotate) | (v << (u32::from(width) - rotate))) & mask,
         };
-        let low = transform(source.bits);
-        let high = transform(mask & !source.zeros());
-        word(low, mask & !(low ^ high))
+        let unknown = mask & !source.known;
+        Signal {
+            bits: transform(source.bits),
+            // Shift the unknown lanes too. A zero-filled lane is known.
+            known: if unknown == 0 {
+                mask
+            } else {
+                mask & !transform(unknown)
+            },
+        }
     };
-    // The distance bus has at most seven bits for a 128-bit data input.
     let distance_mask = Signal::width_mask(distance_width(width));
-    let missing = (distance_mask & !distance.known) as u32;
     let base = (distance_mask & distance.ones()) as u32;
-    let mut out = result(base);
-    let mut subset = missing;
-    while subset != 0 && out.known != 0 {
-        out = out.consensus(result(base | subset));
-        subset = (subset - 1) & missing;
+    let mut out = shifted(a.logic_value(), base);
+    // A shift copies each output bit from one input or a constant, so it
+    // preserves bitwise consensus. Each uncertain control adds one optional shift.
+    let mut missing = (distance_mask & !distance.known) as u32;
+    while missing != 0 && out.known != 0 {
+        let step = 1 << missing.trailing_zeros();
+        out = out.consensus(shifted(out, step));
+        missing &= missing - 1;
     }
     out
 }
@@ -453,12 +475,63 @@ mod tests {
     }
 
     #[test]
+    fn uncertain_shift_distances_match_all_possible_known_distances() {
+        for width in [1, 3, 5, 8, 17, 65, 128] {
+            let control_width = distance_width(width);
+            let control_mask = Signal::width_mask(control_width);
+            let source = parse(&"1Z001X01".repeat(16)[..usize::from(width)]);
+            for mode in [
+                ShiftType::LogicalLeft,
+                ShiftType::LogicalRight,
+                ShiftType::ArithmeticRight,
+                ShiftType::RotateLeft,
+                ShiftType::RotateRight,
+            ] {
+                let known_shifts: Vec<_> = (0..=control_mask)
+                    .map(|d| shift(source, bits(d, control_width), width, mode))
+                    .collect();
+                for uncertain in 1..=control_mask {
+                    let known = control_mask ^ uncertain;
+                    let control = Signal {
+                        known,
+                        bits: 0x55 & control_mask, // Both X and Z represent an uncertain control.
+                    };
+                    let expected = (0..=control_mask)
+                        .filter(|d| d & known == control.ones())
+                        .map(|d| known_shifts[d as usize])
+                        .reduce(Signal::consensus)
+                        .unwrap();
+                    assert_eq!(shift(source, control, width, mode), expected);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn swapping_partial_factors_preserves_both_product_words() {
         let a = parse("11X");
         let b = parse("011");
         let expected = (parse("XXX"), parse("010"));
         for (left, right) in [(a, b), (b, a)] {
             assert_eq!(multiply(left, right, parse("000"), 3), expected);
+        }
+    }
+
+    #[test]
+    fn one_uncertain_product_input_preserves_agreement_across_partial_carries() {
+        for (a, b, carry, low, high) in [
+            // 1 or 3, times 3, gives 3 or 9.
+            ("00X1", "0011", "0000", "X0X1", "0000"),
+            // 3 * (1 or 9) + 5 gives 8 or 32.
+            ("0011", "Z001", "0101", "X000", "00X0"),
+            // 3 * 3 plus zero or one gives 9 or 10.
+            ("0011", "0011", "000Z", "10XX", "0000"),
+        ] {
+            assert_eq!(
+                multiply(parse(a), parse(b), parse(carry), 4),
+                (parse(low), parse(high)),
+                "{a} * {b} + {carry}"
+            );
         }
     }
 

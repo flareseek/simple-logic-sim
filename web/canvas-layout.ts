@@ -21,14 +21,14 @@ function emptyBounds(): Bounds {
   return { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity }
 }
 
-function includeBounds(area: Bounds, box: Bounds) {
+export function includeBounds(area: Bounds, box: Bounds) {
   area.left = Math.min(area.left, box.left)
   area.top = Math.min(area.top, box.top)
   area.right = Math.max(area.right, box.right)
   area.bottom = Math.max(area.bottom, box.bottom)
 }
 
-export function lineBounds(path: Point[]): Bounds {
+export function lineBounds(path: readonly Point[]): Bounds {
   const b = emptyBounds()
   for (const p of path) {
     b.left = Math.min(b.left, p.x)

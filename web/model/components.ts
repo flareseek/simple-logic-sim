@@ -167,8 +167,14 @@ export function componentScale(node: Component): number {
   return (node.sizePercent ?? 100) / 100
 }
 
+/** Splitter outputs and joiner inputs expose one pin per bit of the bus. */
+export function hasBusBitPins(kind: Kind, side: 'from' | 'to'): boolean {
+  return side === 'from' ? kind === 'Splitter' : kind === 'Joiner'
+}
+
 export function pinWidths(node: Component, side: 'from' | 'to'): number[] {
   const { kind, width } = node
+  if (hasBusBitPins(kind, side)) return Array(width).fill(1)
   switch (kind) {
     case 'Adder':
     case 'Subtractor': return side === 'to' ? [width, width, 1] : [width, 1]
@@ -194,7 +200,7 @@ export function pinWidths(node: Component, side: 'from' | 'to'): number[] {
   if (side === 'from') {
     if (kind === 'Flip-Flop') return [1, 1]
     if (kind === 'Output' || kind === 'LED' || kind === 'Probe') return []
-    return kind === 'Splitter' ? Array(width).fill(1) : [width]
+    return [width]
   }
   if (kind === 'Input' || kind === 'Clock') return []
   if (kind === 'Flip-Flop') return node.flipFlopType === 'jk' || node.flipFlopType === 'sr' ? [1, 1, 1, 1] : [1, 1, 1]
@@ -204,7 +210,6 @@ export function pinWidths(node: Component, side: 'from' | 'to'): number[] {
     return kind === 'RAM' ? [address, width, 1, 1] : [address]
   }
   if (kind === 'Transistor' || kind === 'Controlled Buffer') return [width, 1]
-  if (kind === 'Joiner') return Array(width).fill(1)
   if (kind === 'Bit Extender') {
     const dataWidth = node.inputWidth ?? BIT_EXTENDER_DEFAULTS.inputWidth
     return node.extensionType === 'input' ? [dataWidth, 1] : [dataWidth]

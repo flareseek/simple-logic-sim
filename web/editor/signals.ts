@@ -40,7 +40,9 @@ export class SignalMonitor {
   }
 
   update(changes: Record<string, string[]>) {
-    for (const id of Object.keys(changes)) {
+    const ids = Object.keys(changes)
+    if (!ids.length) return false
+    for (const id of ids) {
       const pins = changes[id]
       const output = this.rows.get(id)?.output
       if (output && this.values[id]?.[0] !== pins[0]) output.textContent = pins[0]
@@ -49,6 +51,7 @@ export class SignalMonitor {
     const signal = el<HTMLOutputElement>('component-signal')
     const inspected = signal.dataset.node
     if (inspected && Object.hasOwn(changes, inspected)) signal.value = changes[inspected][Number(signal.dataset.pin)]
+    return true
   }
 
   showSelected(n: Component | undefined, wireSources: Map<string, Endpoint>) {

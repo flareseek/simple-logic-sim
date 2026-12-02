@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { withBrowser } from './browser-session.mjs';
-import { workbench } from './workbench.mjs';
+import { readSavedCircuit, workbench } from './workbench.mjs';
 
 await withBrowser(async (page, _version, origin) => {
   const { uploadCircuit, save } = workbench(page);
@@ -253,5 +253,18 @@ await withBrowser(async (page, _version, origin) => {
   await waitForName('LogicBoard');
   await el('#undo').click();
   await waitForName(importedName);
+
+  for (const [name, filename] of [
+    ['A+B', 'A+B.logic.json'],
+    ['A⊕B', 'A⊕B.logic.json'],
+    ['A/B', 'AB.logic.json'],
+    ['...', 'circuit.logic.json'],
+  ]) {
+    await uploadCircuit({ version: 1, name, nodes: [], wires: [] }, 'name.logic.json');
+    await waitForName(name);
+    const [download] = await Promise.all([page.waitForEvent('download'), el('#save').click()]);
+    assert.equal(download.suggestedFilename(), filename);
+    assert.equal((await readSavedCircuit(download)).name, name);
+  }
 });
 console.log('Browser layout checks passed');

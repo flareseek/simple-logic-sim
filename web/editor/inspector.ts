@@ -10,6 +10,11 @@ import { el, isImeKey } from './dom'
 type Field = HTMLInputElement | HTMLSelectElement
 type Refresh = (node: Component) => void
 
+function showsDefaultValue(field: HTMLInputElement) {
+  // Single-line inputs strip line breaks on display. Imported labels can retain them in defaultValue.
+  return field.value === field.defaultValue.replace(/[\r\n]/g, '')
+}
+
 interface InspectorActions {
   getDocument(): CircuitDocument
   pendingCommand(): Promise<boolean> | undefined
@@ -34,7 +39,7 @@ export class ComponentInspector {
 
   hasDraft() {
     const field = document.activeElement
-    return field instanceof HTMLInputElement && this.drafts.has(field) && field.value !== field.defaultValue
+    return field instanceof HTMLInputElement && this.drafts.has(field) && !showsDefaultValue(field)
   }
 
   hasPendingEdits() {
@@ -195,7 +200,7 @@ function mountComponentFields(
   const name = document.createElement('input')
   name.maxLength = 120
   addField(name, 'component-label', 'Label', n => n.label)
-  name.onchange = () => actions.rename(node, name.value)
+  name.onchange = () => actions.rename(node, showsDefaultValue(name) ? name.defaultValue : name.value)
   if (kind === 'Tunnel') {
     const names = document.createElement('datalist')
     names.id = 'tunnel-names'
