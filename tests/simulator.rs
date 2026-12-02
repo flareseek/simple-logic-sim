@@ -2338,6 +2338,52 @@ fn buffered_sr_latches_resolve_only_the_lanes_released_together() {
 }
 
 #[test]
+fn tied_nand_and_nor_feedback_preserves_inverter_parity_on_latch_release() {
+    for (kind, asserted, neutral) in [("NOR", "1", "0"), ("NAND", "0", "1")] {
+        for relay in ["NAND", "NOR"] {
+            for feedback in ["inv1", "inv2"] {
+                let mut run = Run::new(
+                    vec![
+                        input("r", asserted),
+                        input("s", asserted),
+                        node("q", kind, 1),
+                        node("nq", kind, 1),
+                        node("inv1", relay, 1),
+                        gate("inv2", relay, 1, 3),
+                    ],
+                    vec![
+                        wire("r", 0, "q", 0),
+                        wire("s", 0, "nq", 0),
+                        wire("nq", 0, "q", 1),
+                        wire("q", 0, "inv1", 0),
+                        wire("q", 0, "inv1", 1),
+                        wire("inv1", 0, "inv2", 0),
+                        wire("inv1", 0, "inv2", 1),
+                        wire("inv1", 0, "inv2", 2),
+                        wire(feedback, 0, "nq", 1),
+                    ],
+                );
+                assert_eq!(run.settle(1).0["status"], "stable");
+                run.set("s", neutral);
+                run.set("r", neutral);
+                let status = run.settle(1).0["status"].clone();
+                if feedback == "inv1" {
+                    assert_eq!(status, "oscillating", "{kind} with one {relay}");
+                } else {
+                    assert_eq!(status, "stable", "{kind} with two {relay}");
+                    assert_eq!((run.value("q"), run.value("nq")), ("X", "X"));
+                    run.set("s", asserted);
+                    assert_eq!(run.settle(1).0["status"], "stable");
+                    run.set("s", neutral);
+                    assert_eq!(run.settle(1).0["status"], "stable");
+                    assert_eq!((run.value("q"), run.value("nq")), (asserted, neutral));
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn sr_control_release_respects_feedback_polarity_and_control_delay() {
     for (kind, asserted, neutral) in [("NOR", "1", "0"), ("NAND", "0", "1")] {
         for inversions in [1, 2] {

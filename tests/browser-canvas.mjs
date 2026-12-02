@@ -507,6 +507,27 @@ await withBrowser(async (page, _version, origin) => {
     view.setTool('wire')
   }, { nodes, wires })
   const trunk = { from: { node: 'a', pin: 0 }, to: { node: 'u', pin: 0 }, points: [] }
+  await resetWires([{ ...u, x: 240, y: 144 }, { ...v, kind: 'Buffer', x: 324, y: 180 }])
+  const [selectedCenter, neighborCenter] = await page.evaluate(() => {
+    view.setTool('select')
+    view.zoomBy(0.25)
+    return doc.nodes.map(node => view.viewportPoint(node))
+  })
+  await click(selectedCenter.x, selectedCenter.y)
+  await page.mouse.move(neighborCenter.x, neighborCenter.y)
+  await page.mouse.down()
+  await page.mouse.move(neighborCenter.x + 24, neighborCenter.y + 12)
+  await page.mouse.up()
+  assert.deepEqual(await latest('move'), { action: 'move', ids: ['v'], dx: 96, dy: 48 },
+    'dragging a neighboring gate outside the painted resize handle moves that gate at 25% zoom')
+  assert.equal(await latest('resize'), undefined)
+  await click(selectedCenter.x, selectedCenter.y)
+  await page.mouse.move(selectedCenter.x + 15, selectedCenter.y + 7)
+  await page.mouse.down()
+  await page.mouse.move(selectedCenter.x + 27, selectedCenter.y + 13)
+  await page.mouse.up()
+  assert.equal((await latest('resize'))?.id, 'u', 'the visible grip still resizes over the neighboring gate')
+  await page.evaluate(() => view.zoomBy(4))
   const upper = { ...a, kind: 'Transistor' }, lower = { ...upper, id: 'b', y: 300, transistorType: 'n' }
   const upperDrain = [144, 132], lowerDrain = [144, 300]
   await resetWires([{ ...upper, sizePercent: 50 }])

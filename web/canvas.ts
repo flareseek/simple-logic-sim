@@ -771,6 +771,10 @@ export class CircuitCanvas {
     return this.items.get(id)?.node
   }
 
+  private resizeHandleSide(node: Component) {
+    return node.kind === 'LED' ? Math.min(7, GRID / 2 * componentScale(node) * this.scale) : 7
+  }
+
   private resizeHandleAt(pos: Point, pin: Pin | null): ResizeHandle | null {
     const node = this.resizableNode()
     if (!node || this.shiftDown) return null
@@ -785,6 +789,15 @@ export class CircuitCanvas {
       if (d < distance && d <= radius) {
         handle = { node, corner }
         distance = d
+      }
+    }
+    if (handle) {
+      const side = this.resizeHandleSide(node)
+      const halfGrip = (side + Math.min(1.5, side / 2)) / 2
+      const offset = Math.max(Math.abs(pos.x - handle.corner.x), Math.abs(pos.y - handle.corner.y)) * this.scale
+      if (offset > halfGrip) {
+        const body = this.nodeAt(pos)
+        if (body && body.id !== node.id) return null
       }
     }
     return handle
@@ -1506,7 +1519,7 @@ export class CircuitCanvas {
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0)
     ctx.fillStyle = '#fffefa'
     ctx.strokeStyle = '#21816b'
-    const side = node.kind === 'LED' ? Math.min(7, GRID / 2 * componentScale(node) * this.scale) : 7
+    const side = this.resizeHandleSide(node)
     ctx.lineWidth = Math.min(1.5, side / 2)
     for (const corner of resizeCorners(node)) {
       const x = this.origin.x + corner.x * this.scale - side / 2

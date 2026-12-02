@@ -137,4 +137,28 @@ await withBrowser(async (page, _version, origin) => {
   await setInput('R (Reset)', '1'); await outputs('0', '0', 'both controls asserted on the shared latch');
   await step('0'); await outputs('X', 'X', 'simultaneous release on the shared wire');
   await setInput('R (Reset)', '0'); await step('1'); await outputs('1', '0', 'shared latch recovers');
+
+  const tied = structuredClone(gatedSr);
+  tied.name = 'SR latch with tied gate inputs';
+  const feedback = tied.wires.find(w => w.from.node === gates[0].id && w.to.node === gates[1].id);
+  for (const [i, kind] of ['NAND', 'NOR'].entries()) {
+    const id = 'inverter' + i;
+    tied.nodes.push({ id, kind, label: kind, width: 1, x: 684 + i * 156, y: 240 });
+    tied.wires.push(
+      { from: feedback.from, to: { node: id, pin: 0 }, points: [] },
+      { from: { node: id, pin: 0, side: 'in' }, to: { node: id, pin: 1 }, points: [] },
+    );
+    feedback.from = { node: id, pin: 0 };
+  }
+  feedback.points = [];
+  await page.goto(origin);
+  await page.locator('#file').setInputFiles({
+    name: 'tied-latch.logic.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(tied)),
+  });
+  await waitText(page.locator('#project-title'), tied.name);
+  await step('1'); await outputs('1', '0', 'set with tied feedback gates');
+  await setInput('R (Reset)', '1'); await outputs('0', '0', 'both latch controls asserted');
+  await step('0'); await outputs('X', 'X', 'release both controls through two tied inverters');
+  await setInput('S (Set)', '0'); await step('1'); await outputs('0', '1', 'reset after release');
+  await step('0'); await outputs('0', '1', 'hold after resetting');
 });

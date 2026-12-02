@@ -330,6 +330,17 @@ impl Node {
             && self.inputs.iter().filter(|&&s| s == Some(slot)).count() % 2 == 0
     }
 
+    fn latch_path_kind(&self) -> Kind {
+        if matches!(self.kind, Kind::Nand | Kind::Nor)
+            && self.inputs[0].is_some()
+            && self.inputs.iter().all(|&slot| slot == self.inputs[0])
+        {
+            Kind::Not
+        } else {
+            self.kind
+        }
+    }
+
     pub(crate) fn evaluate(
         &self,
         read: impl Fn(usize) -> Signal,
@@ -613,7 +624,7 @@ impl LatchPath {
         let mut path = Self::default();
         while let Some(&parent) = parents.get(&slot) {
             let part = &nodes[owners[slot]];
-            match part.kind {
+            match part.latch_path_kind() {
                 Kind::Not => path.inverted = !path.inverted,
                 Kind::And | Kind::Or | Kind::Xor | Kind::Xnor => {
                     if part.kind == Kind::Xnor {
@@ -949,7 +960,7 @@ impl Circuit {
                 let mut chain = Vec::new();
                 for &i in component {
                     let gate = &nodes[i];
-                    if matches!(gate.kind, Kind::Nand | Kind::Nor) {
+                    if matches!(gate.latch_path_kind(), Kind::Nand | Kind::Nor) {
                         chain.push(gate.first);
                         while let Some(slot) = chain.pop() {
                             for &(sink, pin) in &sinks[slot] {
@@ -957,7 +968,7 @@ impl Circuit {
                                 if !internal(next.first) {
                                     continue;
                                 }
-                                let pass = match next.kind {
+                                let pass = match next.latch_path_kind() {
                                     Kind::Buffer | Kind::Not => true,
                                     Kind::And | Kind::Or | Kind::Xor | Kind::Xnor => {
                                         let external_sides = next
