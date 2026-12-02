@@ -70,6 +70,18 @@ pub(crate) struct Circuit {
 }
 
 impl Circuit {
+    pub(crate) fn input_setting(&self, id: &str, bits: &str) -> Result<(usize, Signal), String> {
+        let &i = self
+            .by_id
+            .get(id)
+            .ok_or_else(|| format!("Unknown input '{id}'"))?;
+        let node = &self.nodes[i];
+        if node.kind != Kind::Input {
+            return Err(format!("'{id}' is not an input source"));
+        }
+        Ok((i, Signal::parse(bits, node.width)?))
+    }
+
     pub(crate) fn parse(json: &str) -> Result<Self, String> {
         let spec: CircuitSpec = serde_json::from_str(json).map_err(|e| e.to_string())?;
         let mut nodes = Vec::with_capacity(spec.nodes.len());

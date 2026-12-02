@@ -57,8 +57,15 @@ async function handle(request: Request): Promise<WorkerResult> {
   try {
     const start = performance.now()
     const replacing = request.op === 'load' || request.op === 'edit'
-    if (request.op === 'load') candidate = new Simulator(request.circuitJson)
-    if (request.op === 'edit' && engine) candidate = engine.edited(request.circuitJson)
+    if (request.op === 'load') {
+      candidate = new Simulator(request.circuitJson)
+      if (request.liveInput) candidate.set_input(request.liveInput.node, request.liveInput.value)
+    }
+    if (request.op === 'edit' && engine) {
+      const input = request.liveInput
+      candidate = input ? engine.edited_with_input(request.circuitJson, input.node, input.value)
+        : engine.edited(request.circuitJson)
+    }
     const sim = candidate ?? engine
     if (!sim) throw Error('Load a circuit first.')
     if (request.op === 'observe') {
@@ -72,7 +79,6 @@ async function handle(request: Request): Promise<WorkerResult> {
       if (Array.isArray(request.node)) sim.set_inputs(request.node, request.value)
       else sim.set_input(request.node, request.value)
     }
-    if (replacing && request.liveInput) sim.set_input(request.liveInput.node, request.liveInput.value)
     const prepareMs = performance.now() - start
     const result = await execute(sim, edges, fast && !!observers.display)
     const finish = performance.now()

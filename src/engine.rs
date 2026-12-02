@@ -304,19 +304,6 @@ impl Engine {
         self.loop_nodes.clear();
     }
 
-    fn input_setting(&self, id: &str, bits: &str) -> Result<(usize, Signal), String> {
-        let &i = self
-            .circuit
-            .by_id
-            .get(id)
-            .ok_or_else(|| format!("Unknown input '{id}'"))?;
-        let node = &self.circuit.nodes[i];
-        if node.kind != Kind::Input {
-            return Err(format!("'{id}' is not an input source"));
-        }
-        Ok((i, Signal::parse(bits, node.width)?))
-    }
-
     fn apply_inputs(&mut self, inputs: impl IntoIterator<Item = (usize, Signal)>) {
         let mut changed = false;
         for (i, value) in inputs {
@@ -333,14 +320,14 @@ impl Engine {
     }
 
     pub(crate) fn set_input(&mut self, id: &str, bits: &str) -> Result<(), String> {
-        self.apply_inputs([self.input_setting(id, bits)?]);
+        self.apply_inputs([self.circuit.input_setting(id, bits)?]);
         Ok(())
     }
 
     pub(crate) fn set_inputs(&mut self, ids: &[String], bits: &str) -> Result<(), String> {
         let inputs = ids
             .iter()
-            .map(|id| self.input_setting(id, bits))
+            .map(|id| self.circuit.input_setting(id, bits))
             .collect::<Result<Vec<_>, _>>()?;
         self.apply_inputs(inputs);
         Ok(())

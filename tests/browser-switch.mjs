@@ -128,5 +128,19 @@ await withBrowser(async (page, _version, origin) => {
   await signal(a.id, '1');
   await signal(b.id, '1');
   assert.deepEqual(await save(), board, 'Redo restores the shared definition and its runtime bindings');
+
+  // The left output pin is five units clear of the neighboring switch's face.
+  const leftSwitch = { ...source, id: 'left', x: 120, y: 192, value: '0' };
+  const rightSwitch = { ...leftSwitch, id: 'right', x: 204 };
+  const lamp = sink('Lamp', 192);
+  await uploadCircuit({ version: 1, name: 'Adjacent switches', nodes: [leftSwitch, rightSwitch, lamp], wires: [] },
+    'adjacent-switches.logic.json');
+  await signal(rightSwitch.id, '0');
+  await click(...pinPosition(leftSwitch, 'out'));
+  await click(...pinPosition(lamp, 'in'));
+  const adjacent = await save();
+  assert.equal(adjacent.nodes[1].value, '0', 'clicking an exposed pin leaves the neighboring switch alone');
+  assert.deepEqual(adjacent.wires.map(({ from, to }) => [from, to]), [[{ node: 'left', pin: 0 }, { node: 'Lamp', pin: 0 }]],
+    'an exposed switch pin can start a wire beside another switch');
   console.log('Switch passed placement, wiring, latching, keyboard control, dragging, save/reopen, and shared instance history.');
 });

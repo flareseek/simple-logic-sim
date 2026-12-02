@@ -37,6 +37,21 @@ impl Simulator {
         })
     }
 
+    /// Use the live controller level when deciding which feedback paths retain state.
+    pub fn edited_with_input(
+        &self,
+        circuit_json: &str,
+        id: &str,
+        value: &str,
+    ) -> Result<Self, String> {
+        let mut circuit = Circuit::parse(circuit_json)?;
+        let (i, live) = circuit.input_setting(id, value)?;
+        circuit.nodes[i].source = live;
+        Ok(Self {
+            engine: self.engine.edited(circuit),
+        })
+    }
+
     pub fn set_input(&mut self, id: &str, value: &str) -> Result<(), String> {
         self.engine.set_input(id, value)
     }

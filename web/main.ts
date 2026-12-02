@@ -287,8 +287,14 @@ function newComponentId() {
   return crypto.randomUUID?.() ?? crypto.getRandomValues(new Uint32Array(4)).join('-')
 }
 
+function placementLabel(n: Component) {
+  // Imported part ports retain their spelling, but their names must be unique after trimming.
+  if (tabs.active.path.length && (n.kind === 'Input' || n.kind === 'Output')) return n.label.trim() || n.kind
+  return n.kind === 'Tunnel' ? n.label : n.label || n.kind
+}
+
 function existingLabels() {
-  return new Set(doc.nodes.map(n => n.kind === 'Tunnel' ? n.label : n.label || n.kind))
+  return new Set(doc.nodes.map(placementLabel))
 }
 
 function availableLabel(base: string, labels: Set<string>, nextSuffix?: Map<string, number>) {
@@ -1026,7 +1032,7 @@ function pasteSelection(at?: Point) {
     const place = (point: Point) => rebasePoint(point, contents.origin, target)
     const nodes = source.nodes.map(n => ({
       ...n, ...place(n), id: copies.get(n.id)!,
-      label: n.kind === 'Tunnel' ? n.label : availableLabel(n.label || n.kind, labels, nextSuffix),
+      label: n.kind === 'Tunnel' ? n.label : availableLabel(placementLabel(n), labels, nextSuffix),
     }))
     const wires = source.wires.map(w => ({
       from: { ...w.from, node: copies.get(w.from.node)! }, to: { ...w.to, node: copies.get(w.to.node)! },

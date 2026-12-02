@@ -117,6 +117,31 @@ await withBrowser(async (page, _version, origin) => {
       const circuit = adder();
       await load(circuit);
       await checkAdder(input, pin);
+
+      const low = '00000000', high = '11111111';
+      const latchNodes = [node('pad', 'Input', 8, high), node('zero', 'Input', 8, low),
+        node('set', 'Input', 8, high), node('reset', 'AND', 8), node('q', 'NOR', 8), node('nq', 'NOR', 8)];
+      const latchWires = [wire('zero', 'reset'), wire('pad', 'reset', 1), wire('reset', 'q'),
+        wire('set', 'nq'), wire('nq', 'q', 1), wire('q', 'nq', 1)];
+      const controllerLatch = { nodes: latchNodes, wires: latchWires };
+      const liveInput = { node: 'pad', value: low };
+      await send({ op: 'load', circuit: controllerLatch, liveInput });
+      await input('set', low);
+      pin('q', high);
+      latchNodes[2].value = low;
+      // Closing Q -> AND(Q, Pad) -> reset leaves the feedback path disabled
+      // by the released controller, even though its saved input is all ones.
+      latchWires[0] = wire('q', 'reset');
+      for (const invalid of [{ node: 'missing', value: low }, { node: 'q', value: low }, { node: 'pad', value: '0' }]) {
+        const reply = await sim.request({ op: 'edit', circuit: controllerLatch, liveInput: invalid });
+        equal(reply.status, 'error', 'rejected invalid live controller input on edit');
+      }
+      const badDefault = { ...controllerLatch, nodes: [{ ...latchNodes[0], value: '?' }, ...latchNodes.slice(1)] };
+      const rejectedEdit = await sim.request({ op: 'edit', circuit: badDefault, liveInput });
+      equal(rejectedEdit.status, 'error', 'a live controller cannot mask an invalid saved value');
+      await send({ op: 'edit', circuit: controllerLatch, liveInput });
+      pin('pad', low); pin('q', high); pin('nq', low);
+
       for (const reverse of [false, true]) {
         const document = latch();
         if (reverse) document.nodes.reverse();

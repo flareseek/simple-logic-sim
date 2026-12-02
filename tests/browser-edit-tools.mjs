@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { pinPosition, withBrowser } from './browser-session.mjs';
-import { readSavedCircuit, workbench } from './workbench.mjs';
+import { workbench } from './workbench.mjs';
 import latch from '../examples/d-latch.logic.json' with { type: 'json' };
 
 await withBrowser(async (page, _version, origin) => {
-  const { canvas, click, uploadCircuit } = workbench(page);
+  const { canvas, click, save, uploadCircuit } = workbench(page);
   await page.setViewportSize({ width: 1600, height: 960 });
   page.setDefaultTimeout(5000);
   await page.goto(origin);
@@ -17,17 +17,6 @@ await withBrowser(async (page, _version, origin) => {
   async function open(doc) {
     await uploadCircuit(doc, 'edit.logic.json');
     await page.getByRole('heading', { name: doc.name, exact: true }).waitFor();
-  }
-  const recentDownloads = [];
-  async function save() {
-    // Chromium can drop the eleventh download within a second, even with a user click.
-    if (recentDownloads.length === 10) {
-      const delay = recentDownloads.shift() + 1000 - performance.now();
-      if (delay > 0) await new Promise(resolve => setTimeout(resolve, delay));
-    }
-    const [download] = await Promise.all([page.waitForEvent('download'), page.locator('#save').click()]);
-    recentDownloads.push(performance.now());
-    return readSavedCircuit(download);
   }
   const doc = { version: 1, name: 'Edit tools', nodes: [
     { id: 'a', kind: 'Input', width: 1, label: 'A', x: 120, y: 144, value: '1' },

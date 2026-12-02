@@ -171,6 +171,23 @@ async function checkProjectParts(page) {
   await page.locator('#undo').click()
   await button('Edit ' + idle.name).waitFor()
   assert.deepEqual(await save(), isolated)
+
+  // Imported port labels can contain padding. The part interface ignores it
+  // when checking uniqueness, both for palette placements and pasted ports.
+  const padded = { ...idle, nodes: [{ ...idle.nodes[0], label: ' Input ' }] }
+  const ports = [{ ...node('source', 'Input', 120, 192), label: '  Input  ' }]
+  await uploadCircuit(circuit('Port labels', ports, [], [{ id: 'draft', circuit: padded }]), 'port-labels.json')
+  await page.locator('[data-signal="source"]').click()
+  const modifier = process.platform === 'darwin' ? 'Meta' : 'Control'
+  await page.locator('#schematic').focus()
+  await page.keyboard.press(modifier + '+c')
+  await button('Edit ' + idle.name).click()
+  await active(idle.name)
+  await place('Input', 312, 192)
+  assert.deepEqual(part(await save()).nodes.map(n => n.label), [' Input ', 'Input 2'])
+  await page.locator('#schematic').focus()
+  await page.keyboard.press(modifier + '+v')
+  assert.deepEqual(part(await save()).nodes.map(n => n.label), [' Input ', 'Input 2', 'Input 3'])
 }
 
 async function checkPartDeletion(page) {

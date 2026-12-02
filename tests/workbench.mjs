@@ -1,6 +1,17 @@
 // Shared Playwright interactions with an open circuit editor.
+const downloadTimes = new WeakMap();
+
 export function workbench(page) {
   const canvas = page.locator('#schematic');
+  let recent = downloadTimes.get(page);
+  if (!recent) {
+    recent = [];
+    downloadTimes.set(page, recent);
+    page.on('download', () => {
+      if (recent.length === 10) recent.shift();
+      recent.push(performance.now());
+    });
+  }
 
   // The rendered transform maps world coordinates to device pixels. Mouse
   // gestures and locator clicks use CSS pixels, including after Fit or zoom.
@@ -35,12 +46,21 @@ export function workbench(page) {
     });
   }
 
-  async function save(activate = () => page.locator('#save').click()) {
-    const [download] = await Promise.all([page.waitForEvent('download'), activate()]);
+  async function clickSave(activate = () => page.locator('#save').click()) {
+    // Chromium drops the eleventh download in one second, including exports of part sources.
+    if (recent.length === 10) {
+      const remaining = 1000 - (performance.now() - recent[0]);
+      if (remaining > 0) await new Promise(resolve => setTimeout(resolve, Math.ceil(remaining)));
+    }
+    await activate();
+  }
+
+  async function save(activate) {
+    const [download] = await Promise.all([page.waitForEvent('download'), clickSave(activate)]);
     return readSavedCircuit(download);
   }
 
-  return { canvas, click, screenPoint, save, uploadCircuit };
+  return { canvas, click, screenPoint, clickSave, save, uploadCircuit };
 }
 
 export async function readSavedCircuit(download) {

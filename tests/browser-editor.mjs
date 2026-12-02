@@ -4,7 +4,7 @@ import { readSavedCircuit, workbench } from './workbench.mjs';
 import gatedSr from '../gated-sr-latch.logic.json' with { type: 'json' };
 
 await withBrowser(async (page, _version, origin) => {
-  const { canvas, save: saveCircuit, screenPoint: screen, uploadCircuit } = workbench(page);
+  const { canvas, clickSave, save, screenPoint: screen, uploadCircuit } = workbench(page);
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   await page.setViewportSize({ width: 1600, height: 960 });
@@ -64,19 +64,6 @@ await withBrowser(async (page, _version, origin) => {
     await el('[data-kind="' + kind + '"]').click();
     await click(x, y);
   }
-  // Chromium can discard the eleventh download in one second. Pace this
-  // fixture's repeated Save presses so each export reaches the browser.
-  const downloadTimes = [];
-  page.on('download', () => downloadTimes.push(performance.now()));
-  async function clickSave() {
-    const tenthLatest = downloadTimes.at(-10);
-    if (tenthLatest !== undefined) {
-      const remaining = 1000 - (performance.now() - tenthLatest);
-      if (remaining > 0) await new Promise(resolve => setTimeout(resolve, Math.ceil(remaining)));
-    }
-    await el('#save').click();
-  }
-  const save = () => saveCircuit(clickSave);
   async function open(doc) {
     await uploadCircuit(doc, 'schematic.json');
   }
