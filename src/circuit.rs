@@ -903,15 +903,15 @@ impl Circuit {
                 for &i in component {
                     let gate = &nodes[i];
                     if matches!(gate.kind, Kind::Nand | Kind::Nor) {
-                        chain.push(gate.first);
-                        while let Some(slot) = chain.pop() {
+                        chain.push((gate.first, false));
+                        while let Some((slot, inverted)) = chain.pop() {
                             for &(sink, pin) in &sinks[slot] {
                                 let next = &nodes[sink];
                                 if !internal(next.first) {
                                     continue;
                                 }
                                 let pass = match next.kind {
-                                    Kind::Buffer => true,
+                                    Kind::Buffer | Kind::Not => true,
                                     Kind::Transistor | Kind::ControlledBuffer => {
                                         pin == 0 && next.inputs[1].is_some_and(|en| !internal(en))
                                     }
@@ -926,8 +926,11 @@ impl Circuit {
                                     _ => false,
                                 };
                                 if pass && parents.insert(next.first, slot).is_none() {
-                                    latch_sources.insert(next.first, gate.first);
-                                    chain.push(next.first);
+                                    let next_inverted = inverted ^ (next.kind == Kind::Not);
+                                    if !next_inverted {
+                                        latch_sources.insert(next.first, gate.first);
+                                    }
+                                    chain.push((next.first, next_inverted));
                                 }
                             }
                         }
@@ -942,7 +945,12 @@ impl Circuit {
                     && !component.iter().any(|&i| {
                         let n = &nodes[i];
                         matches!(n.kind, Kind::Nand | Kind::Nor)
-                            && n.inputs.iter().flatten().any(|&s| origin(s) == n.first)
+                            && n.inputs.iter().flatten().any(|&s| {
+                                // A same-gate return or an inverted relay tap can
+                                // actively control the pair when its controls release.
+                                origin(s) == n.first
+                                    || (parents.contains_key(&s) && !latch_sources.contains_key(&s))
+                            })
                     });
                 for &i in component {
                     let node = &nodes[i];

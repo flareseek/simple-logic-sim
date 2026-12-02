@@ -2151,7 +2151,14 @@ fn simultaneous_nor_latch_release_loses_only_the_ambiguous_bits() {
 #[test]
 fn buffered_sr_latches_resolve_only_the_lanes_released_together() {
     for (kind, asserted, neutral) in [("NOR", "11", "00"), ("NAND", "00", "11")] {
-        for paths in [[0, 1], [1, 1], [1, 3]] {
+        for (paths, relay) in [
+            ([0, 1], "Buffer"),
+            ([1, 1], "Buffer"),
+            ([1, 3], "Buffer"),
+            ([0, 2], "NOT"),
+            ([2, 2], "NOT"),
+            ([2, 4], "NOT"),
+        ] {
             let mut nodes = vec![
                 input("s", asserted),
                 input("r", asserted),
@@ -2163,7 +2170,7 @@ fn buffered_sr_latches_resolve_only_the_lanes_released_together() {
                 let mut last = source.to_owned();
                 for index in 0..depth {
                     let id = format!("{source}-{index}");
-                    nodes.push(node(&id, "Buffer", 2));
+                    nodes.push(node(&id, relay, 2));
                     wires.push(wire(&last, 0, &id, 0));
                     last = id;
                 }
@@ -2176,7 +2183,11 @@ fn buffered_sr_latches_resolve_only_the_lanes_released_together() {
             let partial_set = if kind == "NOR" { "10" } else { "01" };
             run.set("s", partial_set);
             run.set("r", neutral);
-            assert_eq!(run.settle(1).0["status"], "stable", "{kind} {paths:?}");
+            assert_eq!(
+                run.settle(1).0["status"],
+                "stable",
+                "{kind} {relay} {paths:?}"
+            );
             let expected = if kind == "NOR" {
                 ("1X", "0X")
             } else {
@@ -2189,6 +2200,54 @@ fn buffered_sr_latches_resolve_only_the_lanes_released_together() {
             run.set("r", neutral);
             assert_eq!(run.settle(1).0["status"], "stable");
             assert_eq!((run.value("q"), run.value("nq")), (neutral, asserted));
+        }
+    }
+}
+
+#[test]
+fn sr_control_release_respects_feedback_polarity_and_control_delay() {
+    for (kind, asserted, neutral) in [("NOR", "1", "0"), ("NAND", "0", "1")] {
+        for inversions in [1, 2] {
+            for delayed_set in [false, true] {
+                let mut nodes = vec![
+                    input("both", asserted),
+                    node("q", kind, 1),
+                    node("nq", kind, 1),
+                ];
+                let mut wires = vec![wire("q", 0, "nq", 1)];
+                let mut previous = String::from("nq");
+                for i in 0..inversions {
+                    let id = format!("inv{i}");
+                    nodes.push(node(&id, "NOT", 1));
+                    wires.push(wire(&previous, 0, &id, 0));
+                    previous = id;
+                }
+                wires.push(wire(&previous, 0, "q", 1));
+                let (direct, delayed) = if delayed_set {
+                    ("q", "nq")
+                } else {
+                    ("nq", "q")
+                };
+                wires.push(wire("both", 0, direct, 0));
+                previous = String::from("both");
+                for i in 0..4 {
+                    let id = format!("buf{i}");
+                    nodes.push(node(&id, "Buffer", 1));
+                    wires.push(wire(&previous, 0, &id, 0));
+                    previous = id;
+                }
+                wires.push(wire(&previous, 0, delayed, 0));
+                let mut run = Run::new(nodes, wires);
+                assert_eq!(run.settle(1).0["status"], "stable");
+                run.set("both", neutral);
+                let status = run.settle(1).0["status"].clone();
+                if inversions == 1 {
+                    assert_eq!(status, "oscillating");
+                } else {
+                    assert_eq!(status, "stable");
+                    assert_eq!((run.value(direct), run.value(delayed)), (asserted, neutral));
+                }
+            }
         }
     }
 }
