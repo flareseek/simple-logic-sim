@@ -161,7 +161,14 @@ await withBrowser(async (page, _version, origin) => {
   assert(await el('#undo').isDisabled(), 'the queued Undo consumes the only placement');
   await el('#redo').click();
   await releaseReply();
-  assert.deepEqual((await save()).nodes.map(n => n.kind), ['LED']);
+  await counts(1, 0);
+  await canvas.focus();
+  await el('#examples').evaluate(button => button.click());
+  await el('#example-menu').waitFor();
+  await page.keyboard.press('Delete');
+  await page.keyboard.press('Escape');
+  assert.deepEqual((await save()).nodes.map(n => n.kind), ['LED'],
+    'Examples protects the selected component when activation leaves focus on the canvas');
   await el('#component-label').fill('Indicator');
   await el('#component-label').press('Enter');
   await el('#undo').click();

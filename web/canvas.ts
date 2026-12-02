@@ -813,10 +813,12 @@ export class CircuitCanvas {
     this.activePointer = null
     const pick = this.pendingTouchSelection
     this.pendingTouchSelection = null
-    pick?.()
+    // Pointer capture also delivers releases over toolbar buttons. Only a drag can finish there.
+    const onCanvas = document.elementFromPoint(e.clientX, e.clientY) === this.canvas
+    if (onCanvas || (g?.type === 'move' && g.moved)) pick?.()
     if (g?.type === 'tap') {
-      if (document.elementFromPoint(e.clientX, e.clientY) === this.canvas) this.commitTap(pos, e.shiftKey)
-    } else if (g?.type === 'move') {
+      if (onCanvas) this.commitTap(pos, e.shiftKey)
+    } else if (g?.type === 'move' && (g.moved || onCanvas)) {
       const node = g.nodes[0]
       if (g.moved) {
         if (g.delta.x || g.delta.y) this.callbacks.move(g.ids, g.delta.x, g.delta.y)
@@ -830,16 +832,13 @@ export class CircuitCanvas {
         const { x, y } = this.layout.items.get(g.node.id)!.node
         this.callbacks.resize(g.node.id, g.sizePercent, { x, y })
       }
-    } else if (g?.type === 'marquee') {
+    } else if (g?.type === 'marquee' && (g.box || onCanvas)) {
       this.selectedWire = null
       const ids = new Set(g.additive ? this.selection : [])
       if (g.box)
         for (const { node } of this.layout.items.values()) if (inBox(node, g.box)) ids.add(node.id)
       this.selectNodes(ids)
-    } else if (
-      g?.type === 'startWire' && this.draft && !same(screen, g.start) &&
-      document.elementFromPoint(e.clientX, e.clientY) === this.canvas
-    ) {
+    } else if (g?.type === 'startWire' && this.draft && !same(screen, g.start) && onCanvas) {
       const pin = this.pinAt(pos)
       // Adjacent contacts can be closer than the normal drag threshold.
       const dragged = Math.hypot(g.start.x - screen.x, g.start.y - screen.y) > 5

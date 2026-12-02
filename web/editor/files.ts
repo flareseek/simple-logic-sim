@@ -47,6 +47,7 @@ export function bindFileControls(inspector: ComponentInspector, actions: FileAct
   function showMenu(open: boolean) {
     menu.hidden = !open
     examples.setAttribute('aria-expanded', String(open))
+    if (open) examples.focus()
   }
   examples.onclick = () => showMenu(menu.hidden)
   function dismissExamplesOutside(e: Event) {

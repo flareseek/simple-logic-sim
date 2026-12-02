@@ -2375,6 +2375,37 @@ fn buffered_sr_latches_resolve_only_the_lanes_released_together() {
 }
 
 #[test]
+fn width_preserving_bus_adapters_relay_an_sr_latch_release() {
+    for (relay, width, asserted, released, expected) in [
+        (extender("relay", 2, 2, "input"), 2, "11", "00", "XX"),
+        (node("relay", "Joiner", 1), 1, "1", "0", "X"),
+        (node("relay", "Splitter", 1), 1, "1", "0", "X"),
+    ] {
+        let mut run = Run::new(
+            vec![
+                input("both", asserted),
+                node("q", "NOR", width),
+                node("nq", "NOR", width),
+                relay.clone(),
+            ],
+            vec![
+                wire("both", 0, "q", 0),
+                wire("both", 0, "nq", 0),
+                wire("q", 0, "relay", 0),
+                wire("relay", 0, "nq", 1),
+                wire("nq", 0, "q", 1),
+            ],
+        );
+        assert_eq!(run.settle(1).0["status"], "stable");
+        assert_eq!(run.value("q"), released);
+        assert_eq!(run.value("nq"), released);
+        run.set("both", released);
+        assert_eq!(run.settle(1).0["status"], "stable", "{relay}");
+        assert_eq!((run.value("q"), run.value("nq")), (expected, expected));
+    }
+}
+
+#[test]
 fn tied_nand_and_nor_feedback_preserves_inverter_parity_on_latch_release() {
     for (kind, asserted, neutral) in [("NOR", "1", "0"), ("NAND", "0", "1")] {
         for relay in ["NAND", "NOR"] {

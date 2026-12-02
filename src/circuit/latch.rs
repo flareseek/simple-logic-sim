@@ -39,6 +39,8 @@ impl Latches {
                         }
                         let pass = match next.latch_path_kind() {
                             Kind::Buffer | Kind::Not => true,
+                            Kind::Joiner | Kind::Splitter => next.width == 1,
+                            Kind::BitExtender => pin == 0 && next.width == next.input_width,
                             Kind::And | Kind::Or | Kind::Xor | Kind::Xnor => {
                                 let external_sides = next
                                     .inputs

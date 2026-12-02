@@ -792,7 +792,22 @@ await withBrowser(async (page, _version, origin) => {
   await contact('touchMove', 390, 260)
   await contact('touchEnd')
   assert.equal(await places(), beforeCancel, 'lifting over a control discards the pending placement')
+  await resetWires([a, u])
+  await page.evaluate(() => view.setTool('select'))
+  await click(u.x, u.y)
+  await overlay.evaluate((button, { x, y }) => {
+    button.style.left = x + 2 + 'px'
+    button.style.top = y - 10 + 'px'
+  }, a)
+  await contact('touchStart', a.x, a.y)
+  await contact('touchMove', a.x + 3, a.y)
+  await contact('touchEnd')
+  assert.equal(await latest('toggle'), undefined, 'lifting over a control leaves the input signal unchanged')
+  assert.deepEqual((await latest('select')).ids, ['u'], 'the canceled tap keeps the previous selection')
   await overlay.evaluate(button => button.remove())
+  await contact('touchStart', a.x, a.y)
+  await contact('touchEnd')
+  assert.equal((await latest('toggle')).id, 'a', 'lifting on the exposed input toggles it')
 
   await resetWires([a, v])
   await contact('touchStart', sourceX, 132)
