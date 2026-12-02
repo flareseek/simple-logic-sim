@@ -74,8 +74,12 @@ export class RuntimePanel {
     }
     for (const id of ['display-enabled', 'bus-enabled', 'break-enabled', 'bus-strobe', 'trigger-enabled', 'trigger-signal'])
       el(id).onchange = () => this.showFields()
-    panel.onkeydown = event => event.stopPropagation()
-    panel.onkeyup = event => event.stopPropagation()
+    panel.onkeydown = event => {
+      // Let the compact inspector handle Escape once its modal is closed.
+      // Key releases still reach global handlers for gestures started elsewhere.
+      if (event.key !== 'Escape' || this.dialog.open || !el('show-inspector').getClientRects().length)
+        event.stopPropagation()
+    }
     const surface = el('runtime-surface')
     const checkFocus = () => {
       if (surface.contains(document.activeElement) && document.hasFocus() && !document.hidden) this.startController()

@@ -3,19 +3,21 @@ import { el } from './dom'
 
 export function bindPartFiles(importFile: (file: File, replaceId?: string) => void) {
   const input = el<HTMLInputElement>('part-file')
-  let replaceId: string | undefined
+  function cancel() {
+    input.onchange = null
+    input.value = ''
+  }
   function chooseFile(id?: string) {
-    replaceId = id
+    input.value = ''
+    input.onchange = () => {
+      const file = input.files?.[0]
+      cancel()
+      if (file) importFile(file, id)
+    }
     input.click()
   }
   el('import-part').onclick = () => chooseFile()
-  input.onchange = () => {
-    const file = input.files?.[0]
-    input.value = ''
-    if (file) importFile(file, replaceId)
-    replaceId = undefined
-  }
-  return chooseFile
+  return { chooseFile, cancel }
 }
 
 export async function readPartFile(file: File) {
@@ -30,19 +32,24 @@ export async function readPartFile(file: File) {
 /** A clipboard selection can outlive its board. Keep references valid even
  * after a part with the same ID has been edited independently in another file. */
 export function importCopiedParts(
-  doc: CircuitDocument, nodes: Component[], definitions: PartDefinition[], newId: () => string,
+  doc: CircuitDocument, nodes: Component[], definitions: PartDefinition[],
 ) {
   if (!definitions.length) return { doc, nodes }
-  const parts = [...doc.parts ?? []]
+  const parts = new Map(doc.parts?.map(part => [part.id, part]))
+  const sourceIds = new Set(definitions.map(part => part.id))
   const remapped = new Map<string, string>()
   for (const source of definitions) {
-    const existing = parts.find(part => part.id === source.id)
-    if (existing === source || (existing && JSON.stringify(existing.circuit) === JSON.stringify(source.circuit))) continue
-    const id = existing ? newId() : source.id
-    parts.push({ ...source, id })
-    remapped.set(source.id, id)
+    let id = source.id, copy = 0
+    let existing = parts.get(id)
+    // A stable fallback ID lets later pastes find the shared definition, even after reopening the board.
+    while (existing && existing.circuit !== source.circuit && JSON.stringify(existing.circuit) !== JSON.stringify(source.circuit)) {
+      do { id = source.id + ' (copy ' + ++copy + ')' } while (sourceIds.has(id))
+      existing = parts.get(id)
+    }
+    if (!existing) parts.set(id, id === source.id ? source : { ...source, id })
+    if (id !== source.id) remapped.set(source.id, id)
   }
-  return { doc: { ...doc, parts }, nodes: nodes.map(node => {
+  return { doc: parts.size === doc.parts?.length ? doc : { ...doc, parts: [...parts.values()] }, nodes: nodes.map(node => {
     const id = node.partId && remapped.get(node.partId)
     return id ? { ...node, partId: id } : node
   }) }

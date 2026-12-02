@@ -97,6 +97,7 @@ impl Circuit {
             nodes.push(node);
         }
         let mut wires = Vec::with_capacity(spec.wires.len().min(owners.len()));
+        let mut linked_nets = false;
         for wire in spec.wires {
             let index = |id: &str| {
                 by_id
@@ -113,6 +114,7 @@ impl Circuit {
             }
             let slot = driver.first_output + wire.from.pin;
             let width = driver.output_pin_width(wire.from.pin);
+            let driver_kind = driver.kind;
             let target = index(&wire.to.node)?;
             let sink = &mut nodes[target];
             if sink.kind == Kind::Probe {
@@ -127,6 +129,7 @@ impl Circuit {
             }
             let absent_pin = || format!("'{}' has no input pin {}", sink.id, wire.to.pin);
             let old = if let Some((count, pins)) = net_drivers.get_mut(&target) {
+                linked_nets |= driver_kind == Kind::ResolvedNet;
                 if wire.to.pin >= *count {
                     return Err(absent_pin());
                 }
@@ -159,6 +162,9 @@ impl Circuit {
             sinks: Fanout::new(owners.len(), wires),
             owners,
         };
+        if linked_nets {
+            circuit.merge_driven_net_cycles();
+        }
         circuit.index_feedback();
         Ok(circuit)
     }

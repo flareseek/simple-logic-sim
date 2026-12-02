@@ -242,6 +242,31 @@ fn invalid_bindings_leave_the_old_capture_running_and_edits_keep_the_clock_index
 }
 
 #[test]
+fn editing_during_a_budgeted_edge_preserves_its_count_and_trace_timestamp() {
+    let circuit = json!({"nodes":[{"id":"clk","kind":"Clock","width":1}],"wires":[]}).to_string();
+    let mut sim = Simulator::new(&circuit).unwrap();
+    run(&mut sim, 0, 10);
+    let partial = run(&mut sim, 1, 1);
+    assert_eq!(partial["status"], "running");
+    assert_eq!(partial["edgesAdvanced"], 0);
+
+    let mut edited = sim.edited(&circuit).unwrap();
+    let settled = run(&mut edited, 0, 10);
+    assert_eq!(settled["edgesAdvanced"], 1);
+    assert_eq!(values(&mut edited)["clk"], json!(["1"]));
+
+    observe(
+        &mut edited,
+        &json!({"bus":{"address":{"node":"clk"},"data":{"node":"clk"},"rw":{"node":"clk"}}}),
+    );
+    run(&mut edited, 1, 10);
+    assert_eq!(
+        trace(&mut edited),
+        vec![json!({"edge":2,"address":"0","data":"0","rw":"0"})]
+    );
+}
+
+#[test]
 fn ten_thousand_edges_match_step_across_input_changes_and_ram_banks() {
     let mut manual = stateful();
     let mut fast = stateful();

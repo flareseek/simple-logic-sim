@@ -84,7 +84,7 @@ const inspector = new ComponentInspector({
     const part = doc.parts?.find(part => part.id === id)
     if (part) downloadCircuit(part.circuit)
   },
-  updatePart(id) { choosePartFile(id) },
+  updatePart(id) { partFiles.chooseFile(id) },
   importRom(id) {
     void commands.inCurrentDocument(() => {
       const target = doc.nodes.find(node => node.id === id)
@@ -510,6 +510,7 @@ async function installPreparedCircuit(
     selected = new Set()
     commandSelection = selected
     closeCanvasMenu()
+    partFiles.cancel()
     if (fileControls.renameDialog.open) fileControls.renameDialog.close('cancel')
     if (memoryDialog.open) memoryDialog.close()
     if (cartridgeDialog.open) cartridgeDialog.close()
@@ -625,7 +626,7 @@ const fileControls = bindFileControls(inspector, {
     })
   },
 })
-const choosePartFile = bindPartFiles((file, replaceId) => {
+const partFiles = bindPartFiles((file, replaceId) => {
   inspector.commitDraft()
   void commands.edit(async () => {
     const circuit = await readPartFile(file)
@@ -815,7 +816,7 @@ function pasteSelection(at?: Point) {
       from: { ...w.from, node: copies.get(w.from.node)! }, to: { ...w.to, node: copies.get(w.to.node)! },
       points: w.points.map(place),
     }))
-    const shared = importCopiedParts(doc, nodes, contents.parts ?? [], newComponentId)
+    const shared = importCopiedParts(doc, nodes, contents.parts ?? [])
     await loadTopology({ ...shared.doc, nodes: [...doc.nodes, ...shared.nodes], wires: [...doc.wires, ...wires] })
     contents.lastPaste = target
     return new Set(copies.values())

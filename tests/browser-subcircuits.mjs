@@ -105,6 +105,27 @@ await withBrowser(async (page, _browser, origin) => {
   const copied = await save()
   assert.deepEqual(copied.parts, saved.parts)
   assert.equal(copied.nodes[0].partId, copied.parts[0].id)
+
+  // This branch of the board kept the ID but independently edited its definition.
+  const forkCircuit = { ...reordered, name: 'Independent word cell' }
+  const fork = { ...saved, name: 'Independent board', parts: [{ ...saved.parts[0], circuit: forkCircuit }] }
+  await uploadCircuit(fork, 'fork.logic.json')
+  await page.locator('#project-title').getByText(fork.name).waitFor()
+  await page.locator('#schematic').focus()
+  await page.keyboard.press(mod + 'v')
+  await counts(9, 6)
+  const firstPaste = await save()
+  await uploadCircuit({ ...firstPaste, name: 'Reopened fork' }, 'reopened.logic.json')
+  await page.locator('#project-title').getByText('Reopened fork').waitFor()
+  await page.locator('#schematic').focus()
+  await page.keyboard.press(mod + 'v')
+  await counts(10, 6)
+  const secondPaste = await save()
+  const pastedId = secondPaste.nodes.at(-1).partId
+  assert.notEqual(pastedId, fork.parts[0].id)
+  assert.equal(pastedId, secondPaste.nodes.at(-2).partId, 'Pasted instances from one definition should update together')
+  assert.deepEqual(secondPaste.parts, firstPaste.parts)
+
   await uploadCircuit(saved, 'saved.logic.json')
   await counts(8, 6)
   await signal('Q1', '0000')
@@ -112,4 +133,22 @@ await withBrowser(async (page, _browser, origin) => {
   await setInput('A clock', '1')
   await signal('Q1', '1010')
   await signal('Q2', '0000')
+
+  // A large board can finish opening while the native part picker is still on screen.
+  await click(first.x, first.y)
+  await page.locator('#file').evaluate(input => {
+    input.addEventListener('change', () => {
+      const file = input.files[0]
+      const read = file.text.bind(file)
+      file.text = () => new Promise(resolve => { window.finishOpeningBoard = () => resolve(read()) })
+    }, { capture: true, once: true })
+  })
+  await uploadCircuit(fork, 'fork.logic.json')
+  const chooser = page.waitForEvent('filechooser')
+  await update.click()
+  const outgoingPicker = await chooser
+  await page.evaluate(() => window.finishOpeningBoard())
+  await page.locator('#project-title').getByText(fork.name).waitFor()
+  await outgoingPicker.setFiles(file(reordered))
+  assert.deepEqual((await save()).parts, fork.parts, 'A late part selection must not edit the newly opened board')
 })

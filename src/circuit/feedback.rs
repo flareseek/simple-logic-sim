@@ -130,6 +130,57 @@ impl Node {
 }
 
 impl Circuit {
+    /// Transparent subcircuit ports can connect a shared junction back to itself.
+    /// A cycle of junctions resolves the drives entering it once. Keep every
+    /// junction observable and route downstream gates to the common output.
+    pub(super) fn merge_driven_net_cycles(&mut self) {
+        let mut groups = Vec::new();
+        visit_node_cycles(
+            &self.nodes,
+            &self.owners,
+            &self.sinks,
+            |sink, _| self.nodes[sink].kind == Kind::ResolvedNet,
+            |group| groups.push(group.to_vec()),
+        );
+        let mut aliases = HashMap::new();
+        for group in groups {
+            let slots: HashSet<_> = group.iter().map(|&i| self.nodes[i].first_output).collect();
+            let mut drivers: Vec<_> = group
+                .iter()
+                .flat_map(|&i| self.nodes[i].inputs.iter().flatten().copied())
+                .filter(|slot| !slots.contains(slot))
+                .collect();
+            // A circular chain of open ports retains its unknown value.
+            if drivers.is_empty() {
+                continue;
+            }
+            drivers.sort_unstable();
+            drivers.dedup();
+            let root = *group.iter().min_by_key(|&&i| &self.nodes[i].id).unwrap();
+            let output = self.nodes[root].first_output;
+            self.nodes[root].inputs = drivers.into_iter().map(Some).collect();
+            for i in group {
+                aliases.insert(self.nodes[i].first_output, output);
+                if i != root {
+                    self.nodes[i].inputs = Box::new([Some(output)]);
+                }
+            }
+        }
+        if aliases.is_empty() {
+            return;
+        }
+        let mut wires = Vec::new();
+        for (i, node) in self.nodes.iter_mut().enumerate() {
+            for (pin, input) in node.inputs.iter_mut().enumerate() {
+                if let Some(slot) = input {
+                    *slot = *aliases.get(slot).unwrap_or(slot);
+                    wires.push((*slot, i, pin));
+                }
+            }
+        }
+        self.sinks = Fanout::new(self.owners.len(), wires);
+    }
+
     pub(super) fn index_feedback(&mut self) {
         let Self {
             nodes,

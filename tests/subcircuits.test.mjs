@@ -141,3 +141,17 @@ test('change triggers preserve four-state patterns and validate the selected pin
   }
   assert.equal(prepareDocument({ ...raw, runtime, wires: [] }, true).document.runtime, undefined)
 })
+
+test('shared buses keep their engine IDs separate from visible instance IDs', async () => {
+  const { visibleLoopNodes } = await import('../web/model/subcircuits.ts')
+  const occupied = '@resolved:' + terminalKey({ node: 'gate', pin: 0 }, 'out')
+  const unused = circuit('Unused part', [node('out', 'Output')])
+  const doc = circuit('Feedback bus', [node('gate', 'NAND'), node('z', 'Input', 1, { value: 'Z' }),
+    node('enable', 'Input'), node('output', 'Output'), instance(occupied, 'unused'), instance('#' + occupied, 'unused')],
+    [wire('gate', 'gate'), wire('z', 'gate'), wire('enable', 'gate', 0, 1), wire('gate', 'output')],
+    [{ id: 'unused', circuit: unused }])
+  const { circuit: compiled, wireSources } = prepareDocument(doc)
+  const resolver = compiled.nodes.find(n => n.kind === 'Resolved Net')
+  assert.deepEqual(visibleLoopNodes(doc, ['gate', resolver.id]), ['gate'])
+  assert.deepEqual(wireSources.get(terminalKey({ node: 'output', pin: 0 }, 'in')), { node: resolver.id, pin: 0 })
+})

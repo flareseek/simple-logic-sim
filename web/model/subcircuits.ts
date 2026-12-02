@@ -107,7 +107,7 @@ export function expandSubcircuits(doc: CircuitDocument) {
     })
   }
   expand(doc, [])
-  return { document: { version: 1 as const, name: doc.name, nodes, wires }, aliases, boundaries }
+  return { document: { version: 1 as const, name: doc.name, nodes, wires }, aliases, boundaries, rootIds }
 }
 
 /** Bypass port placeholders so that nesting doesn't add simulated gate delays.

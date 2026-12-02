@@ -258,6 +258,7 @@ impl Engine {
         let mut next = Self::new(circuit);
         next.clock = self.clock;
         next.edge_count = self.edge_count;
+        next.edge_pending = self.edge_pending;
         for &i in &next.circuit.clocks {
             next.circuit.nodes[i].source = self.clock;
         }

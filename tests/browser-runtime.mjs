@@ -67,6 +67,15 @@ await withBrowser(async (page, _version, origin) => {
     breakpoint: { address: '10100000', rw: 'read', data: '0' }, controller: 'Pad',
   });
 
+  // A Space press started outside the panel must end when released over it.
+  await el('fit').focus();
+  await page.keyboard.down('Space');
+  assert.equal(await el('schematic').evaluate(canvas => canvas.style.cursor), 'grab');
+  await el('controller-input').click();
+  await page.keyboard.up('Space');
+  assert.notEqual(await el('schematic').evaluate(canvas => canvas.style.cursor), 'grab',
+    'releasing Space over the controller ends temporary canvas panning');
+
   // Wait for actual Worker-propagated input values after key presses and releases.
   await page.locator('[data-tool="pan"]').click();
   await el('controller-input').focus();
@@ -89,6 +98,24 @@ await withBrowser(async (page, _version, origin) => {
   await page.evaluate(() => { window.testPad = null; });
   await signal('Pad', '00000000');
   assert.equal((await save()).nodes.find(n => n.id === 'Pad').value, '10101010');
+
+  // Escape closes the innermost surface, including while a controller key is held.
+  await page.setViewportSize({ width: 640, height: 800 });
+  await el('show-inspector').click();
+  await el('runtime-setup').click();
+  await page.keyboard.press('Escape');
+  await el('runtime-dialog').waitFor({ state: 'hidden' });
+  assert.equal(await el('show-inspector').getAttribute('aria-expanded'), 'true');
+  await el('controller-input').focus();
+  await page.keyboard.down('x');
+  await signal('Pad', '00000001');
+  await page.keyboard.press('Escape');
+  assert.equal(await el('show-inspector').getAttribute('aria-expanded'), 'false',
+    'Escape while playing closes the inspector drawer');
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'show-inspector');
+  await page.keyboard.up('x');
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await signal('Pad', '00000000');
 
   // The fast batch records both intermediate bus accesses and stops on the
   // third edge, the first read that also matches the address and data.

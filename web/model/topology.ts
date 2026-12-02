@@ -64,7 +64,7 @@ export function compileTopology(
 ): EngineCircuit {
   if (doc.parts?.length && doc.nodes.some(n => n.kind === 'Subcircuit')) {
     const flat = expandSubcircuits(doc)
-    const { circuit, sourceOf } = collapseBoundaries(topology(flat.document, wireSources), flat.boundaries)
+    const { circuit, sourceOf } = collapseBoundaries(compileFlat(flat.document, wireSources, undefined, flat.rootIds), flat.boundaries)
     if (wireSources) {
       for (const [key, source] of wireSources) wireSources.set(key, sourceOf(source))
       for (const { contact, flat: port, side } of flat.aliases) {
@@ -74,6 +74,11 @@ export function compileTopology(
     }
     return circuit
   }
+  return compileFlat(doc, wireSources, validatedWiring)
+}
+
+function compileFlat(doc: CircuitDocument, wireSources?: Map<string, Endpoint>,
+  validatedWiring?: SharedWiring | null, rootIds?: ReadonlySet<string>): EngineCircuit {
   const wiring = validatedWiring === undefined && needsElectricalNets(doc.nodes, doc.wires)
     ? electricalNets(nodesById(doc.nodes), doc.wires) : validatedWiring
   const nodes = doc.nodes.map(engineNode)
@@ -91,7 +96,8 @@ export function compileTopology(
   const byId = wiring.nodes
   function internalId(base: string) {
     let id = base
-    while (byId.has(id)) id = '#' + id
+    // Visible instances disappear from the engine netlist but still own their editor IDs.
+    while (byId.has(id) || rootIds?.has(id)) id = '#' + id
     return id
   }
   const comparePins = (a: Endpoint, b: Endpoint) =>

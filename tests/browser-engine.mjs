@@ -60,6 +60,43 @@ await withBrowser(async (page, _version, origin) => {
       await checkBufferExamples({
         load, input, pin, step: () => send({ op: 'step' }), edit: circuit => send({ op: 'edit', circuit }),
       });
+      const { prepareDocument, terminalKey } = await import('/web/model.ts');
+      const partBoard = (name, items, links, parts) => ({ name, version: 1, parts,
+        nodes: items.map(n => ({ ...n, x: 0, y: 0, label: n.id })),
+        wires: links.map(w => ({ ...w, points: [] })),
+      });
+      const jumper = partBoard('Wire', [node('A', 'Input', 4, '0000'), node('Y', 'Output', 4)], [wire('A', 'Y')]);
+      const link = id => ({ ...node(id, 'Subcircuit'), partId: 'wire' });
+      // A wire passing through a part can rejoin an externally driven net,
+      // either directly or through a second shared junction.
+      const buses = prepareDocument(partBoard('Bus links', [
+        node('drive', 'Input', 4, 'Z101'), link('single'), node('q', 'Output', 4),
+        node('source A', 'Input', 4, 'Z101'), node('source B', 'Input', 4, '10ZZ'), link('left'), link('right'),
+      ], [
+        wire('drive', 'single'), wire('single', 'single'), wire('single', 'q'),
+        wire('source A', 'left'), wire('right', 'left'), wire('source B', 'right'), wire('left', 'right'),
+      ], [{ id: 'wire', circuit: jumper }]));
+      const checkBus = expected => {
+        for (const id of ['left', 'right']) {
+          const signal = buses.wireSources.get(terminalKey({ node: id, pin: 0 }, 'out'));
+          equal(values[signal.node]?.[signal.pin], expected, id + ' port');
+        }
+      };
+      await load(buses.circuit);
+      pin('q', 'Z101');
+      checkBus('1X01');
+      await input('source B', 'ZZZZ');
+      checkBus('Z101');
+      const feedback = prepareDocument(partBoard('Gate feedback through a wire', [
+        link('link'), node('enable', 'Input', 4, '0000'), node('gate', 'NAND', 4), node('bus', 'Output', 4),
+      ], [wire('gate', 'link'), wire('link', 'link'), wire('link', 'gate'), wire('enable', 'gate', 1),
+        wire('link', 'bus')], [{ id: 'wire', circuit: jumper }]));
+      await load(feedback.circuit);
+      pin('bus', '1111');
+      const oscillation = await input('enable', '1111', 'oscillating');
+      equal(oscillation.loopNodes.includes('gate'), true, 'active gate feedback through a jumper');
+      await input('enable', '0000');
+      pin('bus', '1111');
       await load(gates(1, '0', '0'));
       for (const a of alphabet) {
         await input('a', a);
