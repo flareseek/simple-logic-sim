@@ -651,7 +651,7 @@ pub(crate) struct Circuit {
     pub(crate) owners: Vec<usize>,
     /// Members of the same feedback component share a representative node index.
     pub(crate) feedback: Vec<Option<usize>>,
-    pub(crate) feedback_wiring: HashSet<usize>,
+    feedback_wiring: HashSet<usize>,
     // Output pin -> peers and the conditions that make their feedback paths transparent.
     latch_peers: HashMap<usize, Vec<LatchPeer>>,
     // Feedback pin -> the NAND/NOR output driving the path.
@@ -660,6 +660,10 @@ pub(crate) struct Circuit {
 }
 
 impl Circuit {
+    pub(crate) fn is_immediate_wiring(&self, i: usize) -> bool {
+        self.nodes[i].kind.is_wiring() && !self.feedback_wiring.contains(&i)
+    }
+
     pub(crate) fn parse(json: &str) -> Result<Self, String> {
         let spec: CircuitSpec = serde_json::from_str(json).map_err(|e| e.to_string())?;
         let mut nodes = Vec::with_capacity(spec.nodes.len());

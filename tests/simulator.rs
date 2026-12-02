@@ -1257,6 +1257,52 @@ fn simultaneous_clocks_and_partial_round_visibility() {
 }
 
 #[test]
+fn adding_a_bus_adapter_on_a_held_latch_control_preserves_its_value() {
+    for reused in [false, true] {
+        let mut nodes = vec![
+            input("s", "0"),
+            input("r", "0"),
+            node("q", "NOR", 1),
+            node("nq", "NOR", 1),
+        ];
+        let adapters = [node("join", "Joiner", 2), node("split", "Splitter", 2)];
+        if reused {
+            nodes.extend(adapters.clone());
+        }
+        let mut wires = vec![
+            wire("r", 0, "q", 0),
+            wire("nq", 0, "q", 1),
+            wire("s", 0, "nq", 0),
+            wire("q", 0, "nq", 1),
+        ];
+        let mut run = Run::new(nodes.clone(), wires.clone());
+        run.set("s", "1");
+        run.settle(1);
+        run.set("s", "0");
+        run.settle(1);
+        assert_eq!((run.value("q"), run.value("nq")), ("1", "0"));
+        if !reused {
+            nodes.extend(adapters);
+        }
+        wires[0] = wire("split", 1, "q", 0);
+        wires.extend([wire("r", 0, "join", 1), wire("join", 0, "split", 0)]);
+        run.sim = run
+            .sim
+            .edited(&json!({"nodes":nodes,"wires":wires}).to_string())
+            .unwrap();
+        assert_eq!(run.settle(1).0["status"], "stable");
+        assert_eq!(
+            (run.value("q"), run.value("nq")),
+            ("1", "0"),
+            "reused {reused}"
+        );
+        run.set("r", "1");
+        assert_eq!(run.settle(1).0["status"], "stable");
+        assert_eq!((run.value("q"), run.value("nq")), ("0", "1"));
+    }
+}
+
+#[test]
 fn editing_a_held_latch_preserves_state_and_clock_phase_for_new_probes() {
     let mut nodes = vec![
         input("s", "0"),

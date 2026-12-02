@@ -164,9 +164,16 @@ impl Engine {
         }
         next.circuit
             .restore_levels(&self.circuit, &self.levels, &self.pending, &mut next.levels);
+        // Even unchanged drivers may have new connections. Resolve all passive
+        // wiring before a held latch sees a newly inserted adapter's initial X.
+        next.pending.fill(true);
+        next.frontier.clear();
         for i in 0..next.circuit.nodes.len() {
-            // Wires may have been disconnected even when no driver changed.
-            schedule(i, &mut next.pending, &mut next.frontier);
+            if next.circuit.is_immediate_wiring(i) {
+                next.wiring.push(i);
+            } else {
+                next.frontier.push(i);
+            }
         }
         next
     }
@@ -299,9 +306,7 @@ impl Engine {
             for &(sink, _) in &self.circuit.sinks[slot] {
                 if self.circuit.nodes[sink].kind.is_observer() {
                     schedule(sink, &mut self.dirty, &mut self.changes);
-                } else if self.circuit.nodes[sink].kind.is_wiring()
-                    && !self.circuit.feedback_wiring.contains(&sink)
-                {
+                } else if self.circuit.is_immediate_wiring(sink) {
                     // Wire junctions and bus lanes settle before gates sample an edge.
                     // Wiring on a combinational loop participates in its timed rounds.
                     schedule(sink, &mut self.pending, &mut self.wiring);
