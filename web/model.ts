@@ -9,7 +9,7 @@ export {
   type Rotation, type ShiftType, type TransistorType, type Wire, type WireSource, type WireTarget,
 } from './model/components.ts'
 export { configureExtension, configureFlipFlop, configurePins, replaceComponent, type PinProperty } from './model/component-properties.ts'
-export { prepareDocument, validateDocument } from './model/document.ts'
+export { prepareDocument, prepareDocumentEdit, validateDocument } from './model/document.ts'
 export {
   moveComponents, rebasePoint, removeComponents, resizeComponent, rotateComponents, setGateLocation, setSelectBits,
   setTransistorType, translatedWirePoints,

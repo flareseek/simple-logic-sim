@@ -169,3 +169,15 @@ Each comparison checked the validated document, compiled engine circuit and wire
 Run `npm run bench:runtime` to measure the built-in Raster & controller circuit through the production WASM engine and the editor's display canvas in headless Chromium. The benchmark opens the bus trace, selects Fast, and times 12 frame intervals after warm-up. Each regular frame advances 131,072 master-clock edges, including blanking. The result reports RGBA updates delivered to the canvas, elapsed time per frame and simulated edges per second. The test suite checks both complete pixel images and controller-driven palette changes. [Measurement script](runtime.mjs) · [Circuit](../examples/raster-controller.logic.json) · [Pixel checks](../tests/browser-raster-example.mjs)
 
 On an Apple M3 Pro with Chrome 149.0.7827.55, one run produced 11.10 frames per second, a median interval of 89.75 ms and 1,455,547 simulated edges per second. This circuit exercises raster timing, a palette ROM and a divide-by-three enable. Measuring a complete NES requires a circuit with its CPU, PPU and cartridge logic.
+
+## Editing reusable circuits
+
+The following medians compare the editor model and canvas layout with `1f6a46a` on an Apple M3 Pro running Node 24.19. Each timing covers the operation named in the table.
+
+| Operation | Workload | Before | After |
+| --- | --- | ---: | ---: |
+| Prepare an edit that connects an Input to a Probe | 1,024 NOT gates and a placed subcircuit containing a populated 32 KiB ROM | 2.82 ms | 0.20 ms |
+| Apply a port rename to the parent sheet | 256 instances on a board with 33,280 wires | 2.59 ms | 0.26 ms |
+| Recompute wire paths and junctions for one drag step | 8,192 components with 2,048 independent three-way fan-outs | 5.19 ms | 0.27 ms |
+
+The first two rows use three runs after warm-up. The drag row uses five runs of 15 steps after warm-up. Preparing the fan-out cache added about 1–2 ms to the initial wire layout of that board. The drag comparison checked the resulting paths, junctions and paint order against a full rebuild.

@@ -13,7 +13,13 @@ import {
 } from './validation.ts'
 import { checkWires, parseWire } from './wiring.ts'
 
-function readComponent(raw: unknown, existingNodes: ReadonlyMap<string, Component>, parts: Map<string, PartDefinition>): Component {
+function readComponent(raw: unknown, existingNodes: ReadonlyMap<string, Component>, parts: Map<string, PartDefinition>,
+  previous?: Component): Component {
+  if (previous && raw === previous && previous.kind !== 'Subcircuit' && !existingNodes.has(previous.id)) {
+    // Probes acquire their width during wire validation. An instance must
+    // resolve its ports against this revision's library, even if it did not move.
+    return previous.kind === 'Probe' ? { ...previous } : previous
+  }
   if (!isRecord(raw) || typeof raw.id !== 'string' || !raw.id.trim() || existingNodes.has(raw.id))
     throw Error('Component IDs must be unique, nonempty strings.')
   if (!isOneOf(kinds, raw.kind) || typeof raw.label !== 'string')
@@ -118,7 +124,7 @@ function readComponent(raw: unknown, existingNodes: ReadonlyMap<string, Componen
   return node
 }
 
-function readDocument(data: unknown, depth = 0, disconnectPorts = false) {
+function readDocument(data: unknown, depth = 0, disconnectPorts = false, previous?: CircuitDocument) {
   checkPartDepth(depth)
   if (!isRecord(data) || data.version !== 1)
     throw Error('Unsupported circuit file version. Expected version 1.')
@@ -130,6 +136,11 @@ function readDocument(data: unknown, depth = 0, disconnectPorts = false) {
     for (const entry of data.parts) {
       if (!isRecord(entry) || typeof entry.id !== 'string' || !entry.id.trim() || parts.has(entry.id))
         throw Error('Subcircuit definitions need unique, nonempty IDs.')
+      const known = previous?.parts?.[parts.size]
+      if (known && entry.id === known.id && entry.circuit === known.circuit) {
+        parts.set(known.id, known)
+        continue
+      }
       const circuit: CircuitDocument = readDocument(entry.circuit, depth + 1).document
       definitionPorts(circuit)
       parts.set(entry.id, { id: entry.id, circuit })
@@ -137,7 +148,7 @@ function readDocument(data: unknown, depth = 0, disconnectPorts = false) {
   }
   const nodes = new Map<string, Component>()
   for (const raw of data.nodes) {
-    const node = readComponent(raw, nodes, parts)
+    const node = readComponent(raw, nodes, parts, previous?.nodes[nodes.size])
     nodes.set(node.id, node)
   }
   const wires = data.wires.map((raw) => {
@@ -146,7 +157,7 @@ function readDocument(data: unknown, depth = 0, disconnectPorts = false) {
   })
   const wiring = checkWires(nodes, wires, true)
   const document: CircuitDocument = { version: 1, name: data.name, nodes: [...nodes.values()], wires }
-  if (parts.size) document.parts = [...parts.values()]
+  if (parts.size) document.parts = previous && previous.parts === data.parts ? previous.parts : [...parts.values()]
   const runtime = readRuntime(data.runtime, nodes, disconnectPorts)
   if (runtime) document.runtime = runtime
   return { document, wiring }
@@ -158,7 +169,16 @@ export function validateDocument(data: unknown): CircuitDocument {
 
 /** Validate and compile a single document revision using the same inferred net widths. */
 export function prepareDocument(data: unknown, disconnectPorts = false) {
-  const { document, wiring } = readDocument(data, 0, disconnectPorts)
+  return compileDocument(readDocument(data, 0, disconnectPorts))
+}
+
+/** The editor's previous revision is validated and immutable. File imports
+ * always take the full validation path, even when IDs or names coincide. */
+export function prepareDocumentEdit(next: CircuitDocument, previous: CircuitDocument) {
+  return compileDocument(readDocument(next, 0, true, previous))
+}
+
+function compileDocument({ document, wiring }: ReturnType<typeof readDocument>) {
   const wireSources = new Map<string, Endpoint>()
   const circuit = compileTopology(document, wireSources, wiring ?? null)
   return { document, wireSources, circuit }

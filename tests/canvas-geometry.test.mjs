@@ -5,10 +5,39 @@ import {
   selectionBounds, symbolFootprint, translatedWirePoints,
 } from '../web/canvas-geometry.ts'
 import { autoRoute, crossesBody } from '../web/wire-routing.ts'
+import { CanvasLayout } from '../web/canvas-layout.ts'
 
 const point = (x, y) => ({ x, y })
 const source = point(60, 48)
 const sink = point(180, 96)
+
+test('moving one fan-out retains other nets and matches a complete layout in paint order', () => {
+  const nodes = [], wires = []
+  for (const [net, count] of [2, 1, 2].entries()) {
+    const y = net * 360, id = 'src' + net
+    nodes.push({ id, kind: 'Input', label: id, x: 0, y, width: 1, value: '0' })
+    for (let i = 0; i < count; i++) {
+      const dest = { id: id + '-' + i, kind: 'Output', label: 'Out', x: 300, y: y + 96 * i, width: 1 }
+      nodes.push(dest)
+      wires.push({ from: { node: id, pin: 0 }, to: { node: dest.id, pin: 0 }, points: [point(144, y)] })
+    }
+  }
+  const doc = { version: 1, name: 'Branched buses', nodes, wires }
+  const layout = new CanvasLayout()
+  layout.setDocument(doc, false)
+  layout.rebuildLines()
+  const unaffected = layout.traces.find(trace => trace.source.node === 'src2')
+  const moved = { ...nodes[0], x: 48, y: 24 }
+  layout.placeNode(moved)
+  layout.rebuildLines(new Set([moved.id]))
+  assert.equal(layout.traces.find(trace => trace.source.node === 'src2'), unaffected)
+  const full = new CanvasLayout()
+  full.setDocument({ ...doc, nodes: [moved, ...nodes.slice(1)] }, false)
+  full.rebuildLines()
+  assert.deepEqual(layout.traces, full.traces)
+  assert.deepEqual(layout.junctions, full.junctions)
+  assert.deepEqual(layout.sharedPaintOrder, full.sharedPaintOrder)
+})
 
 test('arithmetic operands, auxiliary pins and comparison flags keep their routing directions when rotated', () => {
   const west = (y, width) => [-48, y, 0, width], east = (y, width) => [48, y, 0, width]

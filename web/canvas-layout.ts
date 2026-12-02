@@ -124,6 +124,7 @@ function symbolBounds(node: Component): Bounds {
 }
 
 type MovingNodes = { ids: ReadonlySet<string>; delta: Point }
+type Fanout = { lines: Line[]; traces: Trace[]; junctions: Junction[] }
 
 /** World-space nodes and wire paths used by drawing, hit testing and drag previews. */
 export class CanvasLayout {
@@ -134,6 +135,8 @@ export class CanvasLayout {
   junctions: Junction[] = []
   readonly sources = new Map<string, Endpoint>()
   readonly sharedPaintOrder = new Map<string, number>()
+  private fanouts = new Map<string, Fanout>()
+  private singleTraceCount = 0
   private wireSources: ReadonlyMap<string, Endpoint> = new Map()
   private routingObstacles: RoutingBounds[] | null = null
   private dragIndex?: { id: string; index: WireBodyIndex }
@@ -290,7 +293,7 @@ export class CanvasLayout {
     if (changedNodes) {
       const area = emptyBounds()
       for (const id of changedNodes) includeBounds(area, symbolFootprint(this.items.get(id)!.node))
-      let sharedChanged = false
+      const changedFanouts = new Set<string>()
       for (const line of this.lines) {
         const { wire } = line
         // A previously clear automatic path only changes if a body lands on it.
@@ -301,25 +304,28 @@ export class CanvasLayout {
         const from = this.getPin(wire.from, wire.from.side ?? 'out')!
         const to = this.getPin(wire.to, wire.to.side ?? 'in')!
         Object.assign(line, layout(wire, from, to))
-        if (this.sharedPaintOrder.size && this.sharedPaintOrder.has(signalKey(line.source))) sharedChanged = true
+        if (this.fanouts.size) {
+          const key = signalKey(line.source)
+          if (this.fanouts.has(key)) changedFanouts.add(key)
+        }
       }
       // Unbranched traces already reference their individual lines.
-      if (!sharedChanged) return
-    } else {
-      this.lines = []
-      for (const [index, wire] of this.doc.wires.entries()) {
-        const from = this.getPin(wire.from, wire.from.side ?? 'out')
-        const to = this.getPin(wire.to, wire.to.side ?? 'in')
-        if (!from || !to) continue
-        this.lines.push({ index, wire, source: endpoint(this.netSource(from)), ...layout(wire, from, to) })
-      }
+      if (changedFanouts.size) this.rebuildFanouts(changedFanouts)
+      return
+    }
+    this.lines = []
+    for (const [index, wire] of this.doc.wires.entries()) {
+      const from = this.getPin(wire.from, wire.from.side ?? 'out')
+      const to = this.getPin(wire.to, wire.to.side ?? 'in')
+      if (!from || !to) continue
+      this.lines.push({ index, wire, source: endpoint(this.netSource(from)), ...layout(wire, from, to) })
     }
     this.rebuildTraces()
   }
 
   private rebuildTraces() {
     // A lone wire already is its paint trace. Only fan-out nets need a path list and a sweep.
-    const nets = new Map<string, Line | Point[][]>()
+    const nets = new Map<string, Line | Line[]>()
     this.sources.clear()
     for (const line of this.lines) {
       const key = signalKey(line.source)
@@ -327,22 +333,39 @@ export class CanvasLayout {
       if (!net) {
         nets.set(key, line)
         this.sources.set(key, line.source)
-      } else if (Array.isArray(net)) net.push(line.path)
-      else nets.set(key, [net.path, line.path])
+      } else if (Array.isArray(net)) net.push(line)
+      else nets.set(key, [net, line])
     }
     this.traces = []
-    const branches = new Map<string, Point[][]>()
-    for (const [key, net] of nets) {
-      if (Array.isArray(net)) branches.set(key, net)
-      else this.traces.push(net)
-    }
-    const { shared, junctions } = compileBranches(branches)
-    this.junctions = junctions
+    this.fanouts.clear()
     this.sharedPaintOrder.clear()
-    for (const [net, paths] of shared) {
-      this.sharedPaintOrder.set(net, this.doc.wires.length + this.sharedPaintOrder.size)
-      const source = this.sources.get(net)!
-      for (const path of paths) this.traces.push({ source, path, bounds: lineBounds(path) })
+    for (const [key, net] of nets) {
+      if (Array.isArray(net)) {
+        this.fanouts.set(key, { lines: net, traces: [], junctions: [] })
+        this.sharedPaintOrder.set(key, this.doc.wires.length + this.sharedPaintOrder.size)
+      } else this.traces.push(net)
+    }
+    this.singleTraceCount = this.traces.length
+    this.rebuildFanouts(this.fanouts.keys())
+  }
+
+  private rebuildFanouts(changed: Iterable<string>) {
+    const paths = new Map<string, Point[][]>()
+    for (const key of changed) paths.set(key, this.fanouts.get(key)!.lines.map(line => line.path))
+    const { shared, junctions } = compileBranches(paths)
+    for (const [key, segments] of shared) {
+      const net = this.fanouts.get(key)!
+      const source = net.lines[0].source
+      net.traces = segments.map(path => ({ source, path, bounds: lineBounds(path) }))
+      net.junctions = []
+    }
+    for (const dot of junctions) this.fanouts.get(dot.net)!.junctions.push(dot)
+    // Single wires paint first, then fan-outs in their original document order.
+    this.traces.length = this.singleTraceCount
+    this.junctions = []
+    for (const net of this.fanouts.values()) {
+      for (const trace of net.traces) this.traces.push(trace)
+      for (const dot of net.junctions) this.junctions.push(dot)
     }
   }
 }

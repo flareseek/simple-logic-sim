@@ -6,7 +6,7 @@ import { memoryDialog, openMemoryEditor } from './memory-editor'
 import { exampleDocument } from './examples'
 import {
   canPlacePart, createWire, defaultComponentProperties, emptyCircuit, instantiatePart, kinds, moveComponents,
-  normalizeValue, pinWidths, prepareDocument, rebasePoint, removeComponents, removePartDefinition,
+  normalizeValue, pinWidths, prepareDocument, prepareDocumentEdit, rebasePoint, removeComponents, removePartDefinition,
   replaceComponent, replacePartDefinition, replaceSheet,
   resizeComponent, rotateComponents, sameSheetPath, sameWireEndpoints, setGateLocation, sheetAt, sheetDefinitionPath, sheetInstancePath,
   sheetSignals, topology, visibleLoopNodes,
@@ -575,7 +575,7 @@ async function changeValue(n: Component, value: string) {
 // Commit the editor document only after the Worker has prepared and settled
 // its candidate. The old document and simulator survive malformed imports.
 function loadTopology(next: CircuitDocument, mode: 'edit' | 'restart' = 'edit') {
-  const prepared = prepareDocument(next, true)
+  const prepared = prepareDocumentEdit(next, doc)
   const checked = prepared.document
   // Internal edits already contain validated positions and routes. Share their
   // records across history and keep the validator's inferred Probe widths.

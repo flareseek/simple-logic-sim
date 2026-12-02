@@ -182,12 +182,18 @@ export function replacePartDefinition(doc: CircuitDocument, partId: string, circ
   const before = interfacePorts(previous.circuit), after = interfacePorts(circuit)
   // An internal edit with the same public pins only replaces the library
   // entry. Preserve parent layout, wiring, and runtime binding identities.
-  const samePorts = (['in', 'out'] as const).every(side =>
-    before[side].length === after[side].length && before[side].every((p, i) => {
-      const q = after[side][i]
-      return p.id === q.id && p.width === q.width && p.label === q.label
-    }))
+  const sides = ['in', 'out'] as const
+  const stablePins = sides.every(side => before[side].every((p, i) => {
+    const q = after[side][i]
+    return q && p.id === q.id && p.width === q.width
+  }))
+  const samePorts = stablePins && sides.every(side => before[side].length === after[side].length &&
+    before[side].every((p, i) => p.label === after[side][i].label))
   if (samePorts && doc.nodes.every(n => n.partId !== partId || n[partPorts])) return { ...doc, parts }
+  const nodes = doc.nodes.map(n => n.partId === partId ? { ...n, [partPorts]: after } : n)
+  // Renames and appended pins change the instance symbol but preserve every
+  // existing endpoint. Keep the parent's wires and observers shared with Undo.
+  if (stablePins) return { ...doc, parts, nodes }
   const indices = {
     in: new Map(after.in.map((port, index) => [port.id, index])),
     out: new Map(after.out.map((port, index) => [port.id, index])),
@@ -213,10 +219,14 @@ export function replacePartDefinition(doc: CircuitDocument, partId: string, circ
     runtime.bus = { ...runtime.bus, address: output(address), data: output(data), rw: output(rw),
       ...(strobe && { strobe: output(strobe) }) }
   }
-  return { ...doc, ...(runtime && { runtime }), parts,
-    nodes: doc.nodes.map(n => instances.has(n.id) ? { ...n, [partPorts]: after } : n),
-    wires: doc.wires.map(w => ({ ...w, from: remap(w.from, w.from.side ?? 'out'), to: remap(w.to, w.to.side ?? 'in') })),
+  let wires = doc.wires
+  for (const [i, w] of doc.wires.entries()) {
+    const from = remap(w.from, w.from.side ?? 'out'), to = remap(w.to, w.to.side ?? 'in')
+    if (from === w.from && to === w.to) continue
+    if (wires === doc.wires) wires = wires.slice()
+    wires[i] = { ...w, from, to }
   }
+  return { ...doc, ...(runtime && { runtime }), parts, nodes, wires }
 }
 
 /** Unwrap a diagnostic for a generated bus or a gate within an instance.

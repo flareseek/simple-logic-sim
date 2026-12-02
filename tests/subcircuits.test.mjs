@@ -60,6 +60,21 @@ test('updating a definition preserves wires by source port ID and rejects remova
   assert.equal(host.wires[0].to.pin, 0)
 })
 
+test('renaming or appending a port shares the parent wiring across edit history', async () => {
+  const { partPorts, replacePartDefinition } = await import('../web/model.ts')
+  const source = circuit('Cell', [node('A', 'Input'), node('Q', 'Output')], [wire('A', 'Q')])
+  const host = validateDocument({ ...circuit('Board', [node('in', 'Input'), instance('unit', 'cell')],
+    [wire('in', 'unit')], [{ id: 'cell', circuit: source }]),
+    runtime: { trigger: { signal: { node: 'unit', pin: 0 }, edge: 'rising' } } })
+  const renamed = [{ ...source.nodes[0], label: 'Data' }, source.nodes[1]]
+  for (const nodes of [renamed, [...renamed, node('E', 'Input')]]) {
+    const updated = replacePartDefinition(host, 'cell', { ...source, nodes })
+    assert.deepEqual(updated.nodes[1][partPorts].in.map(p => p.label), nodes.filter(n => n.kind === 'Input').map(n => n.label))
+    assert.equal(updated.wires, host.wires)
+    assert.equal(updated.runtime, host.runtime)
+  }
+})
+
 test('removing a definition deletes its local instances, wires and dependent runtime bindings', async () => {
   const { removePartDefinition } = await import('../web/model.ts')
   const raw = circuit('Board', [node('cell', 'Input', 8), instance('a', 'cell'), instance('b', 'cell'),

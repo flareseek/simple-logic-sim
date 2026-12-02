@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  validateDocument, prepareDocument, normalizeValue, connectPins, moveComponents, pinWidths, rebasePoint, resizeComponent, rotateComponents,
+  validateDocument, prepareDocument, prepareDocumentEdit, normalizeValue, connectPins, moveComponents, pinWidths, rebasePoint, resizeComponent, rotateComponents,
   topology, defaultComponentProperties, setTransistorType, setGateLocation, terminalKey,
   formatMemoryImage, parseMemoryImage, resizeMemory, setSelectBits,
 } from '../web/model.ts'
@@ -21,6 +21,28 @@ const circuit = () => ({
   name: 'Experiment',
   nodes: [component('i', 'Input', 4), component('s', 'Splitter', 4), component('q', 'Output')],
   wires: [],
+})
+
+test('preparing an edit shares validated ROMs and libraries and rechecks changed inputs', () => {
+  const rom = { ...component('prg', 'ROM', 8), addressBits: 3, contents: { 5: '10100001' } }
+  const part = { id: 'memory', circuit: { ...circuit(), nodes: [rom, component('data', 'Output', 8)] } }
+  const board = validateDocument({ ...circuit(), nodes: [rom, component('tap', 'Probe')], parts: [part] })
+  const wire = { from: endpoint('prg'), to: endpoint('tap'), points: [] }
+  const next = { ...board, wires: [wire] }
+  const edit = prepareDocumentEdit(next, board)
+  assert.deepEqual(edit, prepareDocument(next, true))
+  assert.equal(edit.circuit.nodes[0].contents, board.nodes[0].contents)
+  assert.equal(edit.document.parts, board.parts)
+  assert.equal(edit.document.nodes[1].width, 8)
+  assert.equal(board.nodes[1].width, 1)
+  const changedRom = patch => ({ ...board, nodes: [{ ...board.nodes[0], ...patch }] })
+  assert.throws(() => prepareDocumentEdit(changedRom({ addressBits: 2 }), board), /address/i)
+  assert.throws(() => prepareDocumentEdit(changedRom({ width: 4 }), board), /word/i)
+  assert.throws(() => prepareDocumentEdit(changedRom({ contents: { 3: 'invalid' } }), board), /word/i)
+  const duplicate = { ...board.nodes[0], id: 'tap' }
+  assert.throws(() => prepareDocumentEdit({ ...board, nodes: [duplicate, board.nodes[1]] }, board), /unique/i)
+  const badPart = { ...part, circuit: { ...part.circuit, nodes: [rom, rom] } }
+  assert.throws(() => prepareDocumentEdit({ ...board, parts: [badPart] }, board), /unique/i)
 })
 
 test('bus input retains unknown bits and the unsigned 32nd bit', () => {
