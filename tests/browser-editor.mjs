@@ -77,8 +77,20 @@ await withBrowser(async (page, _version, origin) => {
     for await (const chunk of await download.createReadStream()) chunks.push(chunk);
     return JSON.parse(Buffer.concat(chunks));
   }
+  // Chromium can discard the eleventh download in one second. Pace this
+  // fixture's repeated Save presses so each export reaches the browser.
+  const downloadTimes = [];
+  page.on('download', () => downloadTimes.push(performance.now()));
+  async function clickSave() {
+    const tenthLatest = downloadTimes.at(-10);
+    if (tenthLatest !== undefined) {
+      const remaining = 1000 - (performance.now() - tenthLatest);
+      if (remaining > 0) await new Promise(resolve => setTimeout(resolve, Math.ceil(remaining)));
+    }
+    await el('#save').click();
+  }
   async function save() {
-    const [download] = await Promise.all([page.waitForEvent('download'), el('#save').click()]);
+    const [download] = await Promise.all([page.waitForEvent('download'), clickSave()]);
     return readSavedCircuit(download);
   }
   async function open(doc) {
@@ -317,7 +329,7 @@ await withBrowser(async (page, _version, origin) => {
   // An action on the outgoing canvas cannot edit a new file with matching IDs.
   await holdReply(); await open({...parallels,name:'Replacement'}); await replyHeld();
   const outgoingDownload = page.waitForEvent('download');
-  await el('#save').click();
+  await clickSave();
   await click(120,120);
   await el('#rename').click();
   await el('#circuit-name').fill('Outgoing circuit title');
@@ -343,7 +355,7 @@ await withBrowser(async (page, _version, origin) => {
   page.once('dialog', dialog => dialog.accept());
   await open({ ...parallels, name: 'Next file' });
   const editedDownload = page.waitForEvent('download');
-  await el('#save').click();
+  await clickSave();
   await releaseReply();
   const editedFile = await editedDownload;
   const editedCircuit = await readSavedCircuit(editedFile);
@@ -430,7 +442,7 @@ await withBrowser(async (page, _version, origin) => {
   let downloads = 0;
   const countDownload = () => downloads++;
   page.on('download', countDownload);
-  await el('#save').click();
+  await clickSave();
   await releaseReply();
   await textIs('#edge-count', 'Edge 1');
   assert.match(await el('#toast').textContent(), /binary digits/i,
