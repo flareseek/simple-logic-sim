@@ -184,11 +184,8 @@ fn divide(low: Signal, divisor: Signal, upper: Signal, width: u8) -> (Signal, Si
     if low == zero && upper == zero {
         return (zero, zero);
     }
-    if divisor.known != mask {
-        return (Signal::X, Signal::X);
-    }
     let d = divisor.bits;
-    if d.is_power_of_two() {
+    if divisor.known == mask && d.is_power_of_two() {
         let shift = d.trailing_zeros();
         let from_upper = u32::from(width) - shift;
         let quotient = word(
@@ -202,25 +199,59 @@ fn divide(low: Signal, divisor: Signal, upper: Signal, width: u8) -> (Signal, Si
         );
         return (quotient, remainder);
     }
-    if low.known != mask || upper.known != mask {
-        return (Signal::X, Signal::X);
+    if (low.known & upper.known & divisor.known) == mask {
+        let (q, r) = divide_words(low.bits, d, upper.bits, width);
+        return (word(q, mask), word(r, mask));
     }
-    if upper.bits == 0 {
-        return (word(low.bits / d, mask), word(low.bits % d, mask));
+
+    let min_d = divisor.ones().max(1);
+    let max_d = (mask & !divisor.zeros()).max(1);
+    let max_low = mask & !low.zeros();
+    let min_upper = upper.ones();
+    let max_upper = mask & !upper.zeros();
+    if max_upper == 0 && max_low < min_d {
+        return (zero, low.logic_value());
+    }
+    // Keep the common prefix of every unsigned integer in an inclusive range.
+    let range = |min: u128, max: u128| {
+        let varying = u128::BITS - (min ^ max).leading_zeros();
+        word(min, mask & u128::MAX.checked_shl(varying).unwrap_or(0))
+    };
+    let possible_remainders = range(0, max_d - 1);
+    // These are the upper quotient words at the two extremes. A change can
+    // wrap the low quotient word through zero, destroying its common prefix.
+    if min_upper / max_d != max_upper / min_d {
+        return (Signal::X, possible_remainders);
+    }
+    let (min_q, min_r) = divide_words(low.ones(), max_d, min_upper, width);
+    let (max_q, max_r) = divide_words(max_low, min_d, max_upper, width);
+    // When the full quotient is fixed, N - Q*D increases with the dividend
+    // and decreases with the divisor. The same endpoints bound the remainder.
+    let remainder = if min_q == max_q {
+        range(min_r, max_r)
+    } else {
+        possible_remainders
+    };
+    (range(min_q, max_q), remainder)
+}
+
+fn divide_words(low: u128, d: u128, upper: u128, width: u8) -> (u128, u128) {
+    if upper == 0 {
+        return (low / d, low % d);
     }
     // Long division of the low half starts with the remainder from the
     // upper half. Only the low word of the quotient is exposed at the pin.
-    let mut remainder = upper.bits % d;
+    let mut remainder = upper % d;
     let mut quotient = 0;
     for index in (0..width).rev() {
         let overflow = remainder >> 127 != 0;
-        remainder = (remainder << 1) | ((low.bits >> index) & 1);
+        remainder = (remainder << 1) | ((low >> index) & 1);
         if overflow || remainder >= d {
             remainder = remainder.wrapping_sub(d);
             quotient |= 1 << index;
         }
     }
-    (word(quotient, mask), word(remainder, mask))
+    (quotient, remainder)
 }
 
 fn compare(a: Signal, b: Signal, width: u8, signed: bool) -> [Signal; 3] {
@@ -403,6 +434,25 @@ mod tests {
         for (left, right) in [(a, b), (b, a)] {
             assert_eq!(multiply(left, right, parse("000"), 3), expected);
         }
+    }
+
+    #[test]
+    fn partially_known_division_preserves_bounded_quotients_and_remainders() {
+        // Every possible dividend is smaller than every possible divisor.
+        assert_eq!(
+            divide(parse("000X0Z"), parse("01X001"), parse("000000"), 6),
+            (parse("000000"), parse("000X0X"))
+        );
+        // 18..19 divided by 3 gives 6 with remainder 0..1.
+        assert_eq!(
+            divide(parse("001X"), parse("0011"), parse("0001"), 4),
+            (parse("0110"), parse("000X"))
+        );
+        // The double-width quotient wraps from 15 to 16 at the output pin.
+        assert_eq!(
+            divide(parse("XXXX"), parse("0011"), parse("001X"), 4),
+            (parse("XXXX"), parse("00XX"))
+        );
     }
 
     #[test]
