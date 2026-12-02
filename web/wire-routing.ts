@@ -279,10 +279,19 @@ export function fromPin(pin: Pin, waypoint: Point, obstacles: readonly RoutingBo
   return betweenLeads(pin, waypoint, heading(pin, pin.side === 'in'), 'any', obstacles)
 }
 
+/** Check only the new leg for obstructions, keeping every preceding waypoint fixed. */
+export function toWaypoint(leg: Point[], start: Pin | Axis, obstacles: readonly RoutingBounds[]): Point[] {
+  if (leg.length < 2) return leg
+  const departure = typeof start === 'string' ? start : heading(start, start.side === 'in')
+  return clearPath(leg, departure, obstacles, [], 'any')
+}
+
 /** Last manual leg from a fixed waypoint to a pin, preserving all preceding bends. */
-export function toPin(prefix: Point[], pin: Pin, obstacles: readonly RoutingBounds[]): Point[] {
+export function toPin(prefix: Point[], pin: Pin, obstacles: readonly RoutingBounds[], preferred?: Point[]): Point[] {
   const last = prefix[prefix.length - 1]
-  const leg = betweenLeads(last, pin, 'any', heading(pin, pin.side === 'out'), obstacles, [prefix])
+  const arrival = heading(pin, pin.side === 'out')
+  const leg = preferred ? clearPath(preferred, 'any', obstacles, [], arrival)
+    : betweenLeads(last, pin, 'any', arrival, obstacles, [prefix])
   return compact([...prefix, ...leg.slice(1)])
 }
 
@@ -352,16 +361,21 @@ export function betweenTaps(start: Point, departure: Axis, end: Point, arrival: 
 }
 
 /** Join the tapped wire to a manual waypoint and any bends already drawn from the input. */
-export function joinBranch(prefix: Point[], axis: 'h' | 'v', trunk: Point[], tail: Point[]): Point[] {
+export function joinBranch(prefix: Point[], axis: Axis, trunk: Point[], tail: Point[], obstacles: readonly RoutingBounds[] = []): Point[] {
   const tap = prefix[prefix.length - 1], end = tail[0]
   const horizontal = { x: end.x, y: tap.y }, vertical = { x: tap.x, y: end.y }
   const tracks = [trunk, tail]
+  const onTrunk = hitSegment(trunk, end, 0)
   let leg = compact([tap, axis === 'h' ? horizontal : vertical, end])
   // A waypoint placed on the trunk can follow it deliberately. Otherwise
   // leave the junction on a free track, keeping the clicked waypoint fixed.
-  if (!hitSegment(trunk, end, 0) && obstructions(leg, [], tracks).length) {
+  if (!onTrunk && obstructions(leg, [], tracks).length) {
     leg = compact([tap, axis === 'h' ? vertical : horizontal, end])
     if (obstructions(leg, [], tracks).length) leg = autoBranch(tap, axis, end, [], tracks)
+  }
+  if (leg[1] && obstacles.length) {
+    const departure = leg[1].x === tap.x ? 'v' : 'h'
+    leg = clearPath(leg, departure, obstacles, onTrunk ? [] : tracks, 'any')
   }
   return compact([...prefix, ...leg.slice(1), ...tail.slice(1)])
 }

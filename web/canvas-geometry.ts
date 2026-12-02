@@ -305,18 +305,16 @@ export function bendPath(
 }
 
 /** approach is +1 when entering an input from the left, -1 when drawing back to an output. */
-export function pinPath(
-  path: Point[], axis: 'h' | 'v', target: Point, approach: 1 | -1, bounds?: Bounds,
+export function pinLeg(
+  last: Point, previous: Point | undefined, axis: 'h' | 'v', target: Point, approach: 1 | -1, bounds?: Bounds,
 ): Point[] {
-  const last = path[path.length - 1]
-  if (same(last, target)) return compact(path)
-  const previous = path.at(-2)
+  if (same(last, target)) return [last]
   const gap = (target.x - last.x) * approach
   const retraces = previous && previous.y === last.y && (last.x - previous.x) * approach < 0
   if (gap > 0 && (last.y !== target.y || !retraces)) {
-    if (last.y === target.y) return compact([...path, target])
+    if (last.y === target.y) return [last, target]
     const turnX = axis === 'v' ? last.x : target.x - approach * Math.min(GRID * 2, gap / 2)
-    return compact([...path, { x: turnX, y: last.y }, { x: turnX, y: target.y }, target])
+    return compact([last, { x: turnX, y: last.y }, { x: turnX, y: target.y }, target])
   }
 
   // The waypoint is behind the pin or points the other way. Cross its column
@@ -334,9 +332,14 @@ export function pinPath(
   const exitX = axis === 'h' && laneY !== last.y && previous?.x === last.x
     ? last.x + approach * GRID : last.x
   return compact([
-    ...path, { x: exitX, y: last.y }, { x: exitX, y: laneY },
+    last, { x: exitX, y: last.y }, { x: exitX, y: laneY },
     { x: stubX, y: laneY }, { x: stubX, y: target.y }, target,
   ])
+}
+
+export function pinPath(path: Point[], axis: 'h' | 'v', target: Point, approach: 1 | -1, bounds?: Bounds): Point[] {
+  const leg = pinLeg(path[path.length - 1], path.at(-2), axis, target, approach, bounds)
+  return compact([...path, ...leg.slice(1)])
 }
 
 /** Endpoints track the current pins. Saved intermediate vertices remain in world coordinates. */

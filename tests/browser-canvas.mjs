@@ -1082,6 +1082,36 @@ await withBrowser(async (page, _version, origin) => {
   const correctedBus = await latest('connect')
 
   const obstacle = { ...u, id: 'obstacle', kind: 'AND' }
+  const manualSink = { ...v, x: 792 }
+  const blockers = [[312, 132], [480, 252], [636, 360]].map(([x, y], i) =>
+    ({ ...obstacle, id: 'blocker' + i, x, y }))
+  await resetWires([a, manualSink, ...blockers])
+  await click(sourceX, 132)
+  const waypoints = [[480, 132], [480, 360]]
+  for (const [x, y] of waypoints) await click(x, y)
+  const [manualPreview] = await finishAt(...pointOf(pins(manualSink)[0]))
+  const manualSaved = await committedPath()
+  assert.deepEqual(manualSaved, manualPreview)
+  const segments = manualSaved.map(([x, y]) => ({ x, y }))
+  for (const blocker of blockers)
+    assert(!crossesBody(segments, symbolFootprint(blocker)), 'manual wire passes through ' + blocker.id)
+  for (const [x, y] of waypoints)
+    assert(crossesBody(segments, { left: x, right: x, top: y, bottom: y }), 'the routed wire keeps its waypoint')
+  const branchObstacle = { ...obstacle, x: 288, y: 252 }
+  const branchTap = [288, 132], branchEnd = pointOf(pins(manualSink)[0])
+  for (const [startAt, finish] of [[branchTap, branchEnd], [branchEnd, branchTap]]) {
+    await resetWires([a, u, manualSink, branchObstacle], [trunk])
+    await click(...startAt)
+    await click(288, 360)
+    await page.mouse.move(...finish)
+    const drawn = await preview()
+    await click(...finish)
+    const stored = await committedPath()
+    assert.deepEqual(stored, drawn)
+    assert(stored.some(([x, y]) => x === branchTap[0] && y === branchTap[1]), 'a detour keeps the chosen tap')
+    assert(!crossesBody(stored.map(([x, y]) => ({ x, y })), symbolFootprint(branchObstacle)),
+      'a manually drawn branch clears the intervening gate in both drawing directions')
+  }
   // Both the narrow gate input and the wider terminal pin must remain routable
   // past an obstruction, even when the receiving component is off grid.
   for (const sink of [{ ...u, x: 733 }, { ...v, kind: 'AND', x: 733, y: 144 }]) {

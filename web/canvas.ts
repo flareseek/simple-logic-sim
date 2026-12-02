@@ -20,7 +20,7 @@ import {
   tunnelShape,
   verticalPins,
   bendPath,
-  pinPath,
+  pinLeg,
   pinOffsetX,
   pinWidthLabel,
   pins,
@@ -33,7 +33,7 @@ import {
   type Pin,
   type Junction,
 } from './canvas-geometry'
-import { autoBranch, autoRoute, betweenTaps, crossesBody, fromPin, joinBranch, reattachWire, toPin, type RoutingBounds } from './wire-routing'
+import { autoBranch, autoRoute, betweenTaps, crossesBody, fromPin, joinBranch, reattachWire, toPin, toWaypoint, type RoutingBounds } from './wire-routing'
 import { drawNode, drawWire, hitsNodeLabel, ledColor, signalColor } from './canvas-symbols'
 
 type Tool = 'select' | 'pan' | 'wire' | Kind
@@ -1255,10 +1255,11 @@ export class CircuitCanvas {
   private pathToBend(draft: Draft, pos: Point): Point[] {
     const node = this.items.get(draft.start.node)!.node
     const start = draft.path.length === 1 ? { side: draft.start.side, bounds: routingBounds(node) } : undefined
-    const path = bendPath(draft.path, draft.axis, pos, start)
-    if (start && draft.start.rotation && !draft.trunk)
-      return fromPin(draft.start, path[path.length - 1], this.obstacles)
-    return draft.trunk ? joinBranch(draft.path, draft.axis, draft.trunk, [path[path.length - 1]]) : path
+    const leg = bendPath([draft.path.at(-1)!], draft.axis, pos, start)
+    const waypoint = leg.at(-1)!
+    if (draft.trunk) return joinBranch(draft.path, draft.axis, draft.trunk, [waypoint], this.obstacles)
+    if (start && draft.start.rotation) return fromPin(draft.start, waypoint, this.obstacles)
+    return compact([...draft.path, ...toWaypoint(leg, start ? draft.start : draft.axis, this.obstacles).slice(1)])
   }
 
   private pathToPin(draft: Draft, target: Pin, placed?: Component): Point[] {
@@ -1267,9 +1268,9 @@ export class CircuitCanvas {
     const reverse = !draft.trunk && draft.start.side === 'in' && target.side === 'out'
     if (draft.path.length > 1 && !draft.trunk) {
       const bounds = routingBounds(this.items.get(target.node)!.node)
-      const path = target.rotation || draft.start.rotation || draft.start.side === target.side
-        ? toPin(draft.path, target, this.obstacles)
-        : pinPath(draft.path, draft.axis, target, target.side === 'in' ? 1 : -1, bounds)
+      const preferred = target.rotation || draft.start.rotation || draft.start.side === target.side
+        ? undefined : pinLeg(draft.path.at(-1)!, draft.path.at(-2), draft.axis, target, target.side === 'in' ? 1 : -1, bounds)
+      const path = toPin(draft.path, target, this.obstacles, preferred)
       return this.attachDrawnPath(draft.start, target, path)
     }
     const from = reverse ? target : draft.start
@@ -1305,7 +1306,7 @@ export class CircuitCanvas {
         this.obstacles, this.traces.map(trace => trace.path))
       return compact([...branch.path, ...bridge.slice(1), ...tail.slice(1)])
     }
-    const path = joinBranch(branch.path, branch.axis, branch.trunk!, tail)
+    const path = joinBranch(branch.path, branch.axis, branch.trunk!, tail, this.obstacles)
     return this.attachDrawnPath(branch.start, initial.start, path)
   }
 
