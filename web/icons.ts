@@ -7,6 +7,7 @@ const paths: Record<string, string> = {
   controller: '<path d="M7 6h10q3 0 4 4l1 6q.5 4-3 3l-4-3H9l-4 3q-3.5 1-3-3l1-6q1-4 4-4zM5 11h6m-3-3v6"/><circle cx="16" cy="10" r="1"/><circle cx="19" cy="13" r="1"/>',
   Subcircuit: '<rect x="4" y="4" width="16" height="16" rx="1.5"/><path d="M1 8h3m-3 8h3m16-4h3M8 8h4v4H8zm4 2h3v6h-4"/>',
   Input: '<path d="M3 6h12l5 6-5 6H3z M20 12h3"/><path d="M8 12h5m-2-2 2 2-2 2"/>',
+  Switch: '<rect x="2" y="6" width="18" height="12" rx="6"/><circle cx="8" cy="12" r="3.5"/><path d="M20 12h3"/>',
   Output: '<path d="M1 12h4m0-6h12l5 6-5 6H5z"/><circle cx="12" cy="12" r="2"/>',
   Clock: '<rect x="2" y="4.5" width="18" height="15" rx="2"/><path d="M5 15h3V9h5v6h4m3-3h3"/>',
   Probe: '<path d="M1 12h3"/><rect x="4" y="4.5" width="18" height="15" rx="3"/><path d="M7 12h3l2-4 3 8 2-5h2"/>',

@@ -11,6 +11,20 @@ const point = (x, y) => ({ x, y })
 const source = point(60, 48)
 const sink = point(180, 96)
 
+test('the switch output stays outside its body and inside its selection after rotation and resizing', () => {
+  for (const size of [0.5, 1, 3]) {
+    for (const [rotation, dx, dy] of [[0, 45, 0], [90, 0, 45], [180, -45, 0], [270, 0, -45]]) {
+      const node = { id: 'sw', kind: 'Switch', value: '0', width: 1, x: 120, y: 96, sizePercent: size * 100, rotation }
+      const ends = pins(node)
+      assert.deepEqual(ends.map(p => [p.side, p.pin, p.width, p.x, p.y, p.rotation ?? 0]),
+        [['out', 0, 1, 120 + dx * size, 96 + dy * size, rotation]])
+      const [p] = ends, body = symbolFootprint(node), selection = selectionBounds(node)
+      assert(p.x < body.left || p.x > body.right || p.y < body.top || p.y > body.bottom)
+      assert(selection.left < p.x && p.x < selection.right && selection.top < p.y && p.y < selection.bottom)
+    }
+  }
+})
+
 test('moving one fan-out retains other nets and matches a complete layout in paint order', () => {
   const nodes = [], wires = []
   for (const [net, count] of [2, 1, 2].entries()) {

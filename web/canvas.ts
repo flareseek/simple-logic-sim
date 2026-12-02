@@ -845,7 +845,7 @@ export class CircuitCanvas {
         if (g.delta.x || g.delta.y) this.callbacks.move(g.ids, g.delta.x, g.delta.y)
       } else if (g.ids.size > 1) {
         this.selectNodes(new Set([node.id]))
-      } else if (node.kind === 'Input' && node.width === 1) {
+      } else if (node.kind === 'Switch' || (node.kind === 'Input' && node.width === 1)) {
         this.callbacks.toggle(node.id)
       }
     } else if (g?.type === 'resize') {

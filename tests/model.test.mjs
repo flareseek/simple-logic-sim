@@ -83,6 +83,29 @@ test('wide buses preserve bit 127 and partial unknowns through file and pin vali
     assert.throws(() => validateDocument({ ...circuit(), nodes: [component('n', 'NOT', width)] }), /width/i)
   }
 })
+test('a Switch starts off and preserves each binary state across a file round trip', () => {
+  const toggle = { ...component('sw', 'Switch'), ...defaultComponentProperties('Switch') }
+  assert.equal(toggle.value, '0')
+  assert.deepEqual(pinWidths(toggle, 'to'), [])
+  assert.deepEqual(pinWidths(toggle, 'from'), [1])
+  for (const value of ['0', '1']) {
+    const doc = { ...circuit(), nodes: [{ ...toggle, value }, component('q', 'Output')], wires: [line('sw', 'q')] }
+    const restored = validateDocument(JSON.parse(JSON.stringify(doc)))
+    assert.deepEqual(restored, doc)
+    assert.deepEqual(topology(restored).nodes[0], { id: 'sw', kind: 'Input', width: 1, value })
+  }
+})
+
+test('a Switch accepts only a one-bit binary state', () => {
+  const toggle = component('sw', 'Switch')
+  const read = props => validateDocument({ ...circuit(), nodes: [{ ...toggle, ...props }] }).nodes[0]
+  assert.equal(read({}).value, '0')
+  for (const value of ['X', 'Z', '01', 'off', '', null, 1]) {
+    assert.throws(() => read({ value }), /switch.*0.*1/i)
+  }
+  assert.throws(() => read({ width: 2, value: '01' }), /width/i)
+})
+
 test('round trip keeps routes and removes layout from engine topology', () => {
   const doc = circuit()
   doc.wires.push(connectPins(doc, endpoint('i'), endpoint('s'), [{ x: 80, y: 40 }]))

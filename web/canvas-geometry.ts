@@ -139,7 +139,7 @@ export function componentBounds(node: Component, halfWidth: number, halfHeight =
 // Native horizontal extents of the painted symbol, including the outline and
 // inversion bubble. The pin stubs and caption have separate routing clearance.
 const symbolEdges = {
-  Input: [-43, 44], Output: [-44, 43], Probe: [-43, 43], Clock: [-35, 35],
+  Input: [-43, 44], Output: [-44, 43], Probe: [-43, 43], Clock: [-35, 35], Switch: [-35, 35],
   AND: [-28, 28], OR: [-32, 31], XOR: [-40, 31], Buffer: [-31, 31], 'Controlled Buffer': [-31, 31], NOT: [-31, 35],
   NAND: [-28, 41], NOR: [-32, 41], XNOR: [-40, 41],
   Joiner: [-32, 32], Splitter: [-32, 32], 'Bit Extender': [-33, 33],
@@ -204,6 +204,7 @@ export function pinOffsetX(node: Component, side: Side): number {
       case 'XNOR':
         return 51
       case 'Clock':
+      case 'Switch':
       case 'NOT':
         return 45
       default:

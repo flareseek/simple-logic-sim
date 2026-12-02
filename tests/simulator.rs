@@ -1650,6 +1650,37 @@ fn omitted_input_values_default_to_zero_but_explicit_null_is_invalid() {
 }
 
 #[test]
+fn batched_inputs_validate_every_source_before_scheduling_changes() {
+    let mut run = Run::new(
+        vec![
+            input("a", "0"),
+            input("b", "0"),
+            input("wide", "00"),
+            node("out", "Output", 1),
+        ],
+        vec![wire("a", 0, "out", 0)],
+    );
+    run.settle(1);
+    for (last, bits) in [("missing", "1"), ("out", "1"), ("wide", "1"), ("b", "?")] {
+        assert!(
+            run.sim
+                .set_inputs(vec!["a".into(), last.into()], bits)
+                .is_err()
+        );
+        run.settle(1);
+        assert_eq!((run.value("a"), run.value("out")), ("0", "0"));
+    }
+    run.sim
+        .set_inputs(vec!["a".into(), "b".into()], "1")
+        .unwrap();
+    run.settle(1);
+    assert_eq!(
+        (run.value("a"), run.value("b"), run.value("out")),
+        ("1", "1", "1")
+    );
+}
+
+#[test]
 fn bad_topologies_and_input_updates_return_errors() {
     let nodes = vec![
         input("a", "0"),

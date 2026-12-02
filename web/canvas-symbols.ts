@@ -434,6 +434,27 @@ function readout(
   }
 }
 
+function drawSwitch(ctx: CanvasRenderingContext2D, node: Component, on: boolean) {
+  ctx.beginPath()
+  ctx.roundRect(-34, -21, 68, 42, 21)
+  ctx.fillStyle = on ? '#b1dfd0' : '#e3e9e2'
+  ctx.fill()
+  ctx.stroke()
+
+  ctx.translate(on ? 13 : -13, 0)
+  ctx.beginPath()
+  ctx.arc(0, 0, 15, 0, 2 * Math.PI)
+  ctx.fillStyle = PAPER
+  ctx.fill()
+  ctx.stroke()
+  if (node.rotation) ctx.rotate(-node.rotation * Math.PI / 180)
+  ctx.fillStyle = INK
+  ctx.font = '600 17px ' + MONO
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  ctx.fillText(on ? '1' : '0', 0, 0)
+}
+
 function terminal(ctx: CanvasRenderingContext2D, node: Component) {
   ctx.fillStyle = node.kind === 'Input' ? '#edf5ec' : PAPER
   ctx.beginPath()
@@ -587,7 +608,7 @@ export function drawNode(
         ? 31
         : node.kind === 'Output' || node.kind === 'Input' || node.kind === 'Probe'
           ? 42
-          : node.kind === 'Clock'
+          : node.kind === 'Clock' || node.kind === 'Switch'
             ? 34
             : 21
     trace(ctx, [
@@ -598,6 +619,7 @@ export function drawNode(
   const isTerminal = node.kind === 'Input' || node.kind === 'Output' || node.kind === 'Clock' || node.kind === 'Probe'
   const isBus = node.kind === 'Splitter' || node.kind === 'Joiner'
   if (isTerminal) terminal(ctx, node)
+  else if (node.kind === 'Switch') drawSwitch(ctx, node, (values?.[0] ?? node.value) === '1')
   else if (node.kind === 'Subcircuit') subcircuit(ctx, node, nodePins)
   else if (isBus) bus(ctx, node)
   else if (node.kind === 'Transistor') transistor(ctx, node)
@@ -651,7 +673,7 @@ export function drawNode(
     const val = pinValues?.[pin.pin] ?? 'X'.repeat(pin.width)
     ctx.fillStyle = pin.side === 'in' ? INK : signalColor(val)
     ctx.fillRect(px - PIN_SIDE / 2, py - PIN_SIDE / 2, PIN_SIDE, PIN_SIDE)
-    if (pin.side === 'out' && node.kind !== 'Input' && node.kind !== 'Clock') {
+    if (pin.side === 'out' && node.kind !== 'Input' && node.kind !== 'Clock' && node.kind !== 'Switch') {
       const left = pin.rotation === 180
       const y = pin.rotation === 90 ? py + 8 : py - 8
       readout(ctx, val, px + (left ? -5 : 5), y, left ? 'right' : 'left', pin.rotation, caption, node.kind === 'Demultiplexer' || node.kind === 'Subcircuit' || auxiliary)

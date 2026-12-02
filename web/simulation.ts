@@ -8,7 +8,7 @@ type BoardSetup = { observers?: ReturnType<typeof observerBindings>; liveInput?:
 export interface Transaction { edge: number; address: string; data: string; rw: string }
 export type Operation =
   | ({ op: 'load' | 'edit'; circuit: Netlist } & BoardSetup)
-  | { op: 'input'; node: string; value: string; quiet?: boolean }
+  | { op: 'input'; node: string | string[]; value: string; quiet?: boolean }
   | { op: 'observe'; observers: NonNullable<BoardSetup['observers']> }
   | { op: 'fast' | 'sync' }
   | { op: 'step'; edges?: number }

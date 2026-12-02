@@ -4,7 +4,7 @@ import {
 } from '../model'
 import { el } from './dom'
 
-const watchedKinds = new Set<Kind>(['Input', 'Output', 'Clock', 'Probe'])
+const watchedKinds = new Set<Kind>(['Input', 'Switch', 'Output', 'Clock', 'Probe'])
 const inspectorSignalKinds = new Set<Kind>([
   'Bit Extender', 'Transistor', 'Bit Selector', 'Multiplexer', 'Flip-Flop', 'Register', 'Controlled Buffer', 'LED',
 ])
@@ -75,7 +75,7 @@ export class SignalMonitor {
       }
     }
     if (!watched.length) {
-      container.innerHTML = '<p>Add an input, output, clock, or probe to watch its value here.</p>'
+      container.innerHTML = '<p>Add an input, switch, output, clock, or probe to watch its value here.</p>'
       return
     }
     let list = container.querySelector('.signal-list')

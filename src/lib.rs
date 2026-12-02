@@ -41,6 +41,11 @@ impl Simulator {
         self.engine.set_input(id, value)
     }
 
+    /// Schedule a common value for every listed source in one propagation wave.
+    pub fn set_inputs(&mut self, ids: Vec<String>, value: &str) -> Result<(), String> {
+        self.engine.set_inputs(&ids, value)
+    }
+
     /// The caller settles current inputs before requesting a common clock edge.
     pub fn toggle_clocks(&mut self) {
         self.engine.toggle_clocks();

@@ -68,7 +68,10 @@ async function handle(request: Request): Promise<WorkerResult> {
       observers = request.observers
       nextTraceAt = 0
     }
-    if (request.op === 'input') sim.set_input(request.node, request.value)
+    if (request.op === 'input') {
+      if (Array.isArray(request.node)) sim.set_inputs(request.node, request.value)
+      else sim.set_input(request.node, request.value)
+    }
     if (replacing && request.liveInput) sim.set_input(request.liveInput.node, request.liveInput.value)
     const prepareMs = performance.now() - start
     const result = await execute(sim, edges, fast && !!observers.display)

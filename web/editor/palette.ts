@@ -5,7 +5,7 @@ import { el, isImeKey } from './dom'
 
 type PaletteChoice = Kind | DeviceTool
 const groups: [string, readonly PaletteChoice[]][] = [
-  ['Inputs & outputs', ['Input', 'Output', 'Clock', 'Probe', 'LED']],
+  ['Inputs & outputs', ['Input', 'Output', 'Switch', 'Clock', 'Probe', 'LED']],
   ['Runtime I/O', deviceTools],
   ['Logic gates', ['AND', 'OR', 'Buffer', 'Controlled Buffer', 'NOT', 'NAND', 'NOR', 'XOR', 'XNOR']],
   ['Plexers', ['Multiplexer', 'Demultiplexer', 'Decoder', 'Bit Selector']],

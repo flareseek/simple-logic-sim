@@ -6,7 +6,7 @@ import { collapseBoundaries, expandSubcircuits } from './subcircuits.ts'
 import { electricalNets, needsElectricalNets, terminalKey, type SharedWiring } from './wiring.ts'
 
 type EngineNode = Omit<Component, keyof Point | 'kind' | 'label' | 'sizePercent' | 'rotation' | 'gateLocation'> & {
-  kind: Exclude<Kind, 'Tunnel' | 'Subcircuit'> | 'Resolved Net'
+  kind: Exclude<Kind, 'Tunnel' | 'Switch' | 'Subcircuit'> | 'Resolved Net'
 }
 export interface EngineCircuit {
   nodes: EngineNode[]
@@ -22,6 +22,7 @@ export function topology(doc: CircuitDocument, wireSources?: Map<string, Endpoin
 function engineNode(node: Component): EngineNode {
   const { id, kind, width } = node
   if (kind === 'Subcircuit') throw Error('A subcircuit must be expanded before loading the engine.')
+  if (kind === 'Switch') return { id, kind: 'Input', width, value: node.value ?? '0' }
   const compiled: EngineNode = { id, kind: kind === 'Tunnel' ? 'Probe' : kind, width }
   if (node.inputCount !== undefined) compiled.inputCount = node.inputCount
 

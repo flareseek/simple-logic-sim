@@ -3,6 +3,7 @@ export const arithmeticKinds = ['Adder', 'Subtractor', 'Multiplier', 'Divider', 
 export type ArithmeticKind = (typeof arithmeticKinds)[number]
 export const kinds = [
   'Input',
+  'Switch',
   'Output',
   'LED',
   'Probe',
@@ -151,7 +152,7 @@ export function hasMemoryContents(kind: Kind): kind is 'RAM' | 'ROM' {
 }
 
 export function defaultComponentProperties(kind: Kind) {
-  if (kind === 'Input') return { width: 1, value: '0' }
+  if (kind === 'Input' || kind === 'Switch') return { width: 1, value: '0' }
   if (kind === 'Comparator') return { width: 8, numericType: propertyDefaults.numericType } as const
   if (kind === 'Shifter') return { width: 8, shiftType: propertyDefaults.shiftType } as const
   if (isArithmetic(kind)) return { width: 8 }
@@ -219,7 +220,7 @@ export function pinWidths(node: Component, side: 'from' | 'to'): number[] {
     if (kind === 'Output' || kind === 'LED' || kind === 'Probe') return []
     return [width]
   }
-  if (kind === 'Input' || kind === 'Clock') return []
+  if (kind === 'Input' || kind === 'Switch' || kind === 'Clock') return []
   if (kind === 'Flip-Flop') return node.flipFlopType === 'jk' || node.flipFlopType === 'sr' ? [1, 1, 1, 1] : [1, 1, 1]
   if (kind === 'Register') return [width, 1, 1, 1]
   if (hasMemoryContents(kind)) {

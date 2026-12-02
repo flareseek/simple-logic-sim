@@ -75,7 +75,7 @@ export class ComponentInspector {
   }
 
   setInputValue(value: string) {
-    this.displayValue(el<HTMLInputElement>('component-value'), value)
+    this.displayValue(el<Field>('component-value'), value)
   }
 
   private displayValue(field: Field, value: string) {
@@ -262,7 +262,7 @@ function mountComponentFields(
   } else {
     const width = numberField('component-width', kind === 'Bit Extender' ? 'Output Bits' : 'Data Bits', 1, MAX_DATA_BITS,
       n => n.width, value => edit((doc, n) => configurePins(doc, n, 'width', value)))
-    width.disabled = ['Clock', 'Probe', 'LED', 'Flip-Flop', 'Decoder'].includes(kind)
+    width.disabled = ['Clock', 'Switch', 'Probe', 'LED', 'Flip-Flop', 'Decoder'].includes(kind)
   }
   if (supportsSelectBits(kind)) {
     numberField('component-select-bits', 'Select Bits', 1, MAX_SELECT_BITS,
@@ -319,7 +319,10 @@ function mountComponentFields(
     numberField('component-input-count', 'Number of Inputs', 2, MAX_GATE_INPUTS, n => n.inputCount ?? propertyDefaults.inputCount,
       value => edit((doc, n) => configurePins(doc, n, 'inputCount', value)))
   }
-  if (kind === 'Input') {
+  if (kind === 'Switch') {
+    choice('component-value', 'Switch position', ['0', '1'], v => v === '0' ? 'Off (0)' : 'On (1)',
+      n => n.value === '1' ? '1' : '0', v => actions.input(id, v))
+  } else if (kind === 'Input') {
     const value = document.createElement('input')
     value.autocomplete = 'off'
     value.spellcheck = false

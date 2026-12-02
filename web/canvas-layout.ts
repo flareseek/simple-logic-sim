@@ -48,7 +48,7 @@ export function bodyBounds(node: Component, halfWidth: number): Bounds {
   }
   const box = componentBounds(node, halfWidth), scale = componentScale(node)
   // Keep half a grid clear at each pin while enclosing the full body on a pinless side.
-  const inputInset = node.kind === 'Input' || node.kind === 'Clock' ? 0
+  const inputInset = node.kind === 'Input' || node.kind === 'Clock' || node.kind === 'Switch' ? 0
     : Math.max(0, halfWidth + pinOffsetX(node, 'in') + GRID / 2) * scale
   const outputInset = node.kind === 'Output' || node.kind === 'Probe' ? 0
     : Math.max(0, halfWidth - pinOffsetX(node, 'out') + GRID / 2) * scale

@@ -58,6 +58,33 @@ export function sheetInstancePath(root: CircuitDocument, path: SheetPath) {
   return sheet && ids.length === path.length ? ids : undefined
 }
 
+/** A configured source in a shared definition drives one engine input per placement. */
+export function sheetInputIds(root: CircuitDocument, path: SheetPath, id: string): string[] {
+  if (!path.length) return [id]
+  const placements: string[][] = []
+  const sheet = walkSheet(root, path, (owner, part) => {
+    placements.push(owner.nodes.filter(n => n.kind === 'Subcircuit' && n.partId === part.id).map(n => n.id))
+  })
+  if (!sheet || placements.some(level => !level.length)) return []
+
+  const reserved = new Set(root.nodes.map(n => n.id))
+  const result: string[] = []
+  const instancePath: string[] = []
+  function visit() {
+    if (instancePath.length === placements.length) {
+      result.push(scopedId(instancePath, id, reserved))
+      return
+    }
+    for (const instance of placements[instancePath.length]) {
+      instancePath.push(instance)
+      visit()
+      instancePath.pop()
+    }
+  }
+  visit()
+  return result
+}
+
 /** Rebuild the owning definitions from the leaf out. A rejected port change
  * leaves the original root, its wires and all other instances untouched. */
 export function replaceSheet(root: CircuitDocument, path: SheetPath, next: CircuitDocument): CircuitDocument {

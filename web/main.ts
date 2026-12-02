@@ -8,8 +8,8 @@ import {
   canPlacePart, createWire, defaultComponentProperties, emptyCircuit, instantiatePart, kinds, moveComponents,
   normalizeValue, pinWidths, prepareDocument, prepareDocumentEdit, rebasePoint, removeComponents, removePartDefinition,
   replaceComponent, replacePartDefinition, replaceSheet,
-  resizeComponent, rotateComponents, sameSheetPath, sameWireEndpoints, setGateLocation, sheetAt, sheetDefinitionPath, sheetInstancePath,
-  sheetSignals, topology, visibleLoopNodes,
+  resizeComponent, rotateComponents, sameSheetPath, sameWireEndpoints, setGateLocation, sheetAt, sheetDefinitionPath,
+  sheetInputIds, sheetInstancePath, sheetSignals, topology, visibleLoopNodes,
 } from './model'
 import type { Component, CircuitDocument, Endpoint, Kind, PartDefinition, Point, SheetPath } from './model'
 import { nodesById } from './model/components'
@@ -204,12 +204,7 @@ const inspector = new ComponentInspector({
       renderProperties()
     })
   },
-  input(id, raw) {
-    void editSheet(async () => {
-      const target = doc.nodes.find(node => node.id === id)
-      if (target?.kind === 'Input') await changeValue(target, normalizeValue(raw, target.width))
-    }, { input: id })
-  },
+  input: editInput,
   editTopology(id, update) {
     void editSheet(async () => {
       const target = doc.nodes.find(node => node.id === id)
@@ -255,12 +250,12 @@ function travelHistory(direction: -1 | 1, drafts = inspector.captureEdits()) {
         await installBindings(target.doc)
       } else if (typeof effect === 'object') {
         const id = effect.input
-        const input = target.doc.nodes.find(n => n.id === id)!
-        const result = await simulation.send({ op: 'input', node: id, value: board.runtime?.controller === id ? controllerBits : input.value! })
+        const input = sheetAt(target.doc, target.path)!.nodes.find(n => n.id === id)!
+        const result = await driveInput(target.path, id, input.value!)
         board = target.doc
         doc = sheetAt(board, tabs.active.path)!
         applyResult(result)
-        renderProperties()
+        displayDocument(true)
       } else {
         const previousTab = tabs.active
         board = target.doc
@@ -364,12 +359,7 @@ const view = new CircuitCanvas(el<HTMLCanvasElement>('schematic'), {
       await loadTopology({ ...doc, wires: [...doc.wires, wire] })
     }, 'topology')
   },
-  toggle(id) {
-    void editSheet(async () => {
-      const n = doc.nodes.find((n) => n.id === id)
-      if (n?.kind === 'Input' && n.width === 1) await changeValue(n, n.value === '1' ? '0' : '1')
-    }, { input: id })
-  },
+  toggle: editInput,
   message: notice,
   zoom(percent) {
     el('zoom-label').textContent = percent + '%'
@@ -555,18 +545,35 @@ function displaySimulation(result: Result, redraw = true) {
   if (result.status === 'oscillating') notice(el('engine-status').title, true)
 }
 
+// Read the position in the edit queue so rapid clicks each flip the previous value.
+function editInput(id: string, raw?: string) {
+  void editSheet(async () => {
+    const node = doc.nodes.find(n => n.id === id)
+    if (node?.kind !== 'Input' && node?.kind !== 'Switch') return
+    if (raw === undefined && node.width !== 1) return
+    const value = raw === undefined ? (node.value === '1' ? '0' : '1') : normalizeValue(raw, node.width)
+    await changeValue(node, value)
+  }, { input: id })
+}
+
+function driveInput(path: SheetPath, id: string, value: string) {
+  const node = path.length ? sheetInputIds(board, path, id) : id
+  const liveValue = !path.length && board.runtime?.controller === id ? controllerBits : value
+  return simulation.send({ op: 'input', node, value: liveValue })
+}
+
 async function changeValue(n: Component, value: string) {
   if (unplaced) {
     if (n.value !== value) setSheet(replaceComponent(doc, n, { ...n, value }))
     displayDocument(true)
     return
   }
-  if (tabs.active.path.length) {
+  if (tabs.active.path.length && n.kind === 'Input') {
     notice('This input is driven by the parent circuit.')
     return
   }
   if (n.value !== value) {
-    const reply = await simulation.send({ op: 'input', node: n.id, value: doc.runtime?.controller === n.id ? controllerBits : value })
+    const reply = await driveInput(tabs.active.path, n.id, value)
     setSheet(replaceComponent(doc, n, { ...n, value }))
     applyResult(reply)
   }

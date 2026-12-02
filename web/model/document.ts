@@ -26,7 +26,7 @@ function readComponent(raw: unknown, existingNodes: ReadonlyMap<string, Componen
     throw Error('Invalid component kind or label.')
   const { kind, width } = raw
   checkDataWidth(width)
-  if ((kind === 'Clock' || kind === 'LED' || kind === 'Flip-Flop' || kind === 'Decoder') && width !== 1)
+  if ((kind === 'Clock' || kind === 'Switch' || kind === 'LED' || kind === 'Flip-Flop' || kind === 'Decoder') && width !== 1)
     throw Error(`${kind} has a fixed width of 1 bit.`)
   const { x, y } = readPoint(raw)
   const node: Component = { id: raw.id, kind, width, label: raw.label, x, y }
@@ -120,6 +120,10 @@ function readComponent(raw: unknown, existingNodes: ReadonlyMap<string, Componen
     if (typeof raw.value !== 'string' || raw.value.length !== width || !/^[01XZ]+$/.test(raw.value))
       throw Error('An input value does not match its width or contains invalid digits.')
     node.value = raw.value
+  } else if (kind === 'Switch') {
+    const { value = '0' } = raw
+    if (value !== '0' && value !== '1') throw Error('A Switch value must be 0 or 1.')
+    node.value = value
   }
   return node
 }

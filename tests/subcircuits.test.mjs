@@ -16,6 +16,21 @@ const cell = circuit('Bus register', [
 const wrapped = circuit('Wrapped', [node('D', 'Input', 8), instance('inner', 'cell'), node('Y', 'Output', 8)],
   [wire('D', 'inner'), wire('inner', 'Y')], [{ id: 'cell', circuit: cell }])
 
+test('an internal Switch drives each placed instance without adding an input port', () => {
+  const part = circuit('Switched output', [node('sw', 'Switch', 1, { value: '1' }), node('Y', 'Output')], [wire('sw', 'Y')])
+  const host = circuit('Board', [instance('a', 'part'), instance('b', 'part'), node('qa', 'Output'), node('qb', 'Output')],
+    [wire('a', 'qa'), wire('b', 'qb')], [{ id: 'part', circuit: part }])
+  const { document, circuit: flat } = prepareDocument(host)
+  assert.deepEqual(pinWidths(document.nodes[0], 'to'), [])
+  assert.deepEqual(pinWidths(document.nodes[0], 'from'), [1])
+  const drivers = ['qa', 'qb'].map(sink => flat.wires.find(w => w.to.node === sink).from.node)
+  assert.notEqual(drivers[0], drivers[1])
+  for (const id of drivers) {
+    assert.deepEqual(flat.nodes.find(n => n.id === id), { id, kind: 'Input', width: 1, value: '1' })
+  }
+  assert.deepEqual(JSON.parse(JSON.stringify(document)), host)
+})
+
 test('nested parts retain bus widths, scoped memories, scoped tunnels and per-instance output mappings', () => {
   const raw = circuit('Board', [node('A', 'Input', 8), instance('first', 'wrap'), instance('second', 'wrap'), node('Q', 'Output', 8)],
     [wire('A', 'first'), wire('first', 'second'), wire('second', 'Q')], [{ id: 'wrap', circuit: wrapped }])
@@ -365,4 +380,23 @@ test('definition paths follow shared edits and bind to placed instances at each 
   assert.equal(sheetAt(updated, ['second', { part: 'cell' }]), renamed)
   assert.throws(() => replaceSheet(board, path, circuit('Bad', [])), /port|Input or Output/i)
   assert.throws(() => replaceSheet(board, path, { ...original, nodes: original.nodes.filter(n => n.id !== 'Data') }), /disconnect/i)
+})
+
+test('sheet input IDs cover all placements of the edited definition and respect reserved root IDs', async () => {
+  const { sheetInputIds } = await import('../web/model.ts')
+  const toggle = circuit('Toggle', [node('sw', 'Switch', 1, { value: '1' }), node('Y', 'Output')], [wire('sw', 'Y')])
+  const leaf = { id: 'cell', circuit: toggle }
+  const pair = circuit('Pair', [instance('left', 'cell'), instance('right', 'cell'), node('Y', 'Output')],
+    [wire('left', 'Y')], [leaf, { id: 'spare', circuit: toggle }])
+  const collision = '@part:["a","left","sw"]'
+  const board = circuit('Board', [
+    node(collision, 'Input'), node('#' + collision, 'Input'), instance('a', 'pair'), instance('b', 'pair'), instance('unrelated', 'cell'),
+  ], [], [{ id: 'pair', circuit: pair }, leaf, { id: 'unused', circuit: pair }])
+  const expected = ['##' + collision, '@part:["a","right","sw"]', '@part:["b","left","sw"]', '@part:["b","right","sw"]']
+  assert.deepEqual(sheetInputIds(board, ['b', 'left'], 'sw'), expected)
+  assert.deepEqual(sheetInputIds(board, [{ part: 'pair' }, { part: 'cell' }], 'sw'), expected)
+  assert.deepEqual(sheetInputIds(board, ['unrelated'], 'sw'), ['@part:["unrelated","sw"]'])
+  assert.deepEqual(sheetInputIds(board, [], collision), [collision])
+  assert.deepEqual(sheetInputIds(board, ['a', { part: 'spare' }], 'sw'), [])
+  assert.deepEqual(sheetInputIds(board, [{ part: 'unused' }, 'left'], 'sw'), [])
 })
