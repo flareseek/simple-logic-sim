@@ -1,9 +1,10 @@
 import init, { Simulator } from './pkg/logic_engine'
-import type { Request, Result } from './simulation'
+import { MAX_STEP_EDGES, type Request, type Result } from './simulation'
 
 type Progress = { status: 'running' | 'stable' | 'oscillating'; loopNodes: string[]; evaluated: number }
 let engine: Simulator | undefined
 const yieldWorker = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
+const STEP_BUDGET_MS = 8
 
 // Retain each simultaneous propagation wave across chunks. Yield only between
 // chunks; the FIFO below prevents another operation from interleaving an edge.
@@ -20,11 +21,14 @@ async function settle(sim: Simulator, metrics: { evaluated: number; computeMs: n
 }
 
 async function handle(request: Request): Promise<Result> {
+  const requested = request.op === 'step' ? (request.edges === undefined ? 1 : request.edges) : 0
+  if (request.op === 'step' && (!Number.isInteger(requested) || requested < 1 || requested > MAX_STEP_EDGES))
+    throw Error(`Clock edges must be an integer from 1 to ${MAX_STEP_EDGES}.`)
   // Initialization can be retried by the next load after a failed WASM fetch.
   if (!engine) await init()
   const metrics = { evaluated: 0, computeMs: 0 }
   let candidate: Simulator | undefined
-  let edgeAdvanced = false
+  let edgesAdvanced = 0
   try {
     let start = performance.now()
     if (request.op === 'load') candidate = new Simulator(JSON.stringify(request.circuit))
@@ -33,13 +37,15 @@ async function handle(request: Request): Promise<Result> {
     if (!sim) throw Error('Load a circuit first.')
     if (request.op === 'input') sim.set_input(request.node, request.value)
     metrics.computeMs += performance.now() - start
+    const deadline = performance.now() + STEP_BUDGET_MS
     let progress = await settle(sim, metrics)
-    if (request.op === 'step' && progress.status === 'stable') {
+    while (edgesAdvanced < requested && progress.status === 'stable') {
       start = performance.now()
       sim.toggle_clocks()
       metrics.computeMs += performance.now() - start
-      edgeAdvanced = true
+      edgesAdvanced++
       progress = await settle(sim, metrics)
+      if (performance.now() >= deadline) break
     }
     start = performance.now()
     const changes: Record<string, string[]> = JSON.parse(sim.take_changes())
@@ -55,7 +61,8 @@ async function handle(request: Request): Promise<Result> {
       changes,
       loopNodes: progress.loopNodes,
       ...metrics,
-      edgeAdvanced,
+      edgesAdvanced,
+      edgeAdvanced: edgesAdvanced > 0,
     }
   } finally {
     candidate?.free()
@@ -74,6 +81,7 @@ self.onmessage = ({ data }: MessageEvent<Request>) => {
         loopNodes: [],
         evaluated: 0,
         computeMs: 0,
+        edgesAdvanced: 0,
         error: error instanceof Error ? error.message : String(error),
       } satisfies Result)
     }

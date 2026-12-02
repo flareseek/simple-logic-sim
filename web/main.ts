@@ -12,7 +12,7 @@ import {
   setGateLocation, setSelectBits, setTransistorType, supportsInputCount, supportsSelectBits, terminalKey, topology, validateDocument,
 } from './model'
 import type { Component, CircuitDocument, Endpoint, Kind, Point } from './model'
-import { Simulation, type Result } from './simulation'
+import { MAX_STEP_EDGES, Simulation, type Result } from './simulation'
 
 function el<T extends HTMLElement = HTMLElement>(id: string): T {
   return document.getElementById(id) as T
@@ -819,7 +819,7 @@ function applyResult(result: Result) {
   const inspected = signal.dataset.node
   if (inspected && Object.hasOwn(result.changes, inspected))
     signal.value = values[inspected][Number(signal.dataset.pin)]
-  if (result.edgeAdvanced) edges++
+  edges += result.edgesAdvanced
   if (result.status === 'oscillating') stopRunning()
   view.setValues(values, result.loopNodes)
   renderStatus()
@@ -922,28 +922,38 @@ function stopRunning() {
   runGeneration++
   clearTimeout(timer)
 }
-async function step() {
-  const result = await simulation.send({ op: 'step' })
+async function step(count = 1) {
+  const result = await simulation.send({ op: 'step', edges: count })
   applyResult(result)
+  return result.edgesAdvanced
 }
-function scheduleEdge(generation: number, previousStart?: number) {
+function scheduleEdges(generation: number, nextAt?: number) {
   if (!running || generation !== runGeneration) return
-  const period = 1000 / Number(el<HTMLSelectElement>('speed').value)
-  const delay = previousStart === undefined ? period : Math.max(0, period - (performance.now() - previousStart))
+  const rate = Number(el<HTMLSelectElement>('speed').value)
+  const period = 1000 / rate
+  // Refresh roughly once per display frame. An odd batch lets a plain clock
+  // visibly alternate even when we sample its level only once per batch.
+  const limit = Math.min(MAX_STEP_EDGES, Math.ceil(rate / 60))
+  const batch = limit % 2 === 0 ? limit - 1 : limit
+  const interval = batch * period
+  const deadline = nextAt ?? performance.now() + interval
   timer = window.setTimeout(() => {
     void inCurrentDocument(async () => {
       if (!running || generation !== runGeneration) return
       const started = performance.now()
       try {
-        await step()
+        const advanced = await step(batch)
+        // Carry fractional deadlines across timer callbacks. Discard long
+        // pauses (e.g. a background tab), and pace by the work actually done.
+        const anchor = started - deadline >= interval ? started : deadline
+        scheduleEdges(generation, anchor + advanced * period)
       } catch (error) {
         stopRunning()
         renderStatus()
         throw error
       }
-      scheduleEdge(generation, started)
     })
-  }, delay)
+  }, Math.max(0, Math.ceil(deadline - performance.now())))
 }
 el('recover').onclick = () => {
   void inCurrentDocument(async () => {
@@ -956,17 +966,17 @@ el('run').onclick = () => {
   if (running) stopRunning()
   else {
     running = true
-    scheduleEdge(++runGeneration)
+    scheduleEdges(++runGeneration)
   }
   renderStatus()
 }
 el('step').onclick = () => {
-  void inCurrentDocument(step)
+  void inCurrentDocument(async () => { await step() })
 }
 el('speed').onchange = () => {
   if (running) {
     clearTimeout(timer)
-    scheduleEdge(++runGeneration)
+    scheduleEdges(++runGeneration)
   }
 }
 

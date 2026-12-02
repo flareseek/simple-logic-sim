@@ -134,6 +134,59 @@ await withBrowser(async (page, _version, origin) => {
       }
       await load(clocks); pin('c1', '0');
 
+      // The register samples the toggle flip-flop's previous Q on every rising edge.
+      const toggleChain = {
+        nodes: [node('clk', 'Clock'), node('one', 'Input', 1, '1'),
+          { ...node('t', 'Flip-Flop'), flipFlopType: 't' }, node('reg', 'Register'), node('out', 'Output')],
+        wires: [wire('one', 't'), wire('clk', 't', 1), wire('t', 'reg'), wire('clk', 'reg', 1), wire('reg', 'out')],
+      };
+      let largestBatch = 0;
+      for (const total of [8, 31, 64]) {
+        await load(toggleChain);
+        for (let i = 0; i < total; i++) await send({ op: 'step' });
+        const manual = structuredClone(values);
+        await load(toggleChain);
+        for (let remaining = total; remaining > 0;) {
+          const reply = await send({ op: 'step', edges: remaining });
+          equal(reply.edgeAdvanced, true, 'batch advanced the clock');
+          equal(Number.isInteger(reply.edgesAdvanced) && reply.edgesAdvanced >= 1 && reply.edgesAdvanced <= remaining,
+            true, 'a stable batch reports its completed edge count');
+          largestBatch = Math.max(largestBatch, reply.edgesAdvanced);
+          remaining -= reply.edgesAdvanced;
+        }
+        for (const id of Object.keys(manual))
+          equal(values[id].join(','), manual[id].join(','), id + ' after ' + total + ' batched edges');
+      }
+      equal(largestBatch > 1, true, 'several edges of a small circuit share a single Worker response');
+      for (const invalid of [0, -1, 1.5, 65, null]) {
+        const reply = await sim.request({ op: 'step', edges: invalid });
+        equal(reply.status, 'error', 'reject invalid batch size ' + invalid);
+      }
+      equal((await send({ op: 'step' })).edgesAdvanced, 1, 'manual step reports one edge');
+      pin('clk', '1');
+
+      // Stage two enables feedback only on the second rising edge (edge 3).
+      await load({
+        nodes: [node('clk', 'Clock'), node('one', 'Input', 1, '1'), node('first', 'Register'), node('second', 'Register'),
+          node('loop', 'NAND'), node('probe', 'Probe')],
+        wires: [wire('one', 'first'), wire('clk', 'first', 1), wire('first', 'second'), wire('clk', 'second', 1),
+          wire('second', 'loop'), wire('loop', 'loop', 1), wire('first', 'probe')],
+      });
+      let advanced = 0, reply;
+      do {
+        reply = await sim.request({ op: 'step', edges: 64 });
+        equal(reply.edgesAdvanced >= 1 && reply.edgesAdvanced <= 3 - advanced, true, 'stop at triggering edge');
+        advanced += reply.edgesAdvanced;
+        Object.assign(values, reply.changes);
+      } while (reply.status === 'stable' && advanced < 3);
+      equal(reply.status, 'oscillating', 'batch stops on feedback');
+      equal(advanced, 3, 'oscillation starts on edge three');
+      equal(reply.loopNodes.includes('loop'), true, 'oscillating gate in batch');
+      pin('probe', '1'); pin('second', '1'); pin('clk', '1');
+      const blocked = await send({ op: 'step', edges: 64 }, 'oscillating');
+      equal(blocked.edgesAdvanced, 0, 'an already oscillating circuit advances zero edges');
+      equal(blocked.edgeAdvanced, false, 'blocked clock is reported to legacy callers');
+
       // Chain two copies of the gate-level example. Both clocks rise together,
       // so the second stage must capture the first stage's previous Q.
       const { default: flipFlop } = await import('/examples/d-flip-flop.logic.json');
@@ -176,6 +229,13 @@ await withBrowser(async (page, _version, origin) => {
       }
       await load(chain); pin(previous, '1');
       await input('x', '1'); pin(previous, '0');
+      chain.nodes[0] = node('x', 'Clock');
+      await load(chain);
+      const longBatch = await send({ op: 'step', edges: 64 });
+      equal(longBatch.edgesAdvanced > 0 && longBatch.edgesAdvanced < 64, true,
+        'an expensive batch yields a result at an edge boundary');
+      pin('x', String(longBatch.edgesAdvanced % 2));
+      pin(previous, String(1 - longBatch.edgesAdvanced % 2));
       return checks;
     } finally { sim.close(); }
   });

@@ -93,6 +93,13 @@ await withBrowser(async (page, _version, origin) => {
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width,
       'The circuit title and toolbars must fit without horizontal page scrolling');
     for (const selector of ['#examples', '#rename', '#speed', '#step', '#run']) await inViewport(selector);
+    await el('#speed').selectOption('4096');
+    assert(await el('#speed').evaluate(select => {
+      const style = getComputedStyle(select), ctx = document.createElement('canvas').getContext('2d');
+      ctx.font = style.fontWeight + ' ' + style.fontSize + ' ' + style.fontFamily;
+      const available = select.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+      return ctx.measureText(select.selectedOptions[0].text).width <= available;
+    }), `the maximum simulation speed is fully readable at ${width}px`);
     if (await el('#show-inspector').isVisible()) await el('#show-inspector').click();
     const output = el('[data-signal="bus"]');
     assert.equal(await output.textContent(), value);

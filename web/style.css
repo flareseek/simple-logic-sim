@@ -288,7 +288,7 @@ p {
 }
 .speed select {
   height: 100%;
-  width: 72px;
+  width: 86px;
   appearance: none;
   background: transparent;
   border: 0;
@@ -1153,7 +1153,8 @@ dialog h2 {
     padding-inline: 8px;
   }
   .speed select {
-    width: 65px;
+    width: 76px;
+    padding-inline: 5px 19px;
   }
 }
 @media (max-width: 319px) {

@@ -1,10 +1,11 @@
 import type { topology } from './model'
 
 export type Netlist = ReturnType<typeof topology>
+export const MAX_STEP_EDGES = 64
 export type Operation =
   | { op: 'load' | 'edit'; circuit: Netlist }
   | { op: 'input'; node: string; value: string }
-  | { op: 'step' }
+  | { op: 'step'; edges?: number }
 export type Request = Operation & { id: number }
 export interface Result {
   id: number
@@ -13,6 +14,7 @@ export interface Result {
   loopNodes: string[]
   evaluated: number
   computeMs: number
+  edgesAdvanced: number
   edgeAdvanced?: boolean
   error?: string
 }

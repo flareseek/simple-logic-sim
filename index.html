@@ -67,13 +67,21 @@
       <div class="run-controls">
         <span id="run-status" class="badge"><b></b><span>Paused</span></span
         ><span class="control-divider"></span>
-        <label class="speed" title="Clock edges per second"
+        <label class="speed" title="Clock edges per second (two edges per full cycle)"
           ><select id="speed" aria-label="Simulation speed">
             <option value="1">1 Hz</option>
             <option value="2" selected>2 Hz</option>
             <option value="4">4 Hz</option>
             <option value="8">8 Hz</option>
-            <option value="16">16 Hz</option></select
+            <option value="16">16 Hz</option>
+            <option value="32">32 Hz</option>
+            <option value="64">64 Hz</option>
+            <option value="128">128 Hz</option>
+            <option value="256">256 Hz</option>
+            <option value="512">512 Hz</option>
+            <option value="1024">1024 Hz</option>
+            <option value="2048">2048 Hz</option>
+            <option value="4096">4096 Hz</option></select
           ><i data-icon="down"></i
         ></label>
         <button id="step" class="outline"><i data-icon="step"></i>Step</button

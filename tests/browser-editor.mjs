@@ -97,6 +97,8 @@ await withBrowser(async (page, _version, origin) => {
 
   await counts(0, 0);
   await textIs('#engine-status', 'Engine ready');
+  assert.equal(await el('#speed').inputValue(), '2');
+  assert.equal(await el('#speed option[value="4096"]').count(), 1, 'high-speed Run offers 4096 edges per second');
   await el('#rename').click();
   await el('#circuit-name').fill('   ');
   await el('#circuit-name').press('Enter');
@@ -795,6 +797,53 @@ await withBrowser(async (page, _version, origin) => {
   assert.equal(await el('#run span').textContent(), 'Run', 'Pause registers a click spanning a clock edge');
   await page.clock.runFor(500);
   assert.equal(await el('#edge-count').textContent(), 'Edge 2');
+
+  // Count rising edges with eight cascaded T flip-flops. A batch must let
+  // every carry settle before beginning its next clock transition.
+  const counterNode = (id, kind, x, y, extra = {}) => ({ id, label: id, kind, x, y, width: 1, ...extra });
+  const counterWire = (from, out, to, input) => ({ from: { node: from, pin: out }, to: { node: to, pin: input }, points: [] });
+  const counterNodes = [counterNode('clk', 'Clock', 96, 96), counterNode('one', 'Input', 96, 192, { value: '1' }),
+    counterNode('word', 'Joiner', 1200, 144, { width: 8 }), counterNode('count', 'Output', 1368, 144, { width: 8 })];
+  const counterWires = [counterWire('word', 0, 'count', 0)];
+  for (let bit = 0; bit < 8; bit++) {
+    const id = 'ff' + bit;
+    counterNodes.push(counterNode(id, 'Flip-Flop', 240 + bit * 120, 144, { flipFlopType: 't' }));
+    counterWires.push(counterWire('one', 0, id, 0), counterWire(bit ? 'ff' + (bit - 1) : 'clk', bit ? 1 : 0, id, 1),
+      counterWire(id, 0, 'word', bit));
+  }
+  await open({ version: 1, name: 'High-speed counter', nodes: counterNodes, wires: counterWires });
+  await textIs('#project-title', 'High-speed counter');
+  await signal('count', '00000000');
+  const edgeNumber = async () => Number((await el('#edge-count').textContent()).split(' ').at(-1));
+  const checkCounter = async edge => {
+    await signal('clk', String(edge % 2));
+    await signal('count', (Math.ceil(edge / 2) % 256).toString(2).padStart(8, '0'));
+  };
+  await el('#speed').selectOption('4096');
+  await el('#run').evaluate(button => button.click());
+  // The virtual UI clock can advance before the real Worker returns. Pause
+  // its delivery so the test can observe one complete high-speed batch.
+  await holdReply();
+  await page.clock.runFor(50);
+  await replyHeld();
+  const beforeBatch = await edgeNumber();
+  await el('#speed').selectOption('1');
+  await releaseReply();
+  await page.waitForFunction(n => Number(document.querySelector('#edge-count').textContent.slice(5)) > n, beforeBatch);
+  const afterBatch = await edgeNumber();
+  assert(afterBatch - beforeBatch > 1, 'high-speed Run advances the counter in batches');
+  await checkCounter(afterBatch);
+  await page.clock.runFor(999);
+  assert.equal(await edgeNumber(), afterBatch, 'a completed high-speed batch cannot restart its old timer');
+  await page.clock.runFor(1);
+  await textIs('#edge-count', 'Edge ' + (afterBatch + 1));
+  await el('#run').evaluate(button => button.click());
+  await el('#speed').selectOption('4096');
+  await page.clock.runFor(1000);
+  assert.equal(await edgeNumber(), afterBatch + 1, 'changing speed while paused keeps the clock still');
+  await el('#step').evaluate(button => button.click());
+  await textIs('#edge-count', 'Edge ' + (afterBatch + 2));
+  await checkCounter(afterBatch + 2);
 
   assert.deepEqual(errors, []);
   console.log('Browser editor passed placement, wiring, group moves, file round trips, latch retention, clock and feedback checks.');
