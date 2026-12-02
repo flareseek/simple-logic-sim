@@ -88,5 +88,5 @@ document.addEventListener('focusin', event => {
 for (const type of ['wheel', 'gesturestart']) {
   canvas.addEventListener(type, () => closeCanvasMenu(true), { passive: true })
 }
-window.addEventListener('resize', () => closeCanvasMenu())
+window.addEventListener('resize', () => closeCanvasMenu(true))
 window.addEventListener('blur', () => closeCanvasMenu())

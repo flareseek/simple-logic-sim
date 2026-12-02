@@ -72,6 +72,18 @@ await withBrowser(async (page, _version, origin) => {
   await inViewport('#example-menu');
   await el('[data-example="d-flip-flop"]').click();
   await el('#project-title').filter({ hasText: 'D flip-flop' }).waitFor();
+  await el('#schematic').focus();
+  await page.keyboard.press(process.platform === 'darwin' ? 'Meta+a' : 'Control+a');
+  await page.keyboard.press('Shift+F10');
+  await el('#canvas-menu').getByRole('menuitem', { name: 'Rotate clockwise', exact: true }).waitFor();
+  await page.setViewportSize({ width: 320, height: 568 });
+  await el('#canvas-menu').waitFor({ state: 'hidden' });
+  assert(await el('#schematic').evaluate(canvas => document.activeElement === canvas),
+    'rotating the screen while the canvas menu is open returns keyboard focus to the board');
+  await page.keyboard.press('Shift+F10');
+  await el('#canvas-menu').getByRole('menuitem', { name: 'Rotate clockwise', exact: true }).waitFor();
+  await inViewport('#canvas-menu');
+  await page.keyboard.press('Escape');
 
   const name = 'W'.repeat(120);
   const label = '계측👩‍🔬'.repeat(17);
