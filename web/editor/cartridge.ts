@@ -17,12 +17,13 @@ function describe(image: RomImage) {
     (image.battery ? ' The header requests battery-backed memory. Supply PRG RAM separately.' : '')
 }
 
-export function openRomImporter(doc: CircuitDocument, selected: Component, hasDisplay: boolean,
+export function openRomImporter(doc: CircuitDocument, selected: Component, ownerPath: string[], resetByDefault: boolean | undefined,
   commit: (next: CircuitDocument, restart: boolean) => Promise<boolean>) {
   const form = cartridgeDialog.querySelector('form')!
   const file = el<HTMLInputElement>('cartridge-file')
   const prg = el<HTMLSelectElement>('cartridge-prg')
   const chr = el<HTMLSelectElement>('cartridge-chr')
+  const reset = el<HTMLInputElement>('cartridge-reset')
   const summary = el('cartridge-summary')
   const error = el('cartridge-error')
   const apply = el<HTMLButtonElement>('cartridge-apply')
@@ -30,9 +31,11 @@ export function openRomImporter(doc: CircuitDocument, selected: Component, hasDi
   let image: RomImage | undefined
   let pending = false
   const memories = listRomTargets(doc)
+  const preferred = [...ownerPath, selected.partId ?? selected.id]
   if (selected.kind === 'Subcircuit') {
     // Put this instance's definition and its nested memories first in both pickers.
-    memories.sort((a, b) => Number(b.path[0] === selected.partId) - Number(a.path[0] === selected.partId))
+    const withinSelection = (path: string[]) => path.length > preferred.length && preferred.every((id, depth) => path[depth] === id)
+    memories.sort((a, b) => Number(withinSelection(b.path)) - Number(withinSelection(a.path)))
   }
   const paths = new Map(memories.map(target => [JSON.stringify(target.path), target.path]))
   el('cartridge-shared').hidden = !memories.some(target => target.path.length > 1)
@@ -60,15 +63,15 @@ export function openRomImporter(doc: CircuitDocument, selected: Component, hasDi
   }
   function setPending(value: boolean) {
     pending = value
-    for (const control of [file, prg, chr, cancel, apply]) control.disabled = value
+    for (const control of [file, prg, chr, reset, cancel, apply]) control.disabled = value
     apply.textContent = value ? 'Importing…' : 'Import'
   }
-  const resetsConsole = () => hasDisplay && image?.kind === 'nrom'
   function showImage(next?: RomImage) {
     image = next
     error.hidden = true
     summary.textContent = next ? describe(next) : ''
-    if (resetsConsole()) summary.textContent += ' Importing this cartridge resets the circuit and pauses at Edge 0. Press Run to boot.'
+    el('cartridge-reset-field').hidden = next?.kind !== 'nrom' || resetByDefault === undefined
+    reset.checked = resetByDefault ?? false
     el('cartridge-targets').hidden = !next
     el('cartridge-prg-label').textContent = next?.kind === 'nrom' ? 'PRG ROM' : 'Destination ROM'
     el('cartridge-chr-field').hidden = next?.kind !== 'nrom'
@@ -80,7 +83,7 @@ export function openRomImporter(doc: CircuitDocument, selected: Component, hasDi
     apply.disabled = !next
   }
   file.value = ''
-  targets(prg, 'ROM', selected.kind === 'ROM' ? [selected.id] : undefined)
+  targets(prg, 'ROM', selected.kind === 'ROM' ? preferred : undefined)
   showImage()
   file.onchange = async () => {
     const input = file.files?.[0]
@@ -112,7 +115,7 @@ export function openRomImporter(doc: CircuitDocument, selected: Component, hasDi
       const next = importRomImage(doc, image, paths.get(prg.value) ?? [], paths.get(chr.value))
       error.hidden = true
       setPending(true)
-      if (await commit(next, resetsConsole())) cartridgeDialog.close()
+      if (await commit(next, image.kind === 'nrom' && resetByDefault !== undefined && reset.checked)) cartridgeDialog.close()
       else throw Error('Could not apply the import to the circuit. Check the engine status and try again.')
     } catch (cause) {
       report(cause)

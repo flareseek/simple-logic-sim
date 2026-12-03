@@ -31,7 +31,7 @@ await withBrowser(async (page, version, origin) => {
   await page.locator('#cartridge-dialog').waitFor({ state: 'visible' })
   await page.locator('#cartridge-file').setInputFiles(path)
   await page.locator('#cartridge-summary').getByText(/32 KiB PRG ROM.*vertical/i).waitFor()
-  assert.match(await page.locator('#cartridge-summary').textContent(), /pauses at Edge 0/)
+  assert.ok(await page.getByLabel('Reset and pause at Edge 0').isChecked(), 'the assembled NES boots from reset by default')
   assert.equal(await page.locator('#cartridge-prg').inputValue(), '["prg"]')
   await page.locator('#cartridge-chr').selectOption('["chr"]')
   await page.locator('#cartridge-apply').click()

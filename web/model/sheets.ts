@@ -36,8 +36,8 @@ export function sheetAt(root: CircuitDocument, path: SheetPath) {
   return walkSheet(root, path)
 }
 
-/** Keep the library address independent of which instance was open during Copy. */
-export function sheetDefinitionPath(root: CircuitDocument, path: SheetPath): SheetPath | undefined {
+/** Locate the shared definitions regardless of which instance is open. */
+export function sheetDefinitionPath(root: CircuitDocument, path: SheetPath) {
   const definitions: { part: string }[] = []
   return walkSheet(root, path, (_, part) => { definitions.push({ part: part.id }) }) && definitions
 }

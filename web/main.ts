@@ -208,10 +208,17 @@ const inspector = new ComponentInspector({
     void inCurrentSheet(() => {
       const target = doc.nodes.find(node => node.id === id)
       if (!target || (target.kind !== 'ROM' && target.kind !== 'Subcircuit') || !selected.has(id)) return
-      const original = doc
-      openRomImporter(original, target, !unplaced && !!board.runtime?.display, (next, restart) => editSheet(async () => {
-        if (doc !== original) throw Error('The circuit changed. Reopen the importer to choose the current targets.')
-        await loadTopology(next, restart ? 'restart' : 'edit')
+      const original = board, owner = tabs.active
+      // A placed socket can share a cartridge with a memory elsewhere on the board.
+      // A spare definition only programs its own memories until placed.
+      const scope = unplaced ? doc : board
+      const ownerPath = unplaced ? [] : sheetDefinitionPath(board, owner.path)!.map(step => step.part)
+      const resetByDefault = unplaced ? undefined : !!(board.runtime?.display || board.runtime?.controller)
+      openRomImporter(scope, target, ownerPath, resetByDefault, (next, restart) => editSheet(async () => {
+        if (board !== original || tabs.active !== owner) throw Error('The circuit changed. Reopen the importer to choose the current targets.')
+        const mode = restart ? 'restart' : 'edit'
+        if (unplaced || !owner.path.length) await loadTopology(next, mode)
+        else await installCircuit(next, mode)
       }, 'topology'))
     })
   },

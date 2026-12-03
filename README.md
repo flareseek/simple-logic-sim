@@ -19,7 +19,7 @@ Open the local URL printed by Vite. The build script installs the Rust WASM targ
 
 Open **Examples → NES · NROM**, click **PRG ROM** at the lower left, and select **Import ROM image**. Choose `cartridge/Super Mario Bros. (World).nes`, assign the top-level **PRG ROM** and **CHR ROM** sockets, and click **Import**. Press **Run** in the top toolbar. When the title appears, click the game screen in **Runtime I/O** and press **Enter** to start. Use **→** to walk and **X** to jump. **Enable sound** turns on the speaker.
 
-The NES example opens at **Fast** with its 5,369,318 Hz board clock. Clearing **Clock (Hz)** selects **Auto**, which paces the same circuit by its frame and sound output. Importing a cartridge into the NES pauses and resets the board to **Edge 0**. With **Live signals** enabled, open the CPU subcircuit to watch its address pins change during play. **Pause** freezes the game and circuit together, **Step** advances one clock edge, and **Run** resumes play. **Play from reset** opens an independent session using the same circuit and cartridge.
+The NES example opens at **Fast** with its 5,369,318 Hz board clock. Clearing **Clock (Hz)** selects **Auto**, which paces the same circuit by its frame and sound output. The NES example selects **Reset and pause at Edge 0** when you import a cartridge so the CPU reads its new reset vector on the next **Run**. With **Live signals** enabled, open the CPU subcircuit to watch its address pins change during play. **Pause** freezes the game and circuit together, **Step** advances one clock edge, and **Run** resumes play. **Play from reset** opens an independent session using the same circuit and cartridge.
 
 The Korean workshop starts on an empty board and builds the clock divider, CPU bus, controller, DMA, CPU, PPU and audio channels. Each stage can be opened on its own. The example contains the wiring and empty cartridge sockets. [Step-by-step workshop (한국어)](docs/nes/README.md) · [Editable NES circuit](examples/nes.logic.json)
 
@@ -143,11 +143,13 @@ Open **Examples → ROM to RAM** and click **Step**. The first rising edge copie
 
 ### Import a binary or NES cartridge
 
-Select a ROM or a subcircuit on the board, then choose **Import ROM image** in the inspector. The memory pickers include placed subcircuit definitions at every nesting level. For example, **Cartridge slot › Memory board › Program** selects the Program ROM inside the shared Memory board definition of Cartridge slot. All instances that use this definition receive its initial image. Each instance keeps its own writable RAM while the simulation runs.
+Select a ROM or a subcircuit on the board, then choose **Import ROM image** in the inspector. When you open the importer inside a placed part, you can choose a PRG and a CHR on different sheets of the board. The memory pickers include placed subcircuit definitions at every nesting level. For example, **Cartridge slot › Memory board › Program** selects the Program ROM inside the shared Memory board definition of Cartridge slot. All instances that use this definition receive its initial image. Each instance keeps its own writable RAM while the simulation runs.
 
 A raw binary loads one byte per address into the chosen 8-bit ROM starting at zero. Set **Address Bits** to provide enough capacity. Import clears the remaining words. **Save** embeds the bytes in the circuit file.
 
 For a mapper 0 iNES 1.0 `.nes` cartridge, select the PRG and CHR targets in the dialog. Both need 8 data bits. A 32 KiB PRG ROM uses CPU A0–A14. A 16 KiB PRG ROM can use CPU A0–A13, or A0–A14 with the imported bank repeated across both halves. Select this PRG output when the CPU accesses $8000–$FFFF. CHR uses PPU A0–A12 and a separate 8 KiB ROM, or RAM when the header declares zero CHR banks. The dialog reports the nametable mirroring for wiring the PPU. It skips any 512-byte trainer. PRG and CHR are replaced together and a single **Undo** restores both images. [iNES file format](https://www.nesdev.org/wiki/INES) · [NROM address map](https://www.nesdev.org/wiki/NROM)
+
+To boot the cartridge, select **Reset and pause at Edge 0** and click **Import**, then press **Run**. This option starts checked when a display or controller is configured. Leave it unchecked to preserve the current edge and register values while testing a memory circuit.
 
 ### Raster and controller example
 

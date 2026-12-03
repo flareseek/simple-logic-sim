@@ -39,6 +39,8 @@ await withBrowser(async (page, _version, origin) => {
   await begin();
   await file('fixture.nes', nes);
   await dialog.getByText(/vertical nametable mirroring/i).waitFor();
+  const reset = dialog.getByLabel('Reset and pause at Edge 0');
+  assert(await reset.isVisible() && !await reset.isChecked(), 'a memory fixture offers a reset on request');
   await dialog.getByLabel('PRG ROM').selectOption(JSON.stringify(['Program']));
   await dialog.getByLabel('CHR ROM').selectOption(JSON.stringify(['Program']));
   await importButton.click();
@@ -59,6 +61,43 @@ await withBrowser(async (page, _version, origin) => {
   await signal('CHR data', '10001111');
   const saved = await save();
   assert.deepEqual(saved.wires, fixture.wires);
+  await begin();
+  await file('fixture.nes', nes);
+  await dialog.getByLabel('CHR ROM').selectOption(JSON.stringify(['Patterns']));
+  await reset.check();
+  await importButton.click();
+  await dialog.waitFor({ state: 'hidden' });
+  assert.equal(await page.locator('#edge-count').textContent(), 'Edge 0', 'the CPU can boot before any Runtime I/O is configured');
+  await save();
+
+  // A console can have its controller wired and its boot register running before it has a display.
+  const consoleBoard = { ...saved, name: 'Console awaiting display',
+    nodes: [...saved.nodes, node('Pad', 'Input', 96, 384, 8, { value: '00000000' }),
+      node('CLK', 'Clock', 96, 504, 1), node('Boot', 'Register', 324, 504, 8),
+      node('Boot byte', 'Probe', 564, 504, 8)],
+    wires: [...saved.wires, wire('Program', 'Boot'), wire('CLK', 'Boot', 0, 1), wire('Boot', 'Boot byte')],
+    runtime: { controller: 'Pad' },
+  };
+  await uploadCircuit(consoleBoard, 'awaiting-display.logic.json');
+  await page.locator('#project-title').getByText(consoleBoard.name).waitFor();
+  for (const restart of [true, false]) {
+    await page.locator('#step').click();
+    await signal('Boot byte', '01000010');
+    await begin();
+    await file('fixture.nes', nes);
+    await dialog.getByLabel('CHR ROM').selectOption(JSON.stringify(['Patterns']));
+    if (!restart) {
+      assert(await reset.isChecked(), 'a new cartridge import defaults to a fresh boot');
+      await reset.uncheck();
+    }
+    await importButton.click();
+    await dialog.waitFor({ state: 'hidden' });
+    assert.equal(await page.locator('#edge-count').textContent(), restart ? 'Edge 0' : 'Edge 1',
+      'cartridge insertion honors the reset selection before a display is connected');
+    await signal('Boot byte', restart ? '00000000' : '01000010');
+  }
+  await save();
+
   const strobe = { node: 'Pixel clock', pin: 0 };
   await uploadCircuit({ ...saved, name: 'Restored socket',
     nodes: [...saved.nodes, node(strobe.node, 'Clock', 96, 420, 1)],
@@ -75,6 +114,8 @@ await withBrowser(async (page, _version, origin) => {
   await dialog.getByRole('alert').getByText(/truncated/i).waitFor();
   assert(await importButton.isDisabled());
   await file('raw.bin', Buffer.from([0x80, 0x2a]));
+  await dialog.getByText(/byte 0 goes to address 0/i).waitFor();
+  assert(await reset.isHidden());
   await importButton.click();
   await dialog.waitFor({ state: 'hidden' });
   assert.equal(await page.locator('#edge-count').textContent(), 'Edge 1', 'raw memory imports keep the current edge even on a display board');
@@ -97,7 +138,7 @@ await withBrowser(async (page, _version, origin) => {
   await page.locator('#project-title').getByText(writable.name).waitFor();
   await signal('CHR data', '11111111');
   await begin();
-  const chrRam = nes.subarray(0, nes.length - 8192);
+  const chrRam = Buffer.from(nes.subarray(0, nes.length - 8192));
   chrRam[5] = 0;
   await file('chr-ram.nes', chrRam);
   await dialog.getByLabel('CHR RAM').selectOption(JSON.stringify(['Patterns']));
@@ -179,5 +220,57 @@ await withBrowser(async (page, _version, origin) => {
   await words('01000010', '00000000');
   await page.locator('#step').click();
   await words('01000010', '00111100', '10100101');
+
+  // Put the cartridge's PRG inside the shared memory bank and CHR on the main board.
+  // A second root ROM with the same local ID must not steal the selected PRG target.
+  const split = { ...board, name: 'Split cartridge sockets', nodes: [...board.nodes,
+    node('Program', 'ROM', 288, 576, 8, { addressBits: 15 }), node('Patterns', 'ROM', 528, 576, 8, { addressBits: 13 }),
+    node('Cart CHR', 'Probe', 804, 576, 8)], wires: [...board.wires,
+    wire('CHR address', 'Patterns'), wire('Patterns', 'Cart CHR')],
+    parts: [...board.parts, { id: 'spare', circuit: { ...bank, name: 'Spare memory bank' } }],
+    runtime: { display: { pixel: { node: 'Patterns', pin: 0 }, strobe: { node: 'Clock', pin: 0 }, frame: { node: 'Clock', pin: 0 } } },
+  };
+  await uploadCircuit(split, 'split.logic.json');
+  await page.locator('#project-title').getByText(split.name).waitFor();
+  await page.locator('#step').click();
+  for (const [x, y] of [[528, 168], [324, 216]]) {
+    await click(x, y);
+    await page.getByRole('button', { name: 'Edit subcircuit', exact: true }).click();
+  }
+  await begin();
+  await file('split.nes', nes);
+  await dialog.getByText(/vertical nametable mirroring/i).waitFor();
+  const rootChr = JSON.stringify(['Patterns']);
+  const targets = await dialog.getByLabel('CHR ROM').locator('option').evaluateAll(options => options.map(o => o.value));
+  assert(targets.includes(rootChr), 'a nested PRG socket can import the CHR bank into a root ROM');
+  assert.equal(await dialog.getByLabel('PRG ROM').inputValue(), JSON.stringify(['socket', 'memories', 'Program']));
+  await dialog.getByLabel('CHR ROM').selectOption(rootChr);
+  await importButton.click();
+  await dialog.waitFor({ state: 'hidden' });
+  assert.equal(await page.locator('#edge-count').textContent(), 'Edge 0');
+  await page.getByRole('tab', { name: split.name, exact: true }).click();
+  await signal('Left PRG', '01000010');
+  await signal('Right PRG', '01000010');
+  await signal('Cart CHR', '10001111');
+  const imported = await save();
+  assert.equal(imported.nodes.find(n => n.id === 'Program').contents, undefined);
+  await page.locator('#undo').click();
+  await signal('Left PRG', '00000000');
+  await signal('Cart CHR', '00000000');
+
+  // An unplaced library definition still programs its own memories locally.
+  await page.getByRole('button', { name: 'Edit Spare memory bank', exact: true }).click();
+  await begin();
+  await file('spare.nes', chrRam);
+  await dialog.getByText(/vertical nametable mirroring/i).waitFor();
+  assert(await reset.isHidden(), 'programming an unplaced definition cannot reset the board');
+  await file('spare.bin', Buffer.from([0xba]));
+  await dialog.getByText(/byte 0 goes to address 0/i).waitFor();
+  assert.equal(await dialog.getByLabel('Destination ROM').inputValue(), JSON.stringify(['Program']));
+  await importButton.click();
+  await dialog.waitFor({ state: 'hidden' });
+  const edited = await save();
+  assert.deepEqual(edited.parts.find(p => p.id === 'spare').circuit.nodes.find(n => n.id === 'Program').contents, { 0: '10111010' });
+  assert.equal(edited.nodes.find(n => n.id === 'Program').contents, undefined);
   console.log('Cartridge and raw ROM imports verified through top-level and nested wired reads, independent RAM, undo/redo and save/reopen.');
 });
