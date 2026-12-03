@@ -117,6 +117,14 @@ struct AudioConfig {
 
 const AUDIO_CHUNK: usize = 512;
 const AUDIO_LIMIT: usize = 8192;
+pub(crate) const AUDIO_RATE: u32 = 48_000;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AudioTiming {
+    Strobe,
+    MasterEdge,
+    PlaybackClock,
+}
 
 fn record_pcm(samples: &mut VecDeque<u8>, level: u8) {
     if samples.len() == AUDIO_LIMIT {
@@ -130,6 +138,8 @@ struct Audio {
     full_scale: u16,
     clock: Transition,
     held_level: u8,
+    edge_rate: u64,
+    pcm_phase: u64,
     samples: VecDeque<u8>,
     edge_samples: VecDeque<u8>,
 }
@@ -145,22 +155,46 @@ impl Audio {
             full_scale: Signal::width_mask(sample.width) as u16,
             clock: Transition::new(&cfg.clock, Edge::Rising, circuit, levels)?,
             held_level: 128,
+            edge_rate: 0,
+            pcm_phase: 0,
             samples: VecDeque::new(),
             edge_samples: VecDeque::new(),
         })
     }
 
-    fn sample(&mut self, levels: &[Signal]) {
-        if !self.clock.sample(levels) {
-            return;
+    fn sample(&mut self, levels: &[Signal], master_edge: bool, timing: AudioTiming) {
+        let previous = self.held_level;
+        if self.clock.sample(levels) {
+            let level = levels[self.sample_slot];
+            self.held_level = if level.known == u128::from(self.full_scale) {
+                (level.bits as u16 * 255 / self.full_scale) as u8
+            } else {
+                128 // Unsigned PCM silence for an unknown or floating sample.
+            };
+            if timing != AudioTiming::PlaybackClock {
+                record_pcm(&mut self.samples, self.held_level);
+            }
         }
-        let level = levels[self.sample_slot];
-        self.held_level = if level.known == u128::from(self.full_scale) {
-            (level.bits as u16 * 255 / self.full_scale) as u8
-        } else {
-            128 // Unsigned PCM silence for an unknown or floating sample.
-        };
-        record_pcm(&mut self.samples, self.held_level);
+        if master_edge {
+            match timing {
+                AudioTiming::MasterEdge => record_pcm(&mut self.edge_samples, self.held_level),
+                AudioTiming::PlaybackClock if self.edge_rate > 0 => {
+                    self.pcm_phase += u64::from(AUDIO_RATE);
+                    if self.pcm_phase >= self.edge_rate {
+                        self.pcm_phase -= self.edge_rate;
+                        // A sample between two edges sees the previous held value.
+                        // A sample exactly on this edge sees the settled strobe.
+                        let value = if self.pcm_phase == 0 {
+                            self.held_level
+                        } else {
+                            previous
+                        };
+                        record_pcm(&mut self.edge_samples, value);
+                    }
+                }
+                _ => {}
+            }
+        }
     }
 }
 
@@ -469,16 +503,13 @@ impl Observers {
         levels: &[Signal],
         edge: u64,
         clock_toggled: bool,
-        record_edge_audio: bool,
+        audio_timing: AudioTiming,
     ) -> Option<&'static str> {
         if let Some(d) = &mut self.display {
             d.sample(levels);
         }
         if let Some(audio) = &mut self.audio {
-            audio.sample(levels);
-            if record_edge_audio {
-                record_pcm(&mut audio.edge_samples, audio.held_level);
-            }
+            audio.sample(levels, clock_toggled, audio_timing);
         }
         let bus = self
             .bus
@@ -506,10 +537,23 @@ impl Observers {
         self.display.as_ref().is_some_and(|display| display.ready)
     }
 
-    pub(crate) fn audio_ready(&self) -> bool {
-        self.audio
-            .as_ref()
-            .is_some_and(|a| a.samples.len() >= AUDIO_CHUNK)
+    pub(crate) fn audio_ready(&self, timing: AudioTiming) -> bool {
+        self.audio.as_ref().is_some_and(|audio| {
+            let samples = if timing == AudioTiming::PlaybackClock {
+                &audio.edge_samples
+            } else {
+                &audio.samples
+            };
+            samples.len() >= AUDIO_CHUNK
+        })
+    }
+
+    pub(crate) fn set_audio_clock_hz(&mut self, hz: u32) {
+        if let Some(audio) = &mut self.audio {
+            audio.edge_rate = u64::from(hz) * 2;
+            audio.pcm_phase = 0;
+            audio.edge_samples.clear();
+        }
     }
 
     pub(crate) fn take_audio(&mut self) -> Vec<u8> {

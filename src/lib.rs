@@ -91,6 +91,22 @@ impl Simulator {
         self.run_report(max_edges, work_budget, RunMode::TimedEdges)
     }
 
+    /// Start a new 48 kHz audio timeline at the given master clock cycles per
+    /// second. Zero clears the timeline. Slower clocks use run_timed_edges.
+    pub fn set_audio_clock_hz(&mut self, hz: u32) -> Result<(), String> {
+        if hz != 0 && hz < observe::AUDIO_RATE / 2 {
+            return Err("Clocked PCM capture requires at least 24000 Hz".into());
+        }
+        self.engine.set_audio_clock_hz(hz);
+        Ok(())
+    }
+
+    /// Preserve the DAC level between strobes and resample it at 48 kHz. Return
+    /// at 512 pending samples, the edge limit, a breakpoint or the work budget.
+    pub fn run_clocked_edges(&mut self, max_edges: u32, work_budget: u32) -> String {
+        self.run_report(max_edges, work_budget, RunMode::ClockedEdges)
+    }
+
     /// Also return at the first completed raster frame so the host can pace playback.
     pub fn run_to_frame(&mut self, max_edges: u32, work_budget: u32) -> String {
         self.run_report(max_edges, work_budget, RunMode::Frame)
@@ -124,7 +140,8 @@ impl Simulator {
         self.engine.take_audio()
     }
 
-    /// Drain levels recorded by run_timed_edges. The newest 8192 are retained.
+    /// Drain held levels from timed edges or 48 kHz PCM from clocked edges.
+    /// The newest 8192 are retained.
     pub fn take_edge_audio(&mut self) -> Vec<u8> {
         self.engine.take_edge_audio()
     }

@@ -40,7 +40,7 @@ export class ComponentInspector {
   private drafts = new WeakSet<HTMLInputElement>()
   private pending = new Map<Field, Promise<boolean>>()
 
-  constructor(private actions: InspectorActions) {}
+  constructor(private actions: InspectorActions, private captureBoardDraft: () => Promise<boolean> | undefined) {}
 
   hasDraft() {
     const field = document.activeElement
@@ -58,7 +58,10 @@ export class ComponentInspector {
 
   captureEdits() {
     this.commitDraft()
-    return [...this.pending.values()]
+    const edits = [...this.pending.values()]
+    const boardDraft = this.captureBoardDraft()
+    if (boardDraft) edits.push(boardDraft)
+    return edits
   }
 
   onToolbarAction(button: HTMLElement, action: (drafts: Promise<boolean>[]) => void) {

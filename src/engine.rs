@@ -1,7 +1,7 @@
 //! Schedule and commit simultaneous propagation waves, within each requested work budget.
 use crate::circuit::{Circuit, ExtensionType, Kind, WiringTiming};
 use crate::memory::{Sampling, StorageUpdate};
-use crate::observe::Observers;
+use crate::observe::{AudioTiming, Observers};
 use crate::signal::Signal;
 use serde::Serialize;
 use std::borrow::Cow;
@@ -137,6 +137,7 @@ pub(crate) struct Report<'a> {
 pub(crate) enum RunMode {
     EdgeLimit,
     TimedEdges,
+    ClockedEdges,
     Frame,
     FrameOrAudio,
 }
@@ -409,6 +410,11 @@ impl Engine {
         mut budget: u32,
         mode: RunMode,
     ) -> Report<'_> {
+        let audio_timing = match mode {
+            RunMode::TimedEdges => AudioTiming::MasterEdge,
+            RunMode::ClockedEdges => AudioTiming::PlaybackClock,
+            _ => AudioTiming::Strobe,
+        };
         let mut edges_advanced = 0;
         let mut evaluated = 0;
         let mut stop_reason = None;
@@ -431,23 +437,22 @@ impl Engine {
             if (edge || visits > 0)
                 && let Some(observers) = &mut self.observers
             {
-                stop_reason = observers.sample(
-                    &self.levels,
-                    self.edge_count,
-                    edge,
-                    edge && matches!(mode, RunMode::TimedEdges),
-                );
+                stop_reason = observers.sample(&self.levels, self.edge_count, edge, audio_timing);
             }
             if stop_reason.is_some()
                 || edges_advanced >= max_edges
                 || budget == 0
                 || match mode {
                     RunMode::EdgeLimit | RunMode::TimedEdges => false,
+                    RunMode::ClockedEdges => self
+                        .observers
+                        .as_ref()
+                        .is_some_and(|o| o.audio_ready(audio_timing)),
                     RunMode::Frame => self.observers.as_ref().is_some_and(|o| o.frame_ready()),
                     RunMode::FrameOrAudio => self
                         .observers
                         .as_ref()
-                        .is_some_and(|o| o.frame_ready() || o.audio_ready()),
+                        .is_some_and(|o| o.frame_ready() || o.audio_ready(audio_timing)),
                 }
             {
                 break;
@@ -463,7 +468,10 @@ impl Engine {
             loop_nodes: &self.loop_nodes,
             edges_advanced,
             frame_ready: self.observers.as_ref().is_some_and(|o| o.frame_ready()),
-            audio_ready: self.observers.as_ref().is_some_and(|o| o.audio_ready()),
+            audio_ready: self
+                .observers
+                .as_ref()
+                .is_some_and(|o| o.audio_ready(audio_timing)),
             stop_reason,
         }
     }
@@ -471,6 +479,12 @@ impl Engine {
     pub(crate) fn configure_observers(&mut self, json: &str) -> Result<(), String> {
         self.observers = Observers::configure(json, &self.circuit, &self.levels)?;
         Ok(())
+    }
+
+    pub(crate) fn set_audio_clock_hz(&mut self, hz: u32) {
+        if let Some(observers) = &mut self.observers {
+            observers.set_audio_clock_hz(hz);
+        }
     }
 
     pub(crate) fn take_trace(&mut self) -> String {

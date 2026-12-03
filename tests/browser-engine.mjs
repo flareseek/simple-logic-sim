@@ -207,6 +207,12 @@ await withBrowser(async (page, _version, origin) => {
       // Re-arm a running circuit without replacing its state or losing the old
       // breakpoint if a proposed pin is invalid.
       const clockPin = { node: 'c1', pin: 0 };
+      const targeted = await send({ op: 'fast', clockHz: 250 });
+      equal(targeted.edgesAdvanced > 0 && targeted.edgesAdvanced <= 5, true, 'short Fast budget for a 250-cycle/s target');
+      for (const invalid of [0, 1.5, null, 1_000_000_001]) {
+        equal((await sim.request({ op: 'fast', clockHz: invalid })).status, 'error', 'invalid Fast clock ' + invalid);
+      }
+      await load(clocks);
       const bus = { address: clockPin, data: clockPin, rw: clockPin };
       await send({ op: 'observe', observers: { bus, breakpoint: { address: '1', rw: 'read' } } });
       const firstHit = await send({ op: 'fast' });

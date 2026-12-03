@@ -1,4 +1,5 @@
-export const AUDIO_SAMPLE_RATE = 48_000
+import { AUDIO_SAMPLE_RATE } from '../clock.ts'
+export { AUDIO_SAMPLE_RATE }
 
 const BLOCK_SAMPLES = 480
 const START_DELAY = 0.02

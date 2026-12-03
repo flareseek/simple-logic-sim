@@ -279,6 +279,59 @@ fn timed_audio_holds_the_last_strobe_through_gaps_and_input_only_changes() {
 }
 
 #[test]
+fn clock_target_resamples_the_held_dac_on_the_48khz_timeline() {
+    let mut sim = stateful();
+    run(&mut sim, 0, 100);
+    let config = json!({"audio":{"sample":{"node":"probe"},"clock":{"node":"clk"}}});
+    observe(&mut sim, &config);
+    sim.set_audio_clock_hz(36_000).unwrap();
+    let mut samples = Vec::new();
+    // At 72,000 edges per second, the first six 48 kHz samples fall at
+    // master edges 1.5, 3, 4.5, 6, 7.5 and 9. Every other strobe changes Q.
+    for count in [2, 1, 4, 2] {
+        let partial: Value = serde_json::from_str(&sim.run_clocked_edges(count, 1)).unwrap();
+        assert_eq!(partial["edgesAdvanced"], 0);
+        sim.run_clocked_edges(count, 1000);
+        samples.extend(sim.take_edge_audio());
+    }
+    assert_eq!(samples, [0, 255, 255, 0, 255, 0]);
+    assert!(sim.take_audio().is_empty());
+    sim.run_clocked_edges(2, 100);
+    sim.set_audio_clock_hz(24_000).unwrap();
+    assert!(sim.take_edge_audio().is_empty());
+    sim.run_clocked_edges(4, 100);
+    assert_eq!(sim.take_edge_audio(), [255, 0, 0, 255]);
+}
+
+#[test]
+fn megahertz_audio_batches_preserve_fractional_phase_and_discard_stale_frames() {
+    let mut sim = simulator(
+        json!([{"id":"strobe","kind":"Input","width":1,"value":"0"},
+               {"id":"sample","kind":"Input","width":8,"value":"01010101"}]),
+        vec![],
+    );
+    let config = json!({"audio":{"sample":{"node":"sample"},"clock":{"node":"strobe"}}});
+    run(&mut sim, 0, 100);
+    observe(&mut sim, &config);
+    sim.set_audio_clock_hz(1_789_773).unwrap();
+    let first: Value = serde_json::from_str(&sim.run_clocked_edges(99_999, 100_000)).unwrap();
+    assert_eq!(first["audioReady"], true);
+    // ceil(512 * 2 * 1,789,773 / 48,000)
+    assert_eq!(first["edgesAdvanced"], 38_182);
+    assert_eq!(sim.take_edge_audio(), [128; 512]);
+    sim.set_input("strobe", "1").unwrap();
+    run(&mut sim, 0, 100);
+    let next: Value = serde_json::from_str(&sim.run_clocked_edges(99_999, 100_000)).unwrap();
+    assert_eq!(next["edgesAdvanced"], 38_182);
+    assert_eq!(sim.take_edge_audio(), [85; 512]);
+    sim.run_clocked_edges(100, 1000);
+    sim.set_audio_clock_hz(0).unwrap();
+    assert!(sim.take_edge_audio().is_empty());
+    sim.run_timed_edges(2, 100);
+    assert_eq!(sim.take_edge_audio(), [85; 2]);
+}
+
+#[test]
 fn undrained_audio_retains_the_latest_samples_up_to_the_buffer_limit() {
     let mut sim = simulator(
         json!([{"id":"clk","kind":"Clock","width":1},{"id":"sample","kind":"Input","width":1,"value":"0"}]),

@@ -305,6 +305,27 @@ p {
 .speed i svg {
   width: 12px;
 }
+.fast-clock {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--muted);
+}
+.fast-clock input {
+  height: 35px;
+  width: calc(10ch + 16px);
+  padding: 0 7px;
+  border: 1px solid #ced7ce;
+  border-radius: 5px;
+  color: var(--ink);
+  font: 500 12px var(--mono);
+  appearance: textfield;
+}
+.fast-clock input::-webkit-inner-spin-button {
+  appearance: none;
+}
 .workbench {
   position: relative;
   display: grid;
@@ -1185,6 +1206,7 @@ dialog h2 {
     gap: 6px;
   }
   .run-controls button,
+  .fast-clock input,
   .speed {
     height: 29px;
   }
@@ -1240,6 +1262,19 @@ dialog h2 {
   .empty p {
     font-size: 12px;
     margin: 6px auto 11px;
+  }
+}
+@media (max-width: 530px) {
+  .project-bar {
+    position: relative;
+  }
+  .project-bar:has(.fast-clock:not([hidden])) .project-heading {
+    margin-right: 160px;
+  }
+  .fast-clock {
+    position: absolute;
+    top: 10px;
+    right: 12px;
   }
 }
 @media (max-width: 380px) {

@@ -10,13 +10,14 @@ export type Operation =
   | ({ op: 'load' | 'edit'; circuit: Netlist } & BoardSetup)
   | { op: 'input'; node: string | string[]; value: string; quiet?: boolean }
   | { op: 'observe'; observers: NonNullable<BoardSetup['observers']> }
-  | { op: 'fast'; sound?: boolean }
+  | { op: 'fast'; sound?: boolean; clockHz?: number }
   | { op: 'sync' }
   | { op: 'step'; edges?: number; sound?: boolean }
 export type Request = { id: number } & (
   | ({ op: 'load' | 'edit'; circuitJson: string } & BoardSetup)
   | Exclude<Operation, { circuit: Netlist }>
 )
+export type RunOperation = Extract<Operation, { op: 'fast' | 'step' | 'sync' }>
 
 export function encodeRequest(id: number, operation: Operation): Request {
   if ('circuit' in operation) {
@@ -36,7 +37,7 @@ export interface Result {
   edgesAdvanced: number
   trace?: Transaction[]
   frame?: Uint8Array
-  // Fast returns PCM samples. A timed step returns the held level at each master clock edge.
+  // Low clock rates return a held level per edge. Auto and high Fast clocks return 48 kHz PCM.
   audio?: Uint8Array
   stopReason?: 'breakpoint' | 'trigger'
   edgeAdvanced?: boolean

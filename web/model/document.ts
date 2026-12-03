@@ -8,7 +8,7 @@ import { checkedContents } from './memory.ts'
 import { checkPartDepth, definitionPorts, interfacePorts } from './subcircuits.ts'
 import { compileTopology } from './topology.ts'
 import {
-  checkAddressBits, checkDataWidth, checkGateLocation, checkSelectBits, checkSizePercent,
+  checkAddressBits, checkClockHz, checkDataWidth, checkGateLocation, checkSelectBits, checkSizePercent,
   checkTransistorType, integerInRange, isOneOf, isRecord, readPoint,
 } from './validation.ts'
 import { checkWires, parseWire } from './wiring.ts'
@@ -163,6 +163,10 @@ function readDocument(data: unknown, depth = 0, disconnectPorts = false, previou
   })
   const wiring = checkWires(nodes, wires, true)
   const document: CircuitDocument = { version: 1, name: data.name, nodes: [...nodes.values()], wires }
+  if (data.clockHz !== undefined) {
+    checkClockHz(data.clockHz)
+    document.clockHz = data.clockHz
+  }
   if (parts.size) document.parts = previous && previous.parts === data.parts ? previous.parts : [...parts.values()]
   const runtime = readRuntime(data.runtime, nodes, disconnectPorts)
   if (runtime) document.runtime = runtime

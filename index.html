@@ -92,6 +92,11 @@
             <option value="fast">Fast</option></select
           ><i data-icon="down"></i
         ></label>
+        <label id="fast-clock-control" class="fast-clock" hidden
+          title="Target clock cycles per second. Leave blank for automatic pacing.">
+          Clock (Hz)
+          <input id="fast-clock-hz" type="number" min="1" step="1" inputmode="numeric" placeholder="Auto" />
+        </label>
         <button id="step" class="outline"><i data-icon="step"></i>Step</button
         ><button id="run" class="primary"><i data-icon="play"></i><span>Run</span></button>
         <button id="recover" class="primary" hidden><i data-icon="play"></i><span>Retry</span></button>

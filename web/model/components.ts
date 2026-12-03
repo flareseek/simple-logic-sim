@@ -107,6 +107,7 @@ export interface Wire {
 }
 
 export interface CircuitDocument {
+  clockHz?: number
   runtime?: RuntimeBindings
   version: 1
   name: string

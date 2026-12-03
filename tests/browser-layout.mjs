@@ -130,7 +130,15 @@ await withBrowser(async (page, _version, origin) => {
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width,
       'The circuit title and toolbars must fit without horizontal page scrolling');
     for (const selector of ['#examples', '#rename', '#speed', '#step', '#run']) await inViewport(selector);
+    await el('#speed').selectOption('fast');
+    for (const selector of ['#fast-clock-hz', '#rename', '#step', '#run']) await inViewport(selector);
+    const clockIsReachable = await el('#fast-clock-hz').evaluate(field => {
+      const box = field.getBoundingClientRect();
+      return document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2) === field;
+    });
+    assert(clockIsReachable, 'the Fast clock field stays accessible on a narrow toolbar');
     await el('#speed').selectOption('4096');
+    assert(await el('#fast-clock-hz').isHidden());
     assert(await el('#speed').evaluate(select => {
       const style = getComputedStyle(select), ctx = document.createElement('canvas').getContext('2d');
       ctx.font = style.fontWeight + ' ' + style.fontSize + ' ' + style.fontFamily;

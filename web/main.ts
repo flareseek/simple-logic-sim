@@ -12,13 +12,14 @@ import {
 } from './model'
 import type { Component, CircuitDocument, Endpoint, Kind, PartDefinition, Point, SheetPath } from './model'
 import { nodesById } from './model/components'
-import { Simulation, type Result } from './simulation'
+import { Simulation, type Result, type RunOperation } from './simulation'
 
 import { DocumentCommands, type EditEffect } from './editor/commands'
 import { CircuitAutosave } from './editor/autosave'
 import { cartridgeDialog, openRomImporter } from './editor/cartridge'
 import { el, isDeleteShortcut, newId } from './editor/dom'
 import { bindFileControls, downloadCircuit } from './editor/files'
+import { bindFastClockControl } from './editor/fast-clock-control'
 import { ComponentInspector } from './editor/inspector'
 import { bindNewSubcircuit } from './editor/new-subcircuit'
 import { SheetTabs } from './editor/sheet-tabs'
@@ -74,6 +75,15 @@ const commands = new DocumentCommands(
 )
 const simulation = new Simulation(error => playback.unavailable(error))
 const playback = new Playback(commands, () => board, step, notice, enabled => runtime.setAudioEnabled(enabled))
+const fastClock = bindFastClockControl(() => board.clockHz, hz => {
+  void commands.edit(() => {
+    if (hz === board.clockHz) return
+    const next = { ...board }
+    if (hz === undefined) delete next.clockHz
+    else next.clockHz = hz
+    installClock(next)
+  }, 'clock')
+}, notice, updateEditControls)
 let controllerBits = '00000000'
 const runtime = new RuntimePanel(() => board, bindings => commands.edit(async () => {
   const checked = readRuntime(bindings, nodesById(board.nodes))
@@ -219,6 +229,9 @@ const inspector = new ComponentInspector({
       else renderProperties()
     }, 'topology')
   },
+}, () => {
+  if (!fastClock.hasDraft()) return
+  return fastClock.commitDraft() ? commands.pending : Promise.resolve(false)
 })
 
 function notice(message: string, error = false) {
@@ -237,7 +250,7 @@ function notice(message: string, error = false) {
 }
 
 function canUndo() {
-  return commands.canUndo || inspector.hasPendingEdits()
+  return commands.canUndo || inspector.hasPendingEdits() || fastClock.hasDraft()
 }
 function undoEdit() { return travelHistory(-1) }
 function redoEdit() { return travelHistory(1) }
@@ -253,6 +266,8 @@ function travelHistory(direction: -1 | 1, drafts = inspector.captureEdits()) {
         await installCircuit(target.doc, 'edit')
       } else if (effect === 'runtime') {
         await installBindings(target.doc)
+      } else if (effect === 'clock') {
+        installClock(target.doc)
       } else if (typeof effect === 'object') {
         const id = effect.input
         const input = sheetAt(target.doc, target.path)!.nodes.find(n => n.id === id)!
@@ -604,6 +619,13 @@ function loadTopology(next: CircuitDocument, mode: 'edit' | 'restart' = 'edit') 
   return installPreparedCircuit(prepared, mode)
 }
 
+function installClock(next: CircuitDocument) {
+  board = next
+  doc = sheetAt(board, tabs.active.path)!
+  fastClock.refresh()
+  if (playback.fastRunning) playback.retime()
+}
+
 async function installBindings(next: CircuitDocument) {
   // Changing the controller also restores the released Input's configured value.
   // Observing different output pins only changes Rust's capture settings.
@@ -663,6 +685,7 @@ async function installPreparedCircuit(
     if (fileControls.renameDialog.open) fileControls.renameDialog.close('cancel')
   } else tabs.reconcile(checked)
   board = checked
+  if (mode === 'open') fastClock.refresh(true)
   const switched = previousTab !== tabs.active || mode === 'open'
   if (switched) enterSheet()
   else doc = sheetAt(board, tabs.active.path)!
@@ -737,11 +760,10 @@ async function applyRemoval(next: CircuitDocument) {
   setSelection(new Set([...selected].filter(id => present.has(id))))
 }
 
-async function step(count: number | 'fast' | 'sync' = 1, sound = false) {
-  const result = await simulation.send(typeof count === 'number' ? { op: 'step', edges: count, sound }
-    : count === 'fast' ? { op: 'fast', sound } : { op: 'sync' })
+async function step(operation: RunOperation) {
+  const result = await simulation.send(operation)
   applyResult(result)
-  return result.edgesAdvanced
+  return result
 }
 el('recover').onclick = () => {
   void commands.inCurrentDocument(async () => {
@@ -815,7 +837,7 @@ const fileControls = bindFileControls(inspector, {
   save: saveCircuit,
   name: () => board.name,
   hasUnsavedChanges: () => commands.pendingChanges > 0 || (board !== savedDocument && !autosave.isSaved(board))
-    || runtime.hasDraft() || newSubcircuit.hasDraft(),
+    || fastClock.hasDraft() || runtime.hasDraft() || newSubcircuit.hasDraft(),
   rename(name) {
     void commands.edit(() => {
       if (board.name === name) return

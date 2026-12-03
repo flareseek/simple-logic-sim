@@ -1,11 +1,12 @@
 import { icon } from '../icons'
 import { setMemoryEngineUnavailable } from '../memory-editor'
 import type { CircuitDocument } from '../model'
-import { MAX_STEP_EDGES, type Result } from '../simulation'
+import { AUDIO_SAMPLE_RATE, fastClockBatch } from '../clock'
+import { MAX_STEP_EDGES, type Result, type RunOperation } from '../simulation'
 import type { DocumentCommands } from './commands'
 import { el } from './dom'
 import type { ComponentInspector } from './inspector'
-import { AUDIO_SAMPLE_RATE, AudioOutput } from './audio-output'
+import { AudioOutput } from './audio-output'
 
 // Clock deadlines and controls follow the same command queue as manual edits.
 export class Playback {
@@ -25,7 +26,7 @@ export class Playback {
   constructor(
     private commands: DocumentCommands,
     private getDocument: () => CircuitDocument,
-    private step: (count?: number | 'fast' | 'sync', sound?: boolean) => Promise<number>,
+    private step: (operation: RunOperation) => Promise<Result>,
     private notice: (message: string, error?: boolean) => void,
     private soundChanged: (enabled: boolean) => void,
   ) {}
@@ -143,25 +144,27 @@ export class Playback {
 
   private schedule(generation: number, nextAt?: number) {
     if (!this.running || generation !== this.runGeneration) return
-    if (this.fastRunning) {
+    const fast = this.fastRunning
+    const clockHz = fast ? this.getDocument().clockHz : undefined
+    if (fast && clockHz === undefined) {
       this.timer = window.setTimeout(() => {
         void this.commands.inCurrentDocument(async () => {
           if (!this.running || generation !== this.runGeneration) return
           try {
             const started = performance.now(), soundVersion = this.soundVersion
-            await this.step('fast', this.soundEnabled)
+            const result = await this.step({ op: 'fast', sound: this.soundEnabled })
             if (!this.running || generation !== this.runGeneration) return
             const now = performance.now()
             let nextAt: number | undefined
             // Short slices return before a full frame or sound block. Pace each
             // stream by the amount produced, carrying its own deadline forward.
-            if (this.result?.frame) {
+            if (result.frame) {
               this.nextFrame = Math.max(now, this.nextFrame + 1000 / 60.0988)
               nextAt = this.nextFrame
             }
-            if (this.result?.audio && soundVersion === this.soundVersion) {
-              this.audio.play(this.result.audio)
-              const duration = this.result.audio.length * 1000 / AUDIO_SAMPLE_RATE
+            if (result.audio && soundVersion === this.soundVersion) {
+              this.audio.play(result.audio)
+              const duration = result.audio.length * 1000 / AUDIO_SAMPLE_RATE
               this.nextAudio = Math.max(now, (this.nextAudio || started) + duration)
               nextAt = Math.max(nextAt ?? 0, this.nextAudio)
             }
@@ -175,12 +178,12 @@ export class Playback {
       }, Math.max(0, (nextAt ?? 0) - performance.now()))
       return
     }
-    const rate = Number(el<HTMLSelectElement>('speed').value)
+    const rate = clockHz === undefined ? Number(el<HTMLSelectElement>('speed').value) : 2 * clockHz
     const period = 1000 / rate
     // Refresh roughly once per display frame. An odd batch lets a plain clock
     // visibly alternate even when we sample its level only once per batch.
     const limit = Math.min(MAX_STEP_EDGES, Math.ceil(rate / 60))
-    const batch = limit % 2 === 0 ? limit - 1 : limit
+    const batch = clockHz === undefined ? (limit % 2 === 0 ? limit - 1 : limit) : fastClockBatch(clockHz)
     const interval = batch * period
     const deadline = nextAt ?? performance.now() + interval
     this.timer = window.setTimeout(() => {
@@ -188,13 +191,17 @@ export class Playback {
         if (!this.running || generation !== this.runGeneration) return
         const started = performance.now(), soundVersion = this.soundVersion
         try {
-          const advanced = await this.step(batch, this.soundEnabled)
+          const result = await this.step(fast ? { op: 'fast', clockHz, sound: this.soundEnabled }
+            : { op: 'step', edges: batch, sound: this.soundEnabled })
           if (!this.running || generation !== this.runGeneration) return
-          if (this.result?.audio && soundVersion === this.soundVersion) this.audio.playEdges(this.result.audio, rate)
+          if (result.audio && soundVersion === this.soundVersion) {
+            if (rate >= AUDIO_SAMPLE_RATE) this.audio.play(result.audio)
+            else this.audio.playEdges(result.audio, rate)
+          }
           // Carry fractional deadlines across timer callbacks. Discard long
           // pauses (e.g. a background tab), and pace by the work actually done.
           const anchor = started - deadline >= interval ? started : deadline
-          this.schedule(generation, anchor + advanced * period)
+          this.schedule(generation, anchor + result.edgesAdvanced * period)
         } catch (error) {
           this.stop()
           this.render()
@@ -210,6 +217,14 @@ export class Playback {
     this.nextFrame = performance.now()
     this.schedule(++this.runGeneration)
     this.render()
+  }
+
+  retime() {
+    if (!this.running) return
+    clearTimeout(this.timer)
+    this.clearSound()
+    this.nextFrame = performance.now()
+    this.schedule(++this.runGeneration)
   }
 
   bindControls(inspector: ComponentInspector) {
@@ -240,7 +255,7 @@ export class Playback {
       if (this.running) {
         const sync = this.fastRunning
         this.stop()
-        if (sync) void this.commands.inCurrentDocument(async () => { await this.step('sync') })
+        if (sync) void this.commands.inCurrentDocument(async () => { await this.step({ op: 'sync' }) })
         this.render()
       } else if (!drafts.length) this.start()
       else {
@@ -252,16 +267,13 @@ export class Playback {
     })
     inspector.onToolbarAction(el('step'), drafts => {
       void this.commands.inCurrentDocument(async () => {
-        if (!(await Promise.all(drafts)).includes(false)) await this.step()
+        if (!(await Promise.all(drafts)).includes(false)) await this.step({ op: 'step' })
       })
     })
     el('speed').onchange = () => {
       if (this.running) {
-        clearTimeout(this.timer)
-        this.clearSound()
-        this.nextFrame = performance.now()
-        if (!this.fastRunning) void this.commands.inCurrentDocument(async () => { await this.step('sync') })
-        this.schedule(++this.runGeneration)
+        if (!this.fastRunning) void this.commands.inCurrentDocument(async () => { await this.step({ op: 'sync' }) })
+        this.retime()
       }
     }
   }

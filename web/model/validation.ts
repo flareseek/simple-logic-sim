@@ -7,6 +7,13 @@ export function integerInRange(value: unknown, min: number, max: number): value 
   return typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max
 }
 
+export const MAX_CLOCK_HZ = 1_000_000_000
+
+export function checkClockHz(value: unknown): asserts value is number {
+  if (!integerInRange(value, 1, MAX_CLOCK_HZ))
+    throw Error('Enter a whole clock frequency from 1 to 1,000,000,000 Hz.')
+}
+
 export function isOneOf<T>(choices: readonly T[], value: unknown): value is T {
   return (choices as readonly unknown[]).includes(value)
 }

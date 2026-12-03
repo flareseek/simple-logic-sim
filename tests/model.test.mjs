@@ -23,6 +23,20 @@ const circuit = () => ({
   wires: [],
 })
 
+test('Fast clock targets survive import, topology edits and file export while old files use Auto', () => {
+  const auto = prepareDocument(circuit())
+  assert.equal(Object.hasOwn(auto.document, 'clockHz'), false)
+  for (const clockHz of [1, 1_789_773, 1_000_000_000]) {
+    const loaded = prepareDocument({ ...circuit(), clockHz })
+    assert.equal(loaded.document.clockHz, clockHz)
+    assert.deepEqual(loaded.circuit, auto.circuit)
+    const edit = prepareDocumentEdit({ ...loaded.document, nodes: [...loaded.document.nodes, component('p', 'Probe')] }, loaded.document)
+    assert.equal(validateDocument(JSON.parse(JSON.stringify(edit.document))).clockHz, clockHz)
+  }
+  for (const clockHz of [0, -1, 1.5, 1_000_000_001, '200', null, NaN, Infinity])
+    assert.throws(() => validateDocument({ ...circuit(), clockHz }), /clock/i)
+})
+
 test('preparing an edit shares validated ROMs and libraries and rechecks changed inputs', () => {
   const rom = { ...component('prg', 'ROM', 8), addressBits: 3, contents: { 5: '10100001' } }
   const part = { id: 'memory', circuit: { ...circuit(), nodes: [rom, component('data', 'Output', 8)] } }

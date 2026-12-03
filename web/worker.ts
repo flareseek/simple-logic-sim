@@ -1,5 +1,7 @@
 import init, { Simulator } from './pkg/logic_engine'
+import { AUDIO_SAMPLE_RATE, fastClockBatch, MAX_FAST_EDGES } from './clock'
 import { MAX_STEP_EDGES, type Request, type WorkerResult } from './simulation'
+import { checkClockHz } from './model/validation'
 
 type Progress = Pick<WorkerResult, 'evaluated' | 'edgesAdvanced' | 'loopNodes' | 'stopReason'> & {
   status: 'running' | 'stable' | 'oscillating'
@@ -9,19 +11,19 @@ type Progress = Pick<WorkerResult, 'evaluated' | 'edgesAdvanced' | 'loopNodes' |
 let engine: Simulator | undefined
 let observers: { display?: unknown; bus?: unknown; audio?: unknown } = {}
 let streamedFastAudio = false
+let resampleClock = 0
 const yieldWorker = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
 const SLICE_MS = 8
 const TRACE_INTERVAL_MS = 100
 let nextTraceAt = 0
 const WORK_UNITS = 8192
-const FAST_EDGES = 1_048_576
-type AudioCapture = 'fast' | 'timed' | undefined
+const audioMethods = { fast: 'run_to_output', timed: 'run_timed_edges', resampled: 'run_clocked_edges' } as const
+type AudioCapture = keyof typeof audioMethods | undefined
 
 // Release the command queue at a settled edge. A slow propagation wave can
 // span several WASM calls; resuming it must precede any input or clock change.
 async function execute(sim: Simulator, edges: number, frameBoundary: boolean, audio: AudioCapture) {
-  const run = audio === 'timed' ? 'run_timed_edges' : audio === 'fast' ? 'run_to_output'
-    : frameBoundary ? 'run_to_frame' : 'run_edges'
+  const run = audio ? audioMethods[audio] : frameBoundary ? 'run_to_frame' : 'run_edges'
   const deadline = performance.now() + SLICE_MS
   let yieldAt = deadline, edgesAdvanced = 0, evaluated = 0, computeMs = 0
   let progress: Progress
@@ -35,7 +37,7 @@ async function execute(sim: Simulator, edges: number, frameBoundary: boolean, au
     evaluated += progress.evaluated
     if (progress.status === 'oscillating' || progress.stopReason) break
     if (progress.status === 'stable') {
-      if ((frameBoundary && progress.frameReady) || (audio === 'fast' && progress.audioReady)) break
+      if ((frameBoundary && progress.frameReady) || ((audio === 'fast' || audio === 'resampled') && progress.audioReady)) break
       if (edgesAdvanced >= edges || (now >= deadline && edgesAdvanced)) break
     }
     // Most budget expirations land partway through one ordinary edge. Drain
@@ -51,7 +53,10 @@ async function execute(sim: Simulator, edges: number, frameBoundary: boolean, au
 
 async function handle(request: Request): Promise<WorkerResult> {
   const fast = request.op === 'fast'
-  const edges = fast ? FAST_EDGES : request.op === 'step' ? (request.edges === undefined ? 1 : request.edges) : 0
+  const clockHz = fast ? request.clockHz : undefined
+  if (clockHz !== undefined) checkClockHz(clockHz)
+  const edges = fast ? (clockHz === undefined ? MAX_FAST_EDGES : fastClockBatch(clockHz))
+    : request.op === 'step' ? (request.edges === undefined ? 1 : request.edges) : 0
   if (request.op === 'step' && (!Number.isInteger(edges) || edges < 1 || edges > MAX_STEP_EDGES))
     throw Error(`Clock edges must be an integer from 1 to ${MAX_STEP_EDGES}.`)
   if (!engine) await init()
@@ -75,6 +80,7 @@ async function handle(request: Request): Promise<WorkerResult> {
       // Rust validates the candidate bindings before replacing the capture.
       sim.configure_observers(JSON.stringify(request.observers))
       observers = request.observers
+      resampleClock = 0
       nextTraceAt = 0
     }
     if (request.op === 'input') {
@@ -83,10 +89,18 @@ async function handle(request: Request): Promise<WorkerResult> {
     }
     const prepareMs = performance.now() - start
     let capture: AudioCapture
-    if ((fast || request.op === 'step') && request.sound && observers.audio) capture = fast ? 'fast' : 'timed'
+    if ((fast || request.op === 'step') && request.sound && observers.audio) {
+      if (clockHz !== undefined) capture = 2 * clockHz < AUDIO_SAMPLE_RATE ? 'timed' : 'resampled'
+      else capture = fast ? 'fast' : 'timed'
+    }
+    const hz = capture === 'resampled' ? clockHz! : 0
+    if (!replacing && request.op !== 'input' && hz !== resampleClock) {
+      sim.set_audio_clock_hz(hz)
+      resampleClock = hz
+    }
     // Fast plays each strobe once. Discard strobes accumulated before starting its stream.
     if (capture === 'fast' && !streamedFastAudio) sim.take_audio()
-    const result = await execute(sim, edges, fast && !!observers.display, capture)
+    const result = await execute(sim, edges, fast && clockHz === undefined && !!observers.display, capture)
     if (request.op !== 'input') streamedFastAudio = capture === 'fast'
     const finish = performance.now()
     if (replacing && candidate) {
@@ -96,13 +110,14 @@ async function handle(request: Request): Promise<WorkerResult> {
       engine = candidate
       candidate = undefined
       observers = bindings
+      resampleClock = 0
       nextTraceAt = 0
     }
     const quiet = (fast || (request.op === 'input' && request.quiet)) &&
       !result.stopReason && result.status === 'stable'
     const changesJson = quiet ? '{}' : sim.take_changes()
     const frame = observers.display ? sim.take_frame() : undefined
-    const audio = capture === 'timed' ? sim.take_edge_audio() : capture === 'fast' ? sim.take_audio() : undefined
+    const audio = capture === 'fast' ? sim.take_audio() : capture ? sim.take_edge_audio() : undefined
     // Rust continuously records into a 256-transaction ring, including during
     // quiet slices. Sample it at 10 Hz while running. Step, Pause and
     // breakpoint hits always drain the latest samples immediately.
