@@ -158,6 +158,170 @@ fn trigger_fires_once_per_transition_in_step_and_run() {
 }
 
 #[test]
+fn audio_accepts_one_to_eight_bit_samples_and_only_one_bit_clocks() {
+    let mut sim = simulator(
+        json!([
+            {"id":"clk","kind":"Clock","width":1},
+            {"id":"sample","kind":"Input","width":8},
+            {"id":"wide","kind":"Input","width":9}
+        ]),
+        vec![],
+    );
+    let audio = |sample, clock| json!({"audio":{"sample":{"node":sample},"clock":{"node":clock}}});
+    for sample in ["clk", "sample"] {
+        observe(&mut sim, &audio(sample, "clk"));
+    }
+    for config in [
+        audio("wide", "clk"),
+        audio("clk", "sample"),
+        audio("absent", "clk"),
+    ] {
+        assert!(sim.configure_observers(&config.to_string()).is_err());
+    }
+}
+
+#[test]
+fn audio_captures_every_settled_rising_edge_in_a_batch() {
+    let mut sim = stateful();
+    run(&mut sim, 0, 100);
+    observe(
+        &mut sim,
+        &json!({"audio":{"sample":{"node":"probe"},"clock":{"node":"clk"}}}),
+    );
+    assert_eq!(run(&mut sim, 1, 1)["status"], "running");
+    assert!(sim.take_audio().is_empty());
+    assert_eq!(run(&mut sim, 8, 1000)["edgesAdvanced"], 8);
+    assert_eq!(sim.take_audio(), [0, 255, 0, 255]);
+    assert!(sim.take_audio().is_empty());
+}
+
+#[test]
+fn audio_scales_pcm_and_requires_a_known_clock_transition_even_after_rearming() {
+    let mut sim = simulator(
+        json!([
+            {"id":"strobe","kind":"Input","width":1,"value":"1"},
+            {"id":"sample","kind":"Input","width":4,"value":"0101"}
+        ]),
+        vec![],
+    );
+    run(&mut sim, 0, 100);
+    let config = json!({"audio":{"sample":{"node":"sample"},"clock":{"node":"strobe"}}});
+    observe(&mut sim, &config);
+    for level in ["X", "1", "Z", "1", "0", "1"] {
+        sim.set_input("strobe", level).unwrap();
+        run(&mut sim, 0, 100);
+    }
+    // Changing amplitude while the strobe stays high cannot produce a sample.
+    sim.set_input("sample", "Z01X").unwrap();
+    run(&mut sim, 0, 100);
+    for level in ["0", "1"] {
+        sim.set_input("strobe", level).unwrap();
+        run(&mut sim, 0, 100);
+    }
+    assert_eq!(sim.take_audio(), [85, 128]);
+    for level in ["0", "1"] {
+        sim.set_input("strobe", level).unwrap();
+        run(&mut sim, 0, 100);
+    }
+    observe(&mut sim, &config);
+    assert!(sim.take_audio().is_empty());
+    run(&mut sim, 2, 100);
+    assert!(sim.take_audio().is_empty());
+}
+
+#[test]
+fn timed_audio_advances_once_per_settled_edge_across_work_slices() {
+    let mut sim = stateful();
+    run(&mut sim, 0, 100);
+    observe(
+        &mut sim,
+        &json!({"audio":{"sample":{"node":"probe"},"clock":{"node":"clk"}}}),
+    );
+    let partial: Value = serde_json::from_str(&sim.run_timed_edges(7, 1)).unwrap();
+    assert_eq!(partial["edgesAdvanced"], 0);
+    assert!(sim.take_edge_audio().is_empty());
+    let settled: Value = serde_json::from_str(&sim.run_timed_edges(7, 1000)).unwrap();
+    assert_eq!(settled["edgesAdvanced"], 7);
+    assert_eq!(sim.take_edge_audio(), [0, 0, 255, 255, 0, 0, 255]);
+    assert!(sim.take_edge_audio().is_empty());
+    assert_eq!(sim.take_audio(), [0, 255, 0, 255]);
+    run(&mut sim, 2, 100);
+    assert!(sim.take_edge_audio().is_empty());
+    assert_eq!(sim.take_audio(), [0]);
+    sim.run_timed_edges(1, 100);
+    assert_eq!(sim.take_edge_audio(), [0]);
+}
+
+#[test]
+fn timed_audio_holds_the_last_strobe_through_gaps_and_input_only_changes() {
+    let mut sim = simulator(
+        json!([{"id":"strobe","kind":"Input","width":1,"value":"0"},
+               {"id":"sample","kind":"Input","width":4,"value":"0101"}]),
+        vec![],
+    );
+    run(&mut sim, 0, 100);
+    let config = json!({"audio":{"sample":{"node":"sample"},"clock":{"node":"strobe"}}});
+    observe(&mut sim, &config);
+    sim.run_timed_edges(4, 100);
+    assert_eq!(sim.take_edge_audio(), [128; 4]);
+    sim.set_input("strobe", "1").unwrap();
+    sim.run_timed_edges(0, 100);
+    assert!(sim.take_edge_audio().is_empty());
+    assert_eq!(sim.take_audio(), [85]);
+    sim.set_input("sample", "1111").unwrap();
+    sim.run_timed_edges(10_000, 20_000);
+    assert_eq!(sim.take_edge_audio(), vec![85; 8192]);
+    sim.run_timed_edges(2, 100);
+    observe(&mut sim, &config);
+    assert!(sim.take_edge_audio().is_empty());
+    sim.run_timed_edges(1, 100);
+    assert_eq!(sim.take_edge_audio(), [128]);
+}
+
+#[test]
+fn undrained_audio_retains_the_latest_samples_up_to_the_buffer_limit() {
+    let mut sim = simulator(
+        json!([{"id":"clk","kind":"Clock","width":1},{"id":"sample","kind":"Input","width":1,"value":"0"}]),
+        vec![],
+    );
+    run(&mut sim, 0, 100);
+    observe(
+        &mut sim,
+        &json!({"audio":{"sample":{"node":"sample"},"clock":{"node":"clk"}}}),
+    );
+    run(&mut sim, 2, 100);
+    sim.set_input("sample", "1").unwrap();
+    assert_eq!(run(&mut sim, 16_384, 100_000)["edgesAdvanced"], 16_384);
+    assert_eq!(sim.take_audio(), vec![255; 8192]);
+}
+
+#[test]
+fn paced_batches_stop_at_audio_chunks_and_resume_with_the_next_sample() {
+    let mut sim = stateful();
+    run(&mut sim, 0, 100);
+    observe(
+        &mut sim,
+        &json!({"audio":{"sample":{"node":"probe"},"clock":{"node":"clk"}}}),
+    );
+    for expected_edges in [1023, 1024] {
+        let report: Value = serde_json::from_str(&sim.run_to_output(10_000, 100_000)).unwrap();
+        assert_eq!(report["edgesAdvanced"], expected_edges);
+        assert_eq!(report["audioReady"], true);
+        assert_eq!(sim.take_audio(), [0, 255].repeat(256));
+    }
+    let frame_only: Value = serde_json::from_str(&sim.run_to_frame(2048, 100_000)).unwrap();
+    assert_eq!(frame_only["edgesAdvanced"], 2048);
+    assert_eq!(sim.take_audio(), [0, 255].repeat(512));
+    let both = json!({"audio":{"sample":{"node":"probe"},"clock":{"node":"clk"}},
+                      "display":{"pixel":{"node":"probe"},"strobe":{"node":"clk"},"frame":{"node":"clk"}}});
+    observe(&mut sim, &both);
+    let report: Value = serde_json::from_str(&sim.run_to_output(10_000, 100_000)).unwrap();
+    assert_eq!(report["frameReady"], true);
+    assert_eq!(report["audioReady"], false);
+    assert_eq!(sim.take_audio(), [0]);
+}
+
+#[test]
 fn pixel_strobes_capture_in_order_and_frame_sync_starts_the_next_scan() {
     let mut sim = simulator(
         json!([

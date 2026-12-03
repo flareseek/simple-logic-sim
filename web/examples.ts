@@ -17,6 +17,7 @@ export function exampleDocument(id: string | null | undefined) {
     case 'cmos-inverter': return cmosInverter;
     case 'rom-to-ram': return romToRam;
     case 'raster-controller': return rasterController;
+    case 'square-wave-speaker': return squareWaveSpeaker();
     case 'buffer-bus-receiver': return bufferBusReceiver;
     case 'buffer-clock-pipeline': return bufferClockPipeline;
     case 'controlled-buffer-bus': return controlledBufferBus;
@@ -37,6 +38,29 @@ function drawing(name: string) {
 }
 
 const point = (x: number, y: number): Point => ({ x, y });
+
+function squareWaveSpeaker(): CircuitDocument {
+  const { doc, part, wire } = drawing('Square-wave speaker');
+  part('clock', 'Clock', 72, 240, 'Master clock');
+  part('enable', 'Switch', 72, 60, 'Tone enable', 1, '1');
+
+  let previous = 'clock';
+  for (let stage = 1; stage <= 6; stage++) {
+    const id = 'divider-' + stage;
+    const x = 240 + (stage - 1) * 156, y = 240 - (stage - 1) * 12;
+    doc.nodes.push({ id, kind: 'Flip-Flop', flipFlopType: 't', width: 1, label: '÷' + 2 ** stage, x, y });
+    wire('enable', id, 0, 0, [point(x - 84, 60), point(x - 84, y - 24)]);
+    wire(previous, id, 1);
+    previous = id;
+  }
+
+  part('sample', 'Output', 1176, 168, 'Audio sample');
+  part('sample-clock', 'Output', 1176, 336, 'Sample clock');
+  wire(previous, 'sample');
+  wire('clock', 'sample-clock', 0, 0, [point(156, 240), point(156, 336)]);
+  doc.runtime = { audio: { sample: { node: 'sample', pin: 0 }, clock: { node: 'sample-clock', pin: 0 } } };
+  return doc;
+}
 
 export function latch(): CircuitDocument {
   const { doc, part, wire } = drawing('NAND latch');

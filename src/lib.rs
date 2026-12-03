@@ -9,13 +9,19 @@ mod observe;
 mod signal;
 
 use circuit::Circuit;
-use engine::Engine;
+use engine::{Engine, RunMode};
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::*;
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 pub struct Simulator {
     engine: Engine,
+}
+
+impl Simulator {
+    fn run_report(&mut self, max_edges: u32, work_budget: u32, mode: RunMode) -> String {
+        serde_json::to_string(&self.engine.run_edges(max_edges, work_budget, mode)).unwrap()
+    }
 }
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
@@ -76,12 +82,23 @@ impl Simulator {
     /// unit. A slice may return mid-wave and resumes on the next call. Passing
     /// zero edges drains the current work without starting another edge.
     pub fn run_edges(&mut self, max_edges: u32, work_budget: u32) -> String {
-        serde_json::to_string(&self.engine.run_edges(max_edges, work_budget, false)).unwrap()
+        self.run_report(max_edges, work_budget, RunMode::EdgeLimit)
+    }
+
+    /// Like run_edges, also retain the held speaker level for each settled master
+    /// edge. The host plays these levels at the selected clock edge rate.
+    pub fn run_timed_edges(&mut self, max_edges: u32, work_budget: u32) -> String {
+        self.run_report(max_edges, work_budget, RunMode::TimedEdges)
     }
 
     /// Also return at the first completed raster frame so the host can pace playback.
     pub fn run_to_frame(&mut self, max_edges: u32, work_budget: u32) -> String {
-        serde_json::to_string(&self.engine.run_edges(max_edges, work_budget, true)).unwrap()
+        self.run_report(max_edges, work_budget, RunMode::Frame)
+    }
+
+    /// Also return at a completed frame or 512 pending mono audio samples.
+    pub fn run_to_output(&mut self, max_edges: u32, work_budget: u32) -> String {
+        self.run_report(max_edges, work_budget, RunMode::FrameOrAudio)
     }
 
     /// Compile signal references against this topology and baseline their
@@ -99,6 +116,17 @@ impl Simulator {
     /// Latest completed 256×240 RGBA frame, or an empty buffer.
     pub fn take_frame(&mut self) -> Vec<u8> {
         self.engine.take_frame()
+    }
+
+    /// Drain pending unsigned 8-bit mono samples, oldest first. Capture keeps
+    /// the newest 8192 samples when the host has not read them yet.
+    pub fn take_audio(&mut self) -> Vec<u8> {
+        self.engine.take_audio()
+    }
+
+    /// Drain levels recorded by run_timed_edges. The newest 8192 are retained.
+    pub fn take_edge_audio(&mut self) -> Vec<u8> {
+        self.engine.take_edge_audio()
     }
 
     /// Returns the latest output pin values of every node changed since the

@@ -60,9 +60,11 @@ export class RuntimePanel {
     private getDocument: () => CircuitDocument,
     private configure: (bindings: RuntimeBindings) => Promise<boolean>,
     private input: (node: string, value: string) => void,
+    toggleAudio: () => void,
   ) {
     const panel = el('runtime-panel')
     panel.innerHTML = markup
+    el('audio-toggle').onclick = toggleAudio
     this.keyEditor = new ControllerKeyEditor()
     this.canvas = el<HTMLCanvasElement>('runtime-display')
     this.dialog = el<HTMLDialogElement>('runtime-dialog')
@@ -146,6 +148,12 @@ export class RuntimePanel {
     } else if (result.edgesAdvanced) reason.hidden = true
   }
 
+  setAudioEnabled(enabled: boolean) {
+    const toggle = el('audio-toggle')
+    toggle.textContent = enabled ? 'Mute sound' : 'Enable sound'
+    toggle.setAttribute('aria-pressed', String(enabled))
+  }
+
   private clearDisplay() {
     this.canvas.getContext('2d')?.clearRect(0, 0, this.canvas.width, this.canvas.height)
   }
@@ -196,6 +204,7 @@ export class RuntimePanel {
     this.canvas.tabIndex = this.bindings.controller ? 0 : -1
     el('runtime-surface').hidden = !this.bindings.display && !this.bindings.controller
     el('runtime-controller').hidden = !this.bindings.controller
+    el('runtime-audio').hidden = !this.bindings.audio
     el('runtime-bus').hidden = !this.bindings.bus
     if (!this.bindings.controller) return
     const keys = this.bindings.controllerKeys ?? defaultControllerKeys
@@ -276,8 +285,10 @@ export class RuntimePanel {
     const doc = this.getDocument()
     const cfg = doc.runtime ?? {}
     this.dialogPins = []
-    const display = field('display-enabled'), bus = field('bus-enabled'), trigger = field('trigger-enabled')
+    const display = field('display-enabled'), audio = field('audio-enabled')
+    const bus = field('bus-enabled'), trigger = field('trigger-enabled')
     display.checked = !!cfg.display
+    audio.checked = !!cfg.audio
     bus.checked = !!cfg.bus
     field('break-enabled').checked = !!cfg.breakpoint
     trigger.checked = !!cfg.trigger
@@ -288,6 +299,8 @@ export class RuntimePanel {
       { group: display, id: 'display-pixel', selected: cfg.display?.pixel, accepts: (w: number) => w <= 8 || w === 16 || w === 24 },
       { group: display, id: 'display-strobe', selected: cfg.display?.strobe, accepts: (w: number) => w === 1 },
       { group: display, id: 'display-frame', selected: cfg.display?.frame, accepts: (w: number) => w === 1 },
+      { group: audio, id: 'audio-sample', selected: cfg.audio?.sample, accepts: (w: number) => w <= 8 },
+      { group: audio, id: 'audio-clock', selected: cfg.audio?.clock, accepts: (w: number) => w === 1 },
       { group: bus, id: 'bus-address', selected: cfg.bus?.address },
       { group: bus, id: 'bus-data', selected: cfg.bus?.data },
       { group: bus, id: 'bus-rw', selected: cfg.bus?.rw, accepts: (w: number) => w === 1 },
@@ -300,7 +313,7 @@ export class RuntimePanel {
     const renderedQuery = new Map<string, string>(), duplicates = new Set<string>()
     const fillSignals = () => {
       const filterLabel = el('runtime-filter-label')
-      if (!display.checked && !bus.checked && !trigger.checked) {
+      if (!display.checked && !audio.checked && !bus.checked && !trigger.checked) {
         filterLabel.hidden = true
         return
       }
@@ -352,7 +365,7 @@ export class RuntimePanel {
     }
     fillSignals()
     filter.oninput = fillSignals
-    for (const group of [display, bus, trigger]) group.onchange = () => {
+    for (const group of [display, audio, bus, trigger]) group.onchange = () => {
       fillSignals()
       this.showFields()
     }
@@ -386,6 +399,7 @@ export class RuntimePanel {
 
   private showFields() {
     el('display-fields').hidden = !field('display-enabled').checked
+    el('audio-fields').hidden = !field('audio-enabled').checked
     el('bus-fields').hidden = !field('bus-enabled').checked
     el('break-fields').hidden = !field('break-enabled').checked
     select('bus-edge').disabled = !select('bus-strobe').value
@@ -413,6 +427,9 @@ export class RuntimePanel {
     }
     if (field('display-enabled').checked) cfg.display = {
       pixel: signal('display-pixel'), strobe: signal('display-strobe'), frame: signal('display-frame'),
+    }
+    if (field('audio-enabled').checked) cfg.audio = {
+      sample: signal('audio-sample'), clock: signal('audio-clock'),
     }
     if (field('bus-enabled').checked) {
       cfg.bus = { address: signal('bus-address'), data: signal('bus-data'), rw: signal('bus-rw') }

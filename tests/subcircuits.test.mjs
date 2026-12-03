@@ -186,16 +186,23 @@ test('nested feedback highlights its outer instance and distinguishes a real top
 
 test('runtime connections follow named subcircuit outputs when a definition is updated', async () => {
   const { replacePartDefinition } = await import('../web/model/subcircuits.ts')
+  const { observerBindings } = await import('../web/model/runtime.ts')
   const source = circuit('Video', [node('Color', 'Output', 8), node('Pixel', 'Output'), node('Frame', 'Output')])
   const port = pin => ({ node: 'ppu', pin })
   const runtime = { display: { pixel: port(0), strobe: port(1), frame: port(2) },
+    audio: { sample: port(0), clock: port(2) },
     bus: { address: port(0), data: port(0), rw: port(2), strobe: port(1) },
     trigger: { signal: port(2), edge: 'rising' }, breakpoint: { address: '00000000' } }
   const host = validateDocument({ ...circuit('Board', [instance('ppu', 'ppu')], [], [{ id: 'ppu', circuit: source }]), runtime })
   const updated = replacePartDefinition(host, 'ppu', { ...source, nodes: [...source.nodes].reverse() })
   assert.deepEqual(updated.runtime, { display: { pixel: port(2), strobe: port(1), frame: port(0) },
+    audio: { sample: port(2), clock: port(0) },
     bus: { address: port(2), data: port(2), rw: port(0), strobe: port(1) },
     trigger: { signal: port(0), edge: 'rising' }, breakpoint: runtime.breakpoint })
+  const prepared = prepareDocument(updated)
+  const audio = observerBindings(updated.runtime, prepared.wireSources).audio
+  assert.deepEqual([audio.sample, audio.clock].map(endpoint =>
+    prepared.circuit.nodes.find(node => node.id === endpoint.node).width), [8, 1])
   assert.throws(() => replacePartDefinition(host, 'ppu', { ...source, nodes: source.nodes.slice(1) }), /disconnect/i)
 })
 

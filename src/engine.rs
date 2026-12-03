@@ -128,8 +128,17 @@ pub(crate) struct Report<'a> {
     loop_nodes: &'a [String],
     edges_advanced: u32,
     frame_ready: bool,
+    audio_ready: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     stop_reason: Option<&'static str>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum RunMode {
+    EdgeLimit,
+    TimedEdges,
+    Frame,
+    FrameOrAudio,
 }
 
 struct Waves {
@@ -398,7 +407,7 @@ impl Engine {
         &mut self,
         max_edges: u32,
         mut budget: u32,
-        until_frame: bool,
+        mode: RunMode,
     ) -> Report<'_> {
         let mut edges_advanced = 0;
         let mut evaluated = 0;
@@ -422,12 +431,24 @@ impl Engine {
             if (edge || visits > 0)
                 && let Some(observers) = &mut self.observers
             {
-                stop_reason = observers.sample(&self.levels, self.edge_count, edge);
+                stop_reason = observers.sample(
+                    &self.levels,
+                    self.edge_count,
+                    edge,
+                    edge && matches!(mode, RunMode::TimedEdges),
+                );
             }
             if stop_reason.is_some()
                 || edges_advanced >= max_edges
                 || budget == 0
-                || (until_frame && self.observers.as_ref().is_some_and(|o| o.frame_ready()))
+                || match mode {
+                    RunMode::EdgeLimit | RunMode::TimedEdges => false,
+                    RunMode::Frame => self.observers.as_ref().is_some_and(|o| o.frame_ready()),
+                    RunMode::FrameOrAudio => self
+                        .observers
+                        .as_ref()
+                        .is_some_and(|o| o.frame_ready() || o.audio_ready()),
+                }
             {
                 break;
             }
@@ -442,6 +463,7 @@ impl Engine {
             loop_nodes: &self.loop_nodes,
             edges_advanced,
             frame_ready: self.observers.as_ref().is_some_and(|o| o.frame_ready()),
+            audio_ready: self.observers.as_ref().is_some_and(|o| o.audio_ready()),
             stop_reason,
         }
     }
@@ -461,6 +483,18 @@ impl Engine {
         self.observers
             .as_mut()
             .map_or_else(Vec::new, |o| o.take_frame())
+    }
+
+    pub(crate) fn take_audio(&mut self) -> Vec<u8> {
+        self.observers
+            .as_mut()
+            .map_or_else(Vec::new, |o| o.take_audio())
+    }
+
+    pub(crate) fn take_edge_audio(&mut self) -> Vec<u8> {
+        self.observers
+            .as_mut()
+            .map_or_else(Vec::new, |o| o.take_edge_audio())
     }
 
     fn commit_wave(&mut self) {

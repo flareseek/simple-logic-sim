@@ -3,6 +3,7 @@ import {
   type PartPorts, type PinSide, type Point, type Wire,
 } from './components.ts'
 import { removeComponents } from './edits.ts'
+import { mapObserverPins } from './runtime.ts'
 import type { EngineCircuit } from './topology.ts'
 
 const scopedPrefix = '@part:'
@@ -221,18 +222,7 @@ export function replacePartDefinition(doc: CircuitDocument, partId: string, circ
       throw Error(`Disconnect “${port.label}” before removing it or changing its width.`)
     return pin === end.pin ? end : { ...end, pin }
   }
-  const runtime = doc.runtime && { ...doc.runtime }
-  const output = (endpoint: Endpoint) => remap(endpoint, 'out')
-  if (runtime?.display) {
-    const { pixel, strobe, frame } = runtime.display
-    runtime.display = { pixel: output(pixel), strobe: output(strobe), frame: output(frame) }
-  }
-  if (runtime?.trigger) runtime.trigger = { ...runtime.trigger, signal: output(runtime.trigger.signal) }
-  if (runtime?.bus) {
-    const { address, data, rw, strobe } = runtime.bus
-    runtime.bus = { ...runtime.bus, address: output(address), data: output(data), rw: output(rw),
-      ...(strobe && { strobe: output(strobe) }) }
-  }
+  const runtime = doc.runtime && { ...doc.runtime, ...mapObserverPins(doc.runtime, p => remap(p, 'out')) }
   let wires = doc.wires
   for (const [i, w] of doc.wires.entries()) {
     const from = remap(w.from, w.from.side ?? 'out'), to = remap(w.to, w.to.side ?? 'in')

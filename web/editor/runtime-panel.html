@@ -10,6 +10,10 @@
     <p id="controller-keys"></p>
   </div>
 </div>
+<div id="runtime-audio" hidden>
+  <button type="button" id="audio-toggle" class="outline" aria-pressed="false" aria-describedby="audio-help">Enable sound</button>
+  <p id="audio-help" class="runtime-hint">Press Run to hear the circuit. At numeric speeds, the pitch follows the simulation clock. Fast plays 48,000 samples per second.</p>
+</div>
 <p id="runtime-stop-reason" role="status" hidden></p>
 <div id="runtime-bus" hidden>
   <h4>Bus trace</h4>
@@ -31,6 +35,14 @@
         <label>Pixel strobe ↑<select id="display-strobe"></select></label>
         <label>Frame sync ↑<select id="display-frame"></select></label>
         <p class="runtime-hint">256 × 240, row by row. Frame sync presents the previous frame.</p>
+      </div>
+    </div>
+    <div class="runtime-group">
+      <label class="runtime-switch"><input type="checkbox" id="audio-enabled">Speaker</label>
+      <div id="audio-fields" class="runtime-fields" hidden>
+        <label>Audio sample<select id="audio-sample"></select></label>
+        <label>Sample clock ↑<select id="audio-clock"></select></label>
+        <p class="runtime-hint">Connect a 1-bit waveform or a 2–8-bit unsigned mix. Each rising sample clock edge captures the next level.</p>
       </div>
     </div>
     <div class="runtime-group">

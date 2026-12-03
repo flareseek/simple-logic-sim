@@ -55,6 +55,14 @@ Controller bits 0–7 correspond to A, B, Select, Start, Up, Down, Left and Righ
 
 The controller and the display both accept input while focused. Losing focus releases all buttons. Live button presses affect the simulation independently of the saved input value and Undo history.
 
+### Play a circuit through the speaker
+
+Open **Examples → Square-wave speaker**, click **Enable sound** in the inspector, choose a speed, and press **Run**. The six toggle flip-flops divide the sample clock by 64. At **4096 Hz**, the clock rises 2,048 times per second and the example plays a 32 Hz tone. Switch to **Fast** to hear it at 750 Hz. Very slow speeds can produce individual clicks. Click the **Tone enable** switch to silence it.
+
+To connect your own APU, choose **Runtime I/O → Add speaker** and click the main board. Wire your mixer's unsigned output to **Audio sample** and a 1-bit strobe to **Sample clock**. Each rising strobe captures one settled value. At numeric speeds the speaker holds that value until the next strobe, so the pitch follows the circuit clock. Fast plays the captured samples at 48,000 mono samples per second. For full-speed playback, use a divider if your master clock runs faster than the sample clock.
+
+The sample port defaults to 8 bits. For a buzzer, set its **Data Bits** to 1 and wire in your square wave. **Configure → Speaker** can also bind existing 1–8-bit signals directly. The input range scales to the full playback range, and a sample containing `X` or `Z` plays as silence. Speaker connections are saved with the board. Sound starts muted when you open it.
+
 ### Trace a bus or stop on a signal
 
 Choose **Runtime I/O → Configure → Bus trace** and select the address, data and read/write signals. A high direction bit means read. Choose a strobe and rising or falling edge to capture each transaction, or leave it at **Every clock edge**. The table shows the latest 256 samples, including unknown and floating values. **Pause on bus access** accepts an address plus an optional access direction and data value. For example, enter `0x2000` and choose **Write** to inspect the first CPU write to that PPU register.

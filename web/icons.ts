@@ -3,6 +3,7 @@ const transistorChannel = '<path d="M1 16h6v-4m16 4h-6v-4M5 12h14M7 9h10M10.5 14
 const arithmeticBody = '<rect x="4" y="4" width="16" height="16" rx="1.5"/>'
 const arithmeticPins = '<path d="M1 8h3m-3 8h3m16-4h3M12 1v3m0 16v3"/>'
 const paths: Record<string, string> = {
+  speaker: '<path d="M3 9h4l6-5v16l-6-5H3zM16 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14"/>',
   display: '<rect x="2" y="3" width="20" height="15" rx="2"/><path d="M8 21h8m-4-3v3M6 7h12m-12 3h12m-12 3h7"/>',
   controller: '<path d="M7 6h10q3 0 4 4l1 6q.5 4-3 3l-4-3H9l-4 3q-3.5 1-3-3l1-6q1-4 4-4zM5 11h6m-3-3v6"/><circle cx="16" cy="10" r="1"/><circle cx="19" cy="13" r="1"/>',
   Subcircuit: '<rect x="4" y="4" width="16" height="16" rx="1.5"/><path d="M1 8h3m-3 8h3m16-4h3M8 8h4v4H8zm4 2h3v6h-4"/>',

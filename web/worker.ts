@@ -4,36 +4,38 @@ import { MAX_STEP_EDGES, type Request, type WorkerResult } from './simulation'
 type Progress = Pick<WorkerResult, 'evaluated' | 'edgesAdvanced' | 'loopNodes' | 'stopReason'> & {
   status: 'running' | 'stable' | 'oscillating'
   frameReady: boolean
+  audioReady: boolean
 }
 let engine: Simulator | undefined
-let observers: { display?: unknown; bus?: unknown } = {}
+let observers: { display?: unknown; bus?: unknown; audio?: unknown } = {}
+let streamedFastAudio = false
 const yieldWorker = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
 const SLICE_MS = 8
 const TRACE_INTERVAL_MS = 100
 let nextTraceAt = 0
 const WORK_UNITS = 8192
 const FAST_EDGES = 1_048_576
+type AudioCapture = 'fast' | 'timed' | undefined
 
 // Release the command queue at a settled edge. A slow propagation wave can
 // span several WASM calls; resuming it must precede any input or clock change.
-async function execute(sim: Simulator, edges: number, frameBoundary: boolean) {
+async function execute(sim: Simulator, edges: number, frameBoundary: boolean, audio: AudioCapture) {
+  const run = audio === 'timed' ? 'run_timed_edges' : audio === 'fast' ? 'run_to_output'
+    : frameBoundary ? 'run_to_frame' : 'run_edges'
   const deadline = performance.now() + SLICE_MS
   let yieldAt = deadline, edgesAdvanced = 0, evaluated = 0, computeMs = 0
   let progress: Progress
   do {
     const start = performance.now()
     const remaining = start >= deadline && edgesAdvanced > 0 ? 0 : edges - edgesAdvanced
-    const report = frameBoundary
-      ? sim.run_to_frame(remaining, WORK_UNITS)
-      : sim.run_edges(remaining, WORK_UNITS)
-    progress = JSON.parse(report)
+    progress = JSON.parse(sim[run](remaining, WORK_UNITS))
     const now = performance.now()
     computeMs += now - start
     edgesAdvanced += progress.edgesAdvanced
     evaluated += progress.evaluated
     if (progress.status === 'oscillating' || progress.stopReason) break
     if (progress.status === 'stable') {
-      if (frameBoundary && progress.frameReady) break
+      if ((frameBoundary && progress.frameReady) || (audio === 'fast' && progress.audioReady)) break
       if (edgesAdvanced >= edges || (now >= deadline && edgesAdvanced)) break
     }
     // Most budget expirations land partway through one ordinary edge. Drain
@@ -80,7 +82,12 @@ async function handle(request: Request): Promise<WorkerResult> {
       else sim.set_input(request.node, request.value)
     }
     const prepareMs = performance.now() - start
-    const result = await execute(sim, edges, fast && !!observers.display)
+    let capture: AudioCapture
+    if ((fast || request.op === 'step') && request.sound && observers.audio) capture = fast ? 'fast' : 'timed'
+    // Fast plays each strobe once. Discard strobes accumulated before starting its stream.
+    if (capture === 'fast' && !streamedFastAudio) sim.take_audio()
+    const result = await execute(sim, edges, fast && !!observers.display, capture)
+    if (request.op !== 'input') streamedFastAudio = capture === 'fast'
     const finish = performance.now()
     if (replacing && candidate) {
       const bindings = request.observers ?? {}
@@ -95,6 +102,7 @@ async function handle(request: Request): Promise<WorkerResult> {
       !result.stopReason && result.status === 'stable'
     const changesJson = quiet ? '{}' : sim.take_changes()
     const frame = observers.display ? sim.take_frame() : undefined
+    const audio = capture === 'timed' ? sim.take_edge_audio() : capture === 'fast' ? sim.take_audio() : undefined
     // Rust continuously records into a 256-transaction ring, including during
     // quiet slices. Sample it at 10 Hz while running. Step, Pause and
     // breakpoint hits always drain the latest samples immediately.
@@ -104,7 +112,7 @@ async function handle(request: Request): Promise<WorkerResult> {
     return {
       ...result, id: request.id, changesJson, edgeAdvanced: result.edgesAdvanced > 0,
       computeMs: prepareMs + result.computeMs + performance.now() - finish,
-      ...(frame?.length && { frame }), ...(trace?.length && { trace }),
+      ...(frame?.length && { frame }), ...(audio?.length && { audio }), ...(trace?.length && { trace }),
     }
   } finally {
     candidate?.free()
@@ -116,7 +124,10 @@ self.onmessage = ({ data }: MessageEvent<Request>) => {
   queue = queue.then(async () => {
     try {
       const reply = await handle(data)
-      self.postMessage(reply, { transfer: reply.frame ? [reply.frame.buffer as ArrayBuffer] : [] })
+      const transfer: ArrayBuffer[] = []
+      if (reply.frame) transfer.push(reply.frame.buffer as ArrayBuffer)
+      if (reply.audio) transfer.push(reply.audio.buffer as ArrayBuffer)
+      self.postMessage(reply, { transfer })
     } catch (error) {
       self.postMessage({ id: data.id, status: 'error', changesJson: '{}', loopNodes: [],
         evaluated: 0, computeMs: 0, edgesAdvanced: 0, edgeAdvanced: false,

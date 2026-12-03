@@ -22,8 +22,8 @@
   background: black;
   image-rendering: pixelated;
 }
-#runtime-controller { margin-top: 10px; }
-#controller-input { height: 28px; padding: 0 7px; font-size: 11px; }
+#runtime-controller, #runtime-audio { margin-top: 10px; }
+#controller-input, #audio-toggle { height: 28px; padding: 0 7px; font-size: 11px; }
 #controller-byte { margin-left: 3px; font: 10px var(--mono); }
 #controller-keys, .runtime-hint {
   margin-top: 5px;

@@ -102,9 +102,66 @@ impl Transition {
 #[serde(deny_unknown_fields)]
 struct Config {
     display: Option<DisplayConfig>,
+    audio: Option<AudioConfig>,
     bus: Option<BusConfig>,
     trigger: Option<TriggerConfig>,
     breakpoint: Option<BreakConfig>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AudioConfig {
+    sample: Pin,
+    clock: Pin,
+}
+
+const AUDIO_CHUNK: usize = 512;
+const AUDIO_LIMIT: usize = 8192;
+
+fn record_pcm(samples: &mut VecDeque<u8>, level: u8) {
+    if samples.len() == AUDIO_LIMIT {
+        samples.pop_front();
+    }
+    samples.push_back(level);
+}
+
+struct Audio {
+    sample_slot: usize,
+    full_scale: u16,
+    clock: Transition,
+    held_level: u8,
+    samples: VecDeque<u8>,
+    edge_samples: VecDeque<u8>,
+}
+
+impl Audio {
+    fn new(cfg: AudioConfig, circuit: &Circuit, levels: &[Signal]) -> Result<Self, String> {
+        let sample = cfg.sample.resolve(circuit)?;
+        if !(1..=8).contains(&sample.width) {
+            return Err("Audio samples require 1–8 bits".into());
+        }
+        Ok(Self {
+            sample_slot: sample.slot,
+            full_scale: Signal::width_mask(sample.width) as u16,
+            clock: Transition::new(&cfg.clock, Edge::Rising, circuit, levels)?,
+            held_level: 128,
+            samples: VecDeque::new(),
+            edge_samples: VecDeque::new(),
+        })
+    }
+
+    fn sample(&mut self, levels: &[Signal]) {
+        if !self.clock.sample(levels) {
+            return;
+        }
+        let level = levels[self.sample_slot];
+        self.held_level = if level.known == u128::from(self.full_scale) {
+            (level.bits as u16 * 255 / self.full_scale) as u8
+        } else {
+            128 // Unsigned PCM silence for an unknown or floating sample.
+        };
+        record_pcm(&mut self.samples, self.held_level);
+    }
 }
 
 #[derive(Deserialize)]
@@ -354,6 +411,7 @@ impl Display {
 
 pub(crate) struct Observers {
     display: Option<Display>,
+    audio: Option<Audio>,
     bus: Option<Bus>,
     trigger: Option<Trigger>,
 }
@@ -368,9 +426,17 @@ impl Observers {
         if cfg.breakpoint.is_some() && cfg.bus.is_none() {
             return Err("A bus breakpoint requires a configured bus".into());
         }
-        if cfg.display.is_none() && cfg.bus.is_none() && cfg.trigger.is_none() {
+        if cfg.display.is_none()
+            && cfg.audio.is_none()
+            && cfg.bus.is_none()
+            && cfg.trigger.is_none()
+        {
             return Ok(None);
         }
+        let audio = cfg
+            .audio
+            .map(|a| Audio::new(a, circuit, levels))
+            .transpose()?;
         let display = cfg
             .display
             .map(|d| Display::new(d, circuit, levels))
@@ -392,6 +458,7 @@ impl Observers {
             .transpose()?;
         Ok(Some(Box::new(Self {
             display,
+            audio,
             bus,
             trigger,
         })))
@@ -402,9 +469,16 @@ impl Observers {
         levels: &[Signal],
         edge: u64,
         clock_toggled: bool,
+        record_edge_audio: bool,
     ) -> Option<&'static str> {
         if let Some(d) = &mut self.display {
             d.sample(levels);
+        }
+        if let Some(audio) = &mut self.audio {
+            audio.sample(levels);
+            if record_edge_audio {
+                record_pcm(&mut audio.edge_samples, audio.held_level);
+            }
         }
         let bus = self
             .bus
@@ -430,6 +504,24 @@ impl Observers {
 
     pub(crate) fn frame_ready(&self) -> bool {
         self.display.as_ref().is_some_and(|display| display.ready)
+    }
+
+    pub(crate) fn audio_ready(&self) -> bool {
+        self.audio
+            .as_ref()
+            .is_some_and(|a| a.samples.len() >= AUDIO_CHUNK)
+    }
+
+    pub(crate) fn take_audio(&mut self) -> Vec<u8> {
+        self.audio
+            .as_mut()
+            .map_or_else(Vec::new, |a| a.samples.drain(..).collect())
+    }
+
+    pub(crate) fn take_edge_audio(&mut self) -> Vec<u8> {
+        self.audio
+            .as_mut()
+            .map_or_else(Vec::new, |a| a.edge_samples.drain(..).collect())
     }
 
     pub(crate) fn take_frame(&mut self) -> Vec<u8> {

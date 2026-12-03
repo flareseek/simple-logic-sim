@@ -5,6 +5,7 @@ import { terminalKey } from './wiring.ts'
 
 export interface RuntimeBindings {
   display?: { pixel: Endpoint; strobe: Endpoint; frame: Endpoint }
+  audio?: { sample: Endpoint; clock: Endpoint }
   bus?: { address: Endpoint; data: Endpoint; rw: Endpoint; strobe?: Endpoint; edge?: 'rising' | 'falling' }
   breakpoint?: { address: string; rw?: 'read' | 'write'; data?: string }
   trigger?: { signal: Endpoint; edge: 'rising' | 'falling' | 'change'; value?: string }
@@ -17,8 +18,9 @@ export interface RuntimePin { endpoint: Endpoint; width: number; label: string }
 export function disconnectRemovedNodes(bindings: RuntimeBindings, ids: ReadonlySet<string>): RuntimeBindings | undefined {
   const next = { ...bindings }
   const removed = (pin: Endpoint | undefined) => pin !== undefined && ids.has(pin.node)
-  const { display, bus, trigger, controller } = bindings
+  const { display, audio, bus, trigger, controller } = bindings
   if (display && [display.pixel, display.strobe, display.frame].some(removed)) delete next.display
+  if (audio && (removed(audio.sample) || removed(audio.clock))) delete next.audio
   if (bus && [bus.address, bus.data, bus.rw, bus.strobe].some(removed)) {
     delete next.bus
     delete next.breakpoint
@@ -77,6 +79,11 @@ export function readRuntime(raw: unknown, nodes: ReadonlyMap<string, Component>,
       strobe: port(d.strobe, bit), frame: port(d.frame, bit),
     }
   })
+  if (raw.audio !== undefined) group(() => {
+    const a = raw.audio
+    if (!isRecord(a)) throw Error('Invalid speaker connections.')
+    result.audio = { sample: port(a.sample, w => w <= 8), clock: port(a.clock, bit) }
+  })
   if (raw.bus !== undefined) group(() => {
     const b = raw.bus
     if (!isRecord(b) || (b.edge !== undefined && b.edge !== 'rising' && b.edge !== 'falling'))
@@ -124,15 +131,19 @@ export function readRuntime(raw: unknown, nodes: ReadonlyMap<string, Component>,
   return Object.keys(result).length ? result : undefined
 }
 
-/** Translate physical ports (including module boundaries) into compiled engine signals once. */
-export function observerBindings(bindings: RuntimeBindings | undefined, sources: Map<string, Endpoint>) {
-  const pin = (p: Endpoint) => sources.get(terminalKey(p, 'out')) ?? p
-  const display = bindings?.display, bus = bindings?.bus
+export function mapObserverPins(bindings: RuntimeBindings | undefined, pin: (endpoint: Endpoint) => Endpoint) {
+  const display = bindings?.display, audio = bindings?.audio, bus = bindings?.bus
   return {
     ...(display && { display: { pixel: pin(display.pixel), strobe: pin(display.strobe), frame: pin(display.frame) } }),
+    ...(audio && { audio: { sample: pin(audio.sample), clock: pin(audio.clock) } }),
     ...(bus && { bus: { ...bus, address: pin(bus.address), data: pin(bus.data), rw: pin(bus.rw),
       ...(bus.strobe && { strobe: pin(bus.strobe) }) } }),
     ...(bindings?.breakpoint && { breakpoint: bindings.breakpoint }),
     ...(bindings?.trigger && { trigger: { ...bindings.trigger, signal: pin(bindings.trigger.signal) } }),
   }
+}
+
+/** Translate physical ports (including module boundaries) into compiled engine signals once. */
+export function observerBindings(bindings: RuntimeBindings | undefined, sources: Map<string, Endpoint>) {
+  return mapObserverPins(bindings, p => sources.get(terminalKey(p, 'out')) ?? p)
 }

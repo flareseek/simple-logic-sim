@@ -27,7 +27,7 @@ import { Playback } from './editor/playback'
 import { RuntimePanel } from './editor/runtime-panel'
 import { observerBindings, readRuntime } from './model/runtime'
 import { bindPartFiles, importCopiedParts, readPartFile, refreshCopiedParts } from './editor/subcircuits'
-import { deviceTools, isDeviceTool, portTemplates, type DeviceTool } from './editor/runtime-ports'
+import { bindDevicePorts, deviceInfo, deviceTools, isDeviceTool, portTemplates, type DeviceTool } from './editor/runtime-ports'
 import { SignalMonitor } from './editor/signals'
 
 document.querySelectorAll<HTMLElement>('[data-icon]').forEach((i) => {
@@ -73,7 +73,7 @@ const commands = new DocumentCommands(
   saveBrowserDraft,
 )
 const simulation = new Simulation(error => playback.unavailable(error))
-const playback = new Playback(commands, () => board, step, notice)
+const playback = new Playback(commands, () => board, step, notice, enabled => runtime.setAudioEnabled(enabled))
 let controllerBits = '00000000'
 const runtime = new RuntimePanel(() => board, bindings => commands.edit(async () => {
   const checked = readRuntime(bindings, nodesById(board.nodes))
@@ -89,7 +89,7 @@ const runtime = new RuntimePanel(() => board, bindings => commands.edit(async ()
     controllerBits = value
     applyResult(result)
   })
-})
+}, () => playback.toggleSound())
 
 function openPart(instanceId: string) {
   requestNavigation([...tabs.active.path, instanceId])
@@ -389,16 +389,13 @@ const view = new CircuitCanvas(el<HTMLCanvasElement>('schematic'), {
 
 function placeRuntimePorts(device: DeviceTool, point: Point) {
   insertComponents(async () => {
-    const key = device === 'Add controller' ? 'controller' : 'display'
+    const key = deviceInfo[device].binding
     if (doc.runtime?.[key]) throw Error('This device is already connected. Use Runtime I/O to change its signals.')
     const labels = existingLabels()
     const nodes = portTemplates(device).map(template => ({ ...template, id: newId(),
       label: availableLabel(template.label, labels), x: point.x + template.x, y: point.y + template.y,
     }))
-    const [first, strobe, frame] = nodes
-    const pin = (node: Component) => ({ node: node.id, pin: 0 })
-    const binding = key === 'controller' ? { controller: first.id }
-      : { display: { pixel: pin(first), strobe: pin(strobe), frame: pin(frame) } }
+    const binding = bindDevicePorts(device, nodes)
     await loadTopology({ ...doc, nodes: [...doc.nodes, ...nodes], runtime: { ...doc.runtime, ...binding } })
     return new Set(nodes.map(n => n.id))
   })
@@ -418,8 +415,7 @@ function chooseTool(next: typeof tool, part?: PartDefinition) {
   })
   el('empty').hidden = !!doc.nodes.length || tool !== 'select'
   if (isDeviceTool(next) || kinds.includes(next as Kind)) {
-    if (isDeviceTool(next)) notice(next === 'Add display pins'
-      ? 'Click the grid to place the pixel, pixel strobe and frame sync pins.' : 'Click the grid to place the controller input.')
+    if (isDeviceTool(next)) notice(deviceInfo[next].description + ' by clicking the grid.')
     else if (next === 'Tunnel') notice('Click a wire to attach a tunnel, or click the grid to place one.')
     else if (next === 'Probe') notice('Click a wire or output pin to read its signal, or click the grid to place a probe.')
     else notice('Click the grid to place ' + (part?.circuit.name ?? next) + '.')
@@ -620,6 +616,8 @@ async function installBindings(next: CircuitDocument) {
   // Keyboard mappings are handled by the editor. Keep the current trace and frame when the pins stay the same.
   const reply = JSON.stringify(observers) === JSON.stringify(current)
     ? undefined : await simulation.send({ op: 'observe', observers })
+  if (board.runtime?.audio && !next.runtime?.audio) playback.muteSound()
+  else if (reply) playback.clearSound()
   board = next
   doc = sheetAt(board, tabs.active.path)!
   runtime.bindDocument(board, reply !== undefined)
@@ -649,6 +647,8 @@ async function installPreparedCircuit(
     throw error
   }
   pendingOpen = undefined
+  if (mode === 'open' || !checked.runtime?.audio) playback.muteSound()
+  else playback.clearSound()
   if (mode !== 'edit') {
     playback.reset()
     runtime.reset()
@@ -737,8 +737,9 @@ async function applyRemoval(next: CircuitDocument) {
   setSelection(new Set([...selected].filter(id => present.has(id))))
 }
 
-async function step(count: number | 'fast' | 'sync' = 1) {
-  const result = await simulation.send(typeof count === 'number' ? { op: 'step', edges: count } : { op: count })
+async function step(count: number | 'fast' | 'sync' = 1, sound = false) {
+  const result = await simulation.send(typeof count === 'number' ? { op: 'step', edges: count, sound }
+    : count === 'fast' ? { op: 'fast', sound } : { op: 'sync' })
   applyResult(result)
   return result.edgesAdvanced
 }
@@ -882,10 +883,10 @@ function requestPartDeletion(id: string, drafts: Promise<boolean>[]) {
 
 function updateDeviceButtons() {
   for (const button of el('palette').querySelectorAll<HTMLButtonElement>('[data-device]')) {
-    const isController = button.dataset.device === 'Add controller'
-    button.disabled = !!tabs.active.path.length || Boolean(isController ? board.runtime?.controller : board.runtime?.display)
+    const device = deviceInfo[button.dataset.device as DeviceTool]
+    button.disabled = !!tabs.active.path.length || Boolean(board.runtime?.[device.binding])
     button.title = tabs.active.path.length ? 'Place runtime devices on the main board.' : button.disabled ? 'Already connected. Configure signals in Runtime I/O.'
-      : isController ? 'Place an 8-bit controller input' : 'Place pixel, pixel strobe and frame sync output pins'
+      : device.description
   }
 }
 

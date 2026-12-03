@@ -1,6 +1,6 @@
 import { icon } from '../icons'
 import { arithmeticKinds, canPlacePart, type PartDefinition, type Kind } from '../model'
-import { deviceTools, isDeviceTool, type DeviceTool } from './runtime-ports'
+import { deviceInfo, deviceTools, isDeviceTool, type DeviceTool } from './runtime-ports'
 import { el, isImeKey } from './dom'
 
 type PaletteChoice = Kind | DeviceTool
@@ -16,6 +16,7 @@ const groups: [string, readonly PaletteChoice[]][] = [
 const paletteAliases: Partial<Record<PaletteChoice, string>> = {
   Multiplexer: 'mux', Demultiplexer: 'demux', 'Add display pins': 'screen raster pixel video',
   'Add controller': 'keyboard gamepad input',
+  'Add speaker': 'audio sound buzzer waveform pcm apu',
 }
 export function renderPalette(tool: string, chooseTool: (kind: PaletteChoice, part?: PartDefinition) => void,
   parts: PartDefinition[], selectedPart: string | undefined,
@@ -72,7 +73,7 @@ export function renderPalette(tool: string, chooseTool: (kind: PaletteChoice, pa
       else button.dataset.kind = kind
       button.title = 'Place ' + kind
       const name = kind === 'Demultiplexer' ? 'Demulti<wbr>plexer' : kind
-      button.innerHTML = icon(kind === 'Add display pins' ? 'display' : kind === 'Add controller' ? 'controller' : kind, 30) + '<span>' + name + '</span>'
+      button.innerHTML = icon(isDeviceTool(kind) ? deviceInfo[kind].icon : kind, 30) + '<span>' + name + '</span>'
       button.classList.toggle('active', tool === kind)
       button.setAttribute('aria-pressed', String(tool === kind))
       button.onclick = () => chooseTool(kind)

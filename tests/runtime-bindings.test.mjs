@@ -50,6 +50,25 @@ test('runtime selection of a tunnel observes the resolved physical bus', () => {
   assert.equal(result.circuit.nodes.find(n => n.id === observed.node).kind, 'Resolved Net');
 });
 
+test('speaker connections preserve one to eight sample bits and a one-bit clock', () => {
+  const audio = { sample: pin('pad'), clock: pin('clock') };
+  for (let width = 1; width <= 8; width++) {
+    const nodes = [node('pad', 'Output', width), node('clock', 'Clock', 1)];
+    const saved = validateDocument({ ...board, nodes, runtime: { audio } });
+    assert.deepEqual(validateDocument(JSON.parse(JSON.stringify(saved))).runtime, { audio });
+    const { wireSources } = prepareDocument(saved);
+    assert.deepEqual(observerBindings(saved.runtime, wireSources).audio, audio);
+  }
+  for (const invalid of [null, {}, { sample: pin('pad') }, { ...audio, clock: pin('pad') },
+    { ...audio, sample: pin('address') }, { ...audio, clock: pin('deleted') }])
+    assert.throws(() => validateDocument({ ...board, runtime: { audio: invalid } }));
+  const runtime = { controller: 'pad', audio };
+  assert.deepEqual(disconnectRemovedNodes(runtime, new Set(['clock'])), { controller: 'pad' });
+  assert.deepEqual(disconnectRemovedNodes(runtime, new Set(['pad'])), undefined);
+  const invalidWidth = { ...runtime, audio: { ...audio, sample: pin('address') } };
+  assert.deepEqual(prepareDocument({ ...board, runtime: invalidWidth }, true).document.runtime, { controller: 'pad' });
+});
+
 const defaultKeys = [['KeyX'], ['KeyZ'], ['ShiftLeft', 'ShiftRight'], ['Enter'],
   ['ArrowUp'], ['ArrowDown'], ['ArrowLeft'], ['ArrowRight']];
 const customKeys = [['KeyQ', 'Space'], [], ['Digit0'], ['NumpadEnter'], ['KeyW'], ['KeyS'], ['KeyA'], ['KeyD']];

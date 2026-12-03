@@ -219,6 +219,18 @@ await withBrowser(async (page, _version, origin) => {
       equal(secondHit.trace.at(-1).edge, 3, 'trace keeps cumulative edge count');
       await send({ op: 'observe', observers: {} });
 
+      // An APU's strobe can be slower than the master clock and can also be driven by an input.
+      await load({ nodes: [node('master', 'Clock'), node('strobe', 'Input', 1, '0'),
+        node('mix', 'Input', 8, '10101010')], wires: [] });
+      await send({ op: 'observe', observers: { audio: { sample: { node: 'mix' }, clock: { node: 'strobe' } } } });
+      const timedStep = edges => send({ op: 'step', edges, sound: true });
+      equal(String((await timedStep(2)).audio), '128,128', 'silence before the first strobe');
+      await input('strobe', '1');
+      await input('mix', '00000000');
+      equal(String((await timedStep(3)).audio), '170,170,170', 'numeric Run holds the strobed mix for every clock edge');
+      equal((await send({ op: 'step' })).audio, undefined, 'manual Step does not send playback data');
+      equal((await send({ op: 'fast', sound: true })).audio, undefined, 'switching to Fast discards old strobe events');
+
       // The register samples the toggle flip-flop's previous Q on every rising edge.
       const toggleChain = {
         nodes: [node('clk', 'Clock'), node('one', 'Input', 1, '1'),
