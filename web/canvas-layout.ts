@@ -145,13 +145,20 @@ export class CanvasLayout {
 
   // Place the document first. The controller can reapply an active drag before rebuilding wire paths.
   setDocument(doc: CircuitDocument, preserveInteraction: boolean, wireSources?: ReadonlyMap<string, Endpoint>) {
+    // Layout edits replace the nodes array and retain wire sources. Reuse placements
+    // when the existing map already has the new document's paint order.
+    const previous = this.doc.nodes
+    const reusePlacements = preserveInteraction && !wireSources && doc.nodes !== previous &&
+      doc.nodes.length === this.items.size && doc.nodes.every((node, i) => node.id === previous[i]?.id)
     this.doc = doc
     this.dragIndex = undefined
     if (wireSources) this.wireSources = wireSources
     else if (!preserveInteraction) this.wireSources = new Map()
     this.fixedWidthProbes = null
-    this.items.clear()
-    for (const node of doc.nodes) this.placeNode(node)
+    if (!reusePlacements) this.items.clear()
+    for (const node of doc.nodes) {
+      if (!reusePlacements || this.items.get(node.id)?.node !== node) this.placeNode(node)
+    }
   }
 
   bounds(): Bounds {

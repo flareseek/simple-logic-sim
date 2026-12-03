@@ -1,6 +1,6 @@
 import {
-  hasBusBitPins, nodesById, pinWidths, type CircuitDocument, type Component, type Endpoint, type PinSide, type Point,
-  type Wire, type WireSource, type WireTarget,
+  hasBusBitPins, nodesById, pinWidths, plexerChannelCount, type CircuitDocument, type Component, type Endpoint,
+  type PinSide, type Point, type Wire, type WireSource, type WireTarget,
 } from './components.ts'
 import { readPoint, isRecord } from './validation.ts'
 
@@ -29,8 +29,12 @@ function pinWidthLookup(side: 'from' | 'to') {
   let last: Component | undefined
   let widths: number[] = []
   return (node: Component, at: Endpoint) => {
-    // Look up a single bus bit without expanding all its siblings into an array.
-    if (hasBusBitPins(node.kind, side) && Number.isInteger(at.pin) && at.pin >= 0 && at.pin < node.width) return 1
+    // Bus bits and plexer channels have uniform widths. Check one pin without allocating its siblings.
+    if (Number.isInteger(at.pin) && at.pin >= 0) {
+      if (hasBusBitPins(node.kind, side) && at.pin < node.width) return 1
+      const channelSide = side === 'to' ? node.kind === 'Multiplexer' : node.kind === 'Demultiplexer' || node.kind === 'Decoder'
+      if (channelSide && at.pin < plexerChannelCount(node)) return node.kind === 'Decoder' ? 1 : node.width
+    }
     if (node !== last) {
       widths = pinWidths(node, side)
       last = node

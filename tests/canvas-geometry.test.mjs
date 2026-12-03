@@ -6,6 +6,7 @@ import {
 } from '../web/canvas-geometry.ts'
 import { autoRoute, crossesBody } from '../web/wire-routing.ts'
 import { CanvasLayout } from '../web/canvas-layout.ts'
+import { terminalKey } from '../web/model.ts'
 
 const point = (x, y) => ({ x, y })
 const source = point(60, 48)
@@ -51,6 +52,25 @@ test('moving one fan-out retains other nets and matches a complete layout in pai
   assert.deepEqual(layout.traces, full.traces)
   assert.deepEqual(layout.junctions, full.junctions)
   assert.deepEqual(layout.sharedPaintOrder, full.sharedPaintOrder)
+})
+
+test('replacing a layout revision restores previewed pins, paint order and signal sources', () => {
+  const a = { id: 'a', kind: 'NOT', label: 'A', width: 1, x: 0, y: 0 }
+  const b = { ...a, id: 'b', x: 192 }
+  const doc = { version: 1, name: '', nodes: [a, b], wires: [] }
+  const layout = new CanvasLayout()
+  layout.setDocument(doc, false)
+  layout.placeNode({ ...b, y: 48 })
+  const moved = { ...a, x: 24 }
+  layout.setDocument({ ...doc, nodes: [moved, b] }, true)
+  assert.deepEqual([...layout.items.values()].map(item => item.pins), [pins(moved), pins(b)])
+
+  layout.setDocument({ ...doc, nodes: [b, moved] }, true)
+  assert.deepEqual([...layout.items.keys()], ['b', 'a'])
+  const source = { node: 'driver', pin: 1 }
+  const sources = new Map([[terminalKey({ node: 'b', pin: 0 }, 'out'), source]])
+  layout.setDocument({ ...doc, nodes: [b, moved] }, true, sources)
+  assert.deepEqual(layout.items.get('b').outputSignals, [source])
 })
 
 test('arithmetic operands, auxiliary pins and comparison flags keep their routing directions when rotated', () => {

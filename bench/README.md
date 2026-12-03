@@ -242,3 +242,17 @@ These medians compare the changes with `6bebd97` on an Apple M3 Pro. Each worklo
 Headless Chrome 149 saved a chain of 10,000 components and 9,999 wires, marked that revision as downloaded and reopened it. The first row measures only the transaction that records the download. In that sequence, the time to write the circuit rose from 9.7 to 10.2 ms and the time to read it fell from 6.0 to 5.0 ms.
 
 Node 24.19.0 prepared four instances of a module containing eight 1,024-gate chains each. The comparison checked the expanded nodes and wires, boundary ports, compiled circuit, signal sources and saved document for equality.
+
+## Canvas edits, sheet signals and multiplexer wiring
+
+These measurements compare the editor with `c0c88fc` on an Apple M3 Pro running Node 24.19.0. Each time is the median of three run medians, with the two versions alternating within each run.
+
+| Operation | Workload | Before | After |
+| --- | --- | ---: | ---: |
+| Update the layout and rebuild wire paths after rotating three adjacent gates | 16,384 gates and 14,336 routed wires | 32.53 ms | 20.08 ms |
+| Build the signal lookup and project current values when opening a sheet | 8,192 gates, four levels deep | 27.00 ms | 22.43 ms |
+| Validate and compile a multiplexer board on open | 256 multiplexers with 128 channels each, 32,768 wires grouped by source | 27.85 ms | 15.78 ms |
+
+The layout test used seven warm-up pairs and 25 measured pairs. Both versions produced the same component placements, wire paths, junctions and paint order. The sheet test used five warm-up pairs and 21 measured pairs and checked wire sources, projected values and signal updates.
+
+The wiring test used seven warm-up pairs and 21 measured pairs. Grouping the same wires by multiplexer gave opening times of 19.14 and 19.36 ms. An 8,192-gate NAND chain took 6.63 and 6.91 ms. Both versions returned the same compiled circuits or validation errors across 8,064 multiplexer, demultiplexer and decoder cases.

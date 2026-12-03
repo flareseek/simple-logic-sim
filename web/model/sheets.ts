@@ -120,14 +120,20 @@ export function sheetSignals(root: CircuitDocument, path: readonly string[], roo
   if (!sheet) throw Error('This subcircuit instance is no longer on the sheet.')
   const wireSources = new Map<string, Endpoint>()
   const rootIds = new Set(root.nodes.map(n => n.id))
-  const localIds = new Set(sheet.nodes.map(n => n.id))
+  const localIds = new Set<string>()
   const localByEngine = new Map<string, string>()
   const portReadings = new Map<string, Reading[]>()
   const library = new Map(sheet.parts?.map(p => [p.id, p.circuit]))
-  const ordinary = (n: Component) => n.kind !== 'Input' && n.kind !== 'Output' && n.kind !== 'Subcircuit'
-  for (const n of sheet.nodes) {
-    if (ordinary(n)) localByEngine.set(scopedId(path, n.id, rootIds), n.id)
-  }
+  const isPort = (n: Component) => n.kind === 'Input' || n.kind === 'Output'
+  // Reserve real node IDs before assigning aliases, and reuse each scoped ID
+  // when resolving the sheet's pins below.
+  const flatIds = sheet.nodes.map(n => {
+    localIds.add(n.id)
+    if (n.kind === 'Subcircuit') return
+    const flat = scopedId(path, n.id, rootIds)
+    if (!isPort(n)) localByEngine.set(flat, n.id)
+    return flat
+  })
 
   // Keep actual component IDs available for signal rows, even if a node on
   // this sheet has the same ID as the external driver of one of its wires.
@@ -147,8 +153,7 @@ export function sheetSignals(root: CircuitDocument, path: readonly string[], roo
     // still names its driver, or the engine materializes an open port as X.
     return rootSources.get(terminalKey(pin, side)) ?? rootSources.get(terminalKey(pin, 'in')) ?? pin
   }
-  for (const n of sheet.nodes) {
-    const flat = scopedId(path, n.id, rootIds)
+  for (const [i, n] of sheet.nodes.entries()) {
     if (n.kind === 'Subcircuit') {
       const ports = interfacePorts(library.get(n.partId!)!)
       const childPath = [...path, n.id]
@@ -161,7 +166,8 @@ export function sheetSignals(root: CircuitDocument, path: readonly string[], roo
       portReadings.set(n.id, outputs)
       continue
     }
-    if (!ordinary(n)) portReadings.set(n.id, [{ ...boundarySource(flat, 'in'), width: n.width }])
+    const flat = flatIds[i]!
+    if (isPort(n)) portReadings.set(n.id, [{ ...boundarySource(flat, 'in'), width: n.width }])
     for (const side of ['in', 'out'] as const) {
       const widths = pinWidths(n, side === 'in' ? 'to' : 'from')
       for (let pin = 0; pin < widths.length; pin++) {
