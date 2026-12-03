@@ -125,6 +125,28 @@ test('32-bit operations retain unsigned values through downstream comparison', (
   assert.equal(machine.read(0),1)
 })
 
+test('a comparator on differently delayed copies of a word can pulse an asynchronous clear', () => {
+  const net = {
+    nodes: [
+      { id:'clock', kind:'Clock', width:1 }, { id:'one', kind:'Input', width:1, value:'1' },
+      { id:'msb', kind:'Input', width:32, value:'1' + '0'.repeat(31) }, { id:'word', kind:'Register', width:32 },
+      { id:'delay', kind:'Buffer', width:32 },
+      { id:'compare', kind:'Comparator', width:32 }, { id:'clear', kind:'NOT', width:1 },
+      { id:'q', kind:'Register', width:1 },
+    ],
+    wires: [wire('word','delay'), wire('word','compare'), wire('word','compare',1),
+      { from:pin('compare',1), to:pin('clear') }, wire('clear','q',3), wire('one','q'), wire('clock','q',1),
+      wire('msb','word'), wire('clock','word',1)],
+  }
+  const create = () => compileNetlist(net, [pin('q')])
+  const machine = create()
+  machine.stepEdges(1)
+  assert.equal(machine.read(0), 1)
+
+  net.wires[2] = wire('delay','compare',1)
+  assert.throws(create, /asynchronous clear/i)
+})
+
 test('live input edges settle before the next rising master clock', () => {
   const net = counter()
   net.nodes.push({id:'s',kind:'Input',width:1,value:'0'},{id:'f',kind:'Input',width:1,value:'0'})

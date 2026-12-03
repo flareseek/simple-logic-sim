@@ -3,6 +3,7 @@
 import type { EngineCircuit } from '../model/topology.ts'
 import type { Endpoint } from '../model/components.ts'
 import type { RuntimeBindings } from '../model/runtime.ts'
+import { samePin } from '../model/wiring.ts'
 import { Expressions, mask, type Expr } from './expressions.ts'
 import { emitMachine, type Write } from './program.ts'
 
@@ -138,7 +139,10 @@ export function compileNetlist(circuit: EngineCircuit, watched: Endpoint[] = [],
       }
       case 'Comparator': {
         const operand = (i: number) => n.numericType === 'signed' ? signed(read(i)) : read(i)
-        return calc(['>', '===', '<'][pin], operand(0), operand(1))
+        const a = operand(0), b = operand(1), drivers = inputs.get(n.id)!
+        // Equal expressions on different drivers can arrive at different times and pulse a clear.
+        if (pin === 1 && samePin(drivers[0], drivers[1])) return lit(1)
+        return calc(['>', '===', '<'][pin], a, b)
       }
       case 'Negator': return wrap(calc('neg', read(0)))
       case 'Absolute': return wrap(calc('abs', signed(read(0))))

@@ -38,7 +38,6 @@ export class Expressions {
       if (literal(b, 0)) return a
     }
     if (op === '-' && literal(b, 0)) return a
-    if (op === '===' && a === b) return this.lit(1)
     if (op === 'mux') {
       if (a.constant !== undefined) return args[1 + a.constant]
       if (args.slice(1).every(x => x === b)) return b
