@@ -96,14 +96,17 @@ export function expandSubcircuits(doc: CircuitDocument) {
   // Encode each path segment once per placement. The prefix ends just before
   // the final JSON array element, which varies with each local ID or label.
   function expand(current: CircuitDocument, prefix: string) {
-    const instances = new Map<string, { prefix: string; ports: PartPorts }>()
+    const scopedNodes = new Map<string, string | { prefix: string; ports: PartPorts }>()
+    // Reuse each node's scoped ID for its wire ends. On sparse sheets, computing
+    // the few endpoint IDs on demand avoids indexing mostly disconnected nodes.
+    const indexNodeIds = current.wires.length * 2 >= current.nodes.length
     const library = new Map(current.parts?.map(p => [p.id, p]))
     for (const n of current.nodes) {
       if (n.kind === 'Subcircuit') {
         const definition = library.get(n.partId!)!
         const ports = interfacePorts(definition.circuit)
         const childPrefix = (prefix || scopedPrefix + '[') + JSON.stringify(n.id) + ','
-        instances.set(n.id, { prefix: childPrefix, ports })
+        scopedNodes.set(n.id, { prefix: childPrefix, ports })
         expand(definition.circuit, childPrefix)
         if (!prefix) {
           for (const side of ['in', 'out'] as const) for (const [pin, port] of ports[side].entries()) {
@@ -114,6 +117,7 @@ export function expandSubcircuits(doc: CircuitDocument) {
       }
       if (!prefix) { nodes.push(n); continue }
       const id = localId(prefix, n.id, rootIds)
+      if (indexNodeIds) scopedNodes.set(n.id, id)
       if (n.kind === 'Input' || n.kind === 'Output') {
         boundaries.set(id, n.width)
         nodes.push({ id, kind: 'Bit Extender', width: n.width, inputWidth: n.width, extensionType: 'zero', label: n.label, x: 0, y: 0 })
@@ -123,11 +127,12 @@ export function expandSubcircuits(doc: CircuitDocument) {
       }
     }
     function resolve<T extends Endpoint>(end: T, side: PinSide): T {
-      const instance = instances.get(end.node)
-      if (!instance) return prefix ? { ...end, node: localId(prefix, end.node, rootIds) } : end
-      const port = instance.ports[side][end.pin]
+      const scoped = scopedNodes.get(end.node)
+      if (!scoped) return prefix ? { ...end, node: localId(prefix, end.node, rootIds) } : end
+      if (typeof scoped === 'string') return { ...end, node: scoped }
+      const port = scoped.ports[side][end.pin]
       if (!port) throw Error('A wire references a missing subcircuit port.')
-      return { ...end, node: localId(instance.prefix, port.id, rootIds), pin: 0 }
+      return { ...end, node: localId(scoped.prefix, port.id, rootIds), pin: 0 }
     }
     for (const w of current.wires) wires.push({
       from: resolve(w.from, w.from.side ?? 'out'), to: resolve(w.to, w.to.side ?? 'in'), points: [],

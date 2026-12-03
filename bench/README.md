@@ -228,3 +228,17 @@ The trace timings cover `take_trace()` through receipt of the JSON string in Jav
 Wire timings cover `prepareDocumentEdit` when connecting the final gate. Each of five runs used seven warm-ups and 25 alternating samples. Both builds produced the same validated document, engine circuit and wire signal sources as a full import.
 
 The pointer workload fit 4,096 chains, each containing an input and seven NOT gates, onto a 1024 × 640 canvas at device pixel ratio 1. Three runs alternated the two builds for four warm-up batches and 11 measured batches. Component and pin hits, hover state and cursor shape matched at 571 positions. The canvas bitmap also matched.
+
+## Browser draft exports and repeated subcircuits
+
+These medians compare the changes with `6bebd97` on an Apple M3 Pro. Each workload alternated the two builds for five warm-up pairs and 21 measured pairs.
+
+| Operation | Before | After |
+| --- | ---: | ---: |
+| Record a completed file download in IndexedDB | 16.5 ms | 0.2 ms |
+| Expand 32,768 nested NOT gates into a flat circuit | 16.65 ms | 11.04 ms |
+| Validate, expand and compile the same circuit | 63.07 ms | 51.77 ms |
+
+Headless Chrome 149 saved a chain of 10,000 components and 9,999 wires, marked that revision as downloaded and reopened it. The first row measures only the transaction that records the download. In that sequence, the time to write the circuit rose from 9.7 to 10.2 ms and the time to read it fell from 6.0 to 5.0 ms.
+
+Node 24.19.0 prepared four instances of a module containing eight 1,024-gate chains each. The comparison checked the expanded nodes and wires, boundary ports, compiled circuit, signal sources and saved document for equality.
