@@ -14,7 +14,9 @@ export class Sheet {
   node(kind, width, label, properties = {}, pins = 1) {
     const id = 'n' + this.doc.nodes.length;
     // Leave room for all pin rows on large selectors, joiners and instances.
-    const height = Math.max(108, 24 * pins + 60);
+    const pinRows = Math.max(pins, properties.inputCount ?? (kind === 'Register' ? 4 : 1));
+    const height = Math.max(216, 24 * pinRows + 144);
+    if (this.y + height > 3400) this.section();
     this.doc.nodes.push({ id, kind, width, label, x: this.column * 384, y: this.y + Math.ceil(height / 24) * 12,
       ...properties });
     this.y += height;
