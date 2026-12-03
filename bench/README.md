@@ -270,3 +270,19 @@ These measurements compare against `db3ce9f` on an Apple M3 Pro. In Node 24.19.0
 The engine now encodes component IDs when it builds the topology. The construction timings are medians of 80 pairs after 20 warm-up pairs.
 
 In headless Chrome 149, updating the playback controls for 12,000 stable responses took 14.4 ms before and 3.4 ms after (medians of nine runs). On a clock driving 64 NOT gates, 80 two-edge samples produced 80 canvas redraws before and zero after. All 80 single-edge samples still repainted the changed signals.
+
+## Canvas wiring, NROM imports and Runtime I/O search
+
+These comparisons use `aabf796` as the baseline on an Apple M3 Pro. The Node 24.19.0 measurements report the median of three run medians with alternating versions.
+
+| Operation | Workload | Before | After |
+| --- | --- | ---: | ---: |
+| Rebuild canvas wire paths | 64 pairs of 128-channel decoders and multiplexers, 8,192 wires | 10.56 ms | 8.38 ms |
+| Rebuild canvas wire paths | 4,096 pairs of NOT gates, 4,096 wires | 5.61 ms | 5.56 ms |
+| Import a dense NROM-128 image | Mirror 16 KiB of PRG into a 32 KiB ROM | 1.55 ms | 0.68 ms |
+| Import, validate and compile the dense image | Same circuit | 7.73 ms | 6.99 ms |
+| Import a sparse NROM-128 image | Roughly one nonzero byte per 971 addresses | 0.11 ms | 0.16 ms |
+
+The canvas comparison used one waypoint per wire, seven warm-up pairs and 31 measured pairs. Both versions produced identical wire paths, traces, junctions and paint order. The cartridge comparison used five warm-up pairs and 21 measured pairs and checked the memory contents and compiled circuit for equality.
+
+In headless Chrome 149, a Runtime I/O dialog with five visible signal selectors searched 28,800 pins across 1,024 components. Synchronous handling of 15 search edits took 55.8 ms before and 23.9 ms after (medians of 15 sequences per version). Opening the same dialog took 9.3 ms in both versions across 60 measured opens per version. The comparison checked option labels, order, widths and retained selections.

@@ -89,11 +89,16 @@ function updateTarget(doc: CircuitDocument, path: readonly string[], kind: 'ROM'
 function program(node: Component, bytes: Uint8Array, mirror = false) {
   const contents: MemoryContents = {}
   let used = false
-  for (let i = 0; i < bytes.length; i++) {
-    if (bytes[i] === 0) continue
-    used = true
-    contents[i] = byteWords[bytes[i]]
-    if (mirror) contents[i + bytes.length] = contents[i]
+  const banks = mirror ? 2 : 1
+  for (let bank = 0; bank < banks; bank++) {
+    // Fill mirrored banks in address order so dense ROMs grow sequentially.
+    const offset = bank * bytes.length
+    for (let i = 0; i < bytes.length; i++) {
+      const byte = bytes[i]
+      if (!byte) continue
+      used = true
+      contents[offset + i] = byteWords[byte]
+    }
   }
   const updated = { ...node }
   if (used) updated.contents = contents

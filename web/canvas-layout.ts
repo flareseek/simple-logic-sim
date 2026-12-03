@@ -7,7 +7,7 @@ import {
 } from './canvas-geometry.ts'
 import { autoRoute, crossesBody, reattachWire, WireBodyIndex, type RoutingBounds } from './wire-routing.ts'
 
-export type Placed = { node: Component; pins: Pin[]; bounds: Bounds; outputSignals?: Endpoint[] }
+export type Placed = { node: Component; pins: Pin[]; inputCount: number; bounds: Bounds; outputSignals?: Endpoint[] }
 export type Trace = { source: Endpoint; path: Point[]; bounds: Bounds }
 export type Line = Trace & { wire: Wire; index: number; bodyDetour: boolean }
 
@@ -170,7 +170,9 @@ export class CanvasLayout {
 
   placeNode(node: Component) {
     const nodePins = pins(node), scale = componentScale(node), bounds = symbolBounds(node)
+    let inputCount = 0
     for (const pin of nodePins) {
+      if (pin.side === 'in') inputCount++
       if (node.kind === 'Tunnel' && pin.side === 'out') continue
       const { x, y, align, maxWidth } = pinWidthLabel(node, pin, scale)
       const width = maxWidth * scale
@@ -180,16 +182,20 @@ export class CanvasLayout {
       bounds.top = Math.min(bounds.top, y - 7 * scale)
       bounds.bottom = Math.max(bounds.bottom, y + 7 * scale)
     }
-    const outputs = this.wireSources.size ? nodePins.filter(p => p.side === 'out') : []
+    const outputs = this.wireSources.size ? nodePins.slice(inputCount) : []
     const outputSignals = outputs.map(pin => this.netSource(pin))
     this.items.set(node.id, {
-      node, pins: nodePins, bounds,
+      node, pins: nodePins, inputCount, bounds,
       outputSignals: outputSignals.some((signal, i) => !samePin(signal, outputs[i])) ? outputSignals : undefined,
     })
   }
 
   getPin(p: Endpoint, side: Pin['side']) {
-    return this.items.get(p.node)?.pins.find((pin) => pin.side === side && pin.pin === p.pin)
+    const item = this.items.get(p.node)
+    if (!item) return
+    // pins() emits inputs first, then outputs, in logical pin order on each side.
+    const pin = item.pins[side === 'in' ? p.pin : item.inputCount + p.pin]
+    return pin?.side === side ? pin : undefined
   }
 
   netSource(pin: Pin): Endpoint {

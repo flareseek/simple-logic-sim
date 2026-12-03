@@ -359,9 +359,11 @@ await withBrowser(async (page, _version, origin) => {
     assert.deepEqual((await save()).runtime.bus, bus);
   }
 
-  const sources = Array.from({ length: 220 }, (_, i) =>
-    node('source-' + i, 'Input', 1, 96 + 144 * (i % 20), 720 + 96 * Math.floor(i / 20),
-      { label: 'Test signal', value: '0' }));
+  const sources = Array.from({ length: 220 }, (_, i) => {
+    const width = i < 205 ? 16 : 1;
+    return node('source-' + i, 'Input', width, 96 + 144 * (i % 20), 720 + 96 * Math.floor(i / 20),
+      { label: 'Test signal', value: '0'.repeat(width) });
+  });
   await open({ ...circuit, name: 'Large controller board', nodes: [...circuit.nodes, ...sources],
     runtime: { controller: 'Pad' } });
   await el('runtime-setup').click();
@@ -377,6 +379,10 @@ await withBrowser(async (page, _version, origin) => {
   assert.match(await el('trigger-signal').locator('option:checked').textContent(), /Test signal.*source-219/);
   await el('trigger-enabled').uncheck();
   await el('bus-enabled').check();
+  await el('runtime-filter').fill('TEST SIGNAL');
+  assert.equal(await options('bus-address'), 201);
+  assert.deepEqual(await el('bus-rw').locator('option').evaluateAll(rows => rows.slice(1).map(r => JSON.parse(r.value).node)),
+    sources.slice(205).map(n => n.id), 'single-bit choices after the first 200 matches stay in document order');
   await el('runtime-filter').fill('source-218');
   await el('trigger-enabled').check();
   assert.equal(await el('trigger-signal').inputValue(), JSON.stringify(pin('source-219')));
@@ -389,6 +395,12 @@ await withBrowser(async (page, _version, origin) => {
   await el('runtime-setup').click();
   assert.equal(await options('trigger-signal'), 202, 'include the saved pin beyond the first 200');
   assert.equal(await el('trigger-signal').inputValue(), JSON.stringify(pin('source-219')));
+  await el('runtime-filter').fill('source-200');
+  await choose('trigger-signal', 'source-200');
+  assert.equal(await el('trigger-edge').inputValue(), 'change', 'a wide draft signal allows only the change trigger');
+  await el('runtime-filter').fill('ource-200');
+  assert.equal(await options('trigger-signal'), 2, 'remove the previous out-of-filter choice after selecting a new pin');
+  assert.equal(await el('trigger-signal').inputValue(), JSON.stringify(pin('source-200')));
   await el('runtime-cancel').click();
 });
 console.log('Runtime I/O passed controller key mapping, gamepad input, framebuffer, bus breakpoints, hierarchical signal triggers, fast snapshots and file round trip.');

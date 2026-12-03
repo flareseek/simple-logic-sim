@@ -73,6 +73,20 @@ test('replacing a layout revision restores previewed pins, paint order and signa
   assert.deepEqual(layout.items.get('b').outputSignals, [source])
 })
 
+test('canvas endpoint lookup stays on the requested side when pin counts change', () => {
+  const layout = new CanvasLayout()
+  for (const kind of ['Multiplexer', 'Decoder', 'Input', 'Output', 'Tunnel']) {
+    const node = { id: 'part', kind, label: kind, width: 1, selectBits: 7, rotation: 90, x: 0, y: 0 }
+    layout.placeNode(node)
+    const placed = layout.items.get(node.id).pins
+    for (const side of ['in', 'out']) {
+      const contacts = placed.filter(pin => pin.side === side)
+      for (const contact of contacts) assert.equal(layout.getPin(contact, side), contact)
+      for (const pin of [-1, contacts.length]) assert.equal(layout.getPin({ node: node.id, pin }, side), undefined)
+    }
+  }
+})
+
 test('arithmetic operands, auxiliary pins and comparison flags keep their routing directions when rotated', () => {
   const west = (y, width) => [-48, y, 0, width], east = (y, width) => [48, y, 0, width]
   const cases = [

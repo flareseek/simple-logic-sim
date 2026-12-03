@@ -310,14 +310,15 @@ export class RuntimePanel {
       if (!group.checked) select(id).replaceChildren()
     // A controller-only edit needs no signal list. Build each group's options
     // on demand, preserving its draft selection when the filter changes.
-    const renderedQuery = new Map<string, string>(), duplicates = new Set<string>()
+    const rendered = new Map<string, { query: string; pins: RuntimePin[] }>()
+    const duplicates = new Set<string>()
     const fillSignals = () => {
       const filterLabel = el('runtime-filter-label')
       if (!display.checked && !audio.checked && !bus.checked && !trigger.checked) {
         filterLabel.hidden = true
         return
       }
-      if (!renderedQuery.size) {
+      if (!rendered.size) {
         this.dialogPins = runtimePins(this.getDocument().nodes)
         const labels = new Set<string>()
         for (const {label} of this.dialogPins) {
@@ -327,41 +328,44 @@ export class RuntimePanel {
       }
       filterLabel.hidden = this.dialogPins.length <= 200
       const query = filter.value.trim().toLocaleLowerCase()
-      const matches = query
-        ? this.dialogPins.filter(p => p.label.toLocaleLowerCase().includes(query) || p.endpoint.node.toLocaleLowerCase().includes(query))
-        : this.dialogPins
-      for (const { group, id, selected, accepts, empty } of signals) {
-        if (!group.checked || renderedQuery.get(id) === query) continue
+      const pending = signals.filter(s => s.group.checked && rendered.get(s.id)?.query !== query)
+        .map(signal => ({ ...signal, pins: [] as RuntimePin[] }))
+      if (!pending.length) return
+      // A sparse width (such as a single-bit strobe) may need matches past
+      // the first 200. Stop once every requested selector and the count are full.
+      let remaining = pending.length, count = 0
+      for (const pin of this.dialogPins) {
+        if (query && !pin.label.toLocaleLowerCase().includes(query) &&
+            !pin.endpoint.node.toLocaleLowerCase().includes(query)) continue
+        count++
+        for (const { accepts, pins } of pending) {
+          if (pins.length === 200 || (accepts && !accepts(pin.width))) continue
+          pins.push(pin)
+          if (pins.length === 200) remaining--
+        }
+        if (!remaining && count > 200) break
+      }
+      for (const { id, selected, empty, pins } of pending) {
+        const previous = rendered.get(id)
         const selector = select(id)
-        const value = renderedQuery.has(id) ? selector.value : (selected ? JSON.stringify(selected) : '')
-        renderedQuery.set(id, query)
+        const chosen = previous ? previous.pins[selector.selectedIndex - 1] : selected &&
+          this.dialogPins.find(p => p.endpoint.node === selected.node && p.endpoint.pin === selected.pin)
+        if (chosen && !pins.includes(chosen)) pins.push(chosen)
+        rendered.set(id, { query, pins })
+        // Successive keystrokes can leave all 200 visible options unchanged.
+        if (previous?.pins.length === pins.length && pins.every((pin, i) => pin === previous.pins[i])) continue
         const options = document.createDocumentFragment()
         options.append(new Option(empty ?? 'Select signal', ''))
-        function option(pin: RuntimePin) {
+        for (const pin of pins) {
           const label = duplicates.has(pin.label) ? pin.label + ' · ' + pin.endpoint.node : pin.label
           options.append(new Option(label, JSON.stringify(pin.endpoint)))
         }
-        let count = 0
-        for (const pin of matches) {
-          if (accepts && !accepts(pin.width)) continue
-          option(pin)
-          if (++count === 200) break
-        }
         selector.replaceChildren(options)
-        selector.value = value
-        if (value && !selector.value) {
-          const current: Endpoint = JSON.parse(value)
-          const pin = this.dialogPins.find(p => p.endpoint.node === current.node && p.endpoint.pin === current.pin)
-          if (pin) {
-            option(pin)
-            selector.append(options)
-            selector.value = value
-          }
-        }
+        selector.selectedIndex = chosen ? pins.indexOf(chosen) + 1 : 0
       }
-      el('runtime-filter-count').textContent = matches.length > 200
+      el('runtime-filter-count').textContent = count > 200
         ? 'Showing up to 200 pins per selector. Narrow the search to see more.'
-        : matches.length + (matches.length === 1 ? ' matching pin' : ' matching pins')
+        : count + (count === 1 ? ' matching pin' : ' matching pins')
     }
     fillSignals()
     filter.oninput = fillSignals
