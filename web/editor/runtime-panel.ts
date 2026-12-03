@@ -1,31 +1,11 @@
 import '../runtime.css'
 import markup from './runtime-panel.html?raw'
 import { normalizeValue, type CircuitDocument, type Endpoint } from '../model'
-import { defaultControllerKeys } from '../model/controller-keys'
+import { defaultControllerKeys, gamepadMask } from '../model/controller-keys'
 import { runtimePins, type RuntimeBindings, type RuntimePin } from '../model/runtime'
 import type { Result } from '../simulation'
 import { ControllerKeyEditor, controllerKeyHint } from './controller-key-editor'
 import { el } from './dom'
-
-// Standard gamepad button indices in controller bit order.
-const padButtons = [0, 1, 8, 9, 12, 13, 14, 15]
-
-function gamepadMask(pads: (Gamepad | null)[]) {
-  for (let i = 0; i < pads.length; i++) {
-    const pad = pads[i]
-    if (!pad?.connected || pad.mapping !== 'standard') continue
-    let value = 0
-    for (let bit = 0; bit < padButtons.length; bit++)
-      if (pad.buttons[padButtons[bit]]?.pressed) value |= 1 << bit
-    const x = pad.axes[0], y = pad.axes[1]
-    if (x < -.5) value |= 1 << 6
-    if (x > .5) value |= 1 << 7
-    if (y < -.5) value |= 1 << 4
-    if (y > .5) value |= 1 << 5
-    return value
-  }
-  return 0
-}
 
 function busValue(bits: string) {
   return /^[01]+$/.test(bits)
@@ -200,6 +180,7 @@ export class RuntimePanel {
   }
 
   private showSurface() {
+    el('player-open').hidden = !this.bindings.display
     this.canvas.hidden = !this.bindings.display
     this.canvas.tabIndex = this.bindings.controller ? 0 : -1
     el('runtime-surface').hidden = !this.bindings.display && !this.bindings.controller

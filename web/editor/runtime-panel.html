@@ -4,6 +4,7 @@
 </div>
 <div id="runtime-surface" hidden>
   <canvas id="runtime-display" width="256" height="240" aria-label="256 by 240 pixel output" hidden></canvas>
+  <button type="button" id="player-open" class="outline" hidden>Play from reset</button>
   <div id="runtime-controller" hidden>
     <button type="button" id="controller-input" class="outline" aria-describedby="controller-keys">Focus controller</button>
     <output id="controller-byte" aria-label="Controller input bits">00000000</output>
@@ -88,4 +89,16 @@
       <button type="submit" id="runtime-apply" class="primary">Apply</button>
     </div>
   </form>
+</dialog>
+
+<dialog id="circuit-player" aria-labelledby="player-title">
+  <h2 id="player-title">Circuit player</h2>
+  <canvas id="player-screen" width="256" height="240" tabindex="0" aria-label="Circuit player display and controller"></canvas>
+  <p id="player-status" role="status"></p>
+  <p id="player-controller" class="runtime-hint"></p>
+  <div class="dialog-actions">
+    <button type="button" id="player-sound" class="outline">Enable sound</button>
+    <button type="button" id="player-pause" class="outline">Pause</button>
+    <button type="button" id="player-close" class="outline">Close</button>
+  </div>
 </dialog>

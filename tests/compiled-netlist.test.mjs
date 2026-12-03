@@ -1,0 +1,114 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { compileNetlist } from '../web/compiled/netlist.ts'
+
+const pin = (node, pin = 0) => ({ node, pin })
+const wire = (source, target, input = 0) => ({ from: pin(source), to: pin(target, input) })
+function counter() {
+  return {
+    nodes: [
+      { id: 'clock', kind: 'Clock', width: 1 },
+      { id: 'one', kind: 'Input', width: 8, value: '00000001' },
+      { id: 'counter', kind: 'Register', width: 8 },
+      { id: 'sum', kind: 'Adder', width: 8 },
+      { id: 'previous', kind: 'Register', width: 8 },
+    ],
+    wires: [wire('one','sum'), wire('counter','sum',1), wire('sum','counter'),
+      wire('clock','counter',1), wire('counter','previous'), wire('clock','previous',1)],
+  }
+}
+
+test('compiled rising edges use the previous register values and current wiring', () => {
+  const net = counter()
+  const cpu = compileNetlist(net, [pin('counter'),pin('previous')], ['one'])
+  cpu.step(255)
+  assert.deepEqual([cpu.read(0),cpu.read(1)], [255,254])
+  cpu.setInput('one', 3)
+  cpu.step(1)
+  assert.deepEqual([cpu.read(0),cpu.read(1)], [2,255])
+  net.wires[0] = wire('counter','sum')
+  const rewired = compileNetlist(net, [pin('counter')])
+  rewired.step(100)
+  assert.equal(rewired.read(0), 0)
+})
+
+test('unsupported clocks, feedback and unknowns are reported explicitly', () => {
+  const net = counter()
+  net.wires[3] = wire('one','counter',1)
+  assert.throws(() => compileNetlist(net), /clock/i)
+  net.wires[3] = wire('clock','counter',1)
+  net.wires[1] = wire('sum','sum',1)
+  assert.throws(() => compileNetlist(net), /loop/i)
+  net.wires[1] = wire('counter','sum',1)
+  net.nodes[1].value = '0000000X'
+  assert.throws(() => compileNetlist(net), /binary/i)
+})
+
+test('RAM stages address and data before commit, including aliases read by a second register', () => {
+  const net = counter()
+  net.nodes.push({ id: 'mem', kind:'RAM', addressBits:8, width:8, contents:{0:'01010101'} },
+    { id:'we', kind:'Input', width:1, value:'1' })
+  net.wires.push(wire('counter','mem'),wire('counter','mem',1),wire('clock','mem',2),wire('we','mem',3))
+  net.wires[4] = wire('mem','previous')
+  const machine = compileNetlist(net,[pin('previous')])
+  machine.step(1)
+  assert.equal(machine.read(0), 0x55)
+  assert.equal(machine.readMemory('mem', 0), 0)
+  machine.step(255)
+  assert.equal(machine.readMemory('mem', 255), 255)
+})
+
+test('pixel and sound capture follow configured edges and frame sync presents the completed pixels', () => {
+  const net = counter()
+  net.nodes.push({id:'bits',kind:'Splitter',width:8})
+  net.wires.push(wire('counter','bits'))
+  const io = {display:{strobe:pin('clock'),frame:pin('bits',3),pixel:pin('counter')},
+    audio:{clock:pin('bits',1),sample:pin('counter')}}
+  const machine = compileNetlist(net, [], [], io)
+  assert.equal(machine.step(20, true, true), 8)
+  const frame = machine.takeFrame()
+  assert.deepEqual([...frame.slice(0,8)], [1,2,3,4,5,6,7,0].map(x=>x*0x010101))
+  assert.deepEqual([...machine.takeAudio()], [2,6])
+  assert.equal(machine.takeFrame(), undefined)
+})
+
+test('32-bit operations retain unsigned values through downstream comparison', () => {
+  const net = {
+    nodes: [{id:'zero',kind:'Input',width:32,value:'0'.repeat(32)},
+      {id:'max',kind:'Input',width:32,value:'1'.repeat(32)},
+      {id:'not',kind:'NOT',width:32},{id:'cmp',kind:'Comparator',width:32}],
+    wires:[wire('zero','not'),wire('not','cmp'),wire('max','cmp',1)],
+  }
+  const machine = compileNetlist(net,[pin('cmp',1)])
+  assert.equal(machine.read(0),1)
+})
+
+test('live input edges settle before the next rising master clock', () => {
+  const net = counter()
+  net.nodes.push({id:'s',kind:'Input',width:1,value:'0'},{id:'f',kind:'Input',width:1,value:'0'})
+  const machine = compileNetlist(net,[],['s','f'],{display:{strobe:pin('s'),frame:pin('f'),pixel:pin('counter')}})
+  machine.setInput('s',1)
+  machine.step(1)
+  machine.setInput('s',0)
+  machine.setInput('s',1)
+  machine.setInput('f',1)
+  assert.deepEqual([...machine.takeFrame().slice(0,3)], [0,0x010101,0])
+})
+
+test('a fixed clock samples the held speaker level at 48 kHz', () => {
+  const net = counter()
+  const machine = compileNetlist(net,[],[],{clockHz:24000,audio:{clock:pin('clock'),sample:pin('counter')}})
+  machine.step(2,false,true)
+  assert.deepEqual([...machine.takeAudio()], [1,1,2,2])
+})
+
+test('a full width bit selector preserves unsigned arithmetic', () => {
+  const nodes = [{id:'a',kind:'Input',width:32,value:'1'.repeat(32)},
+    {id:'s',kind:'Input',width:1,value:'0'}, {id:'group',kind:'Bit Selector',width:32,outputBits:32},
+    {id:'eq',kind:'Comparator',width:32}]
+  const sim = compileNetlist({nodes,wires:[wire('a','group'),wire('s','group',1),wire('group','eq'),wire('a','eq',1)]},
+    [pin('eq',1)], ['a','s'])
+  assert.equal(sim.read(0),1)
+  sim.setInput('s',1)
+  assert.equal(sim.read(0),0)
+})

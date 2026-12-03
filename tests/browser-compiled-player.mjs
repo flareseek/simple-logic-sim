@@ -1,0 +1,60 @@
+import assert from 'node:assert/strict'
+import { withBrowser } from './browser-session.mjs'
+import { workbench } from './workbench.mjs'
+
+await withBrowser(async (page, _version, origin) => {
+  // Four pixels per frame. Each pixel is the current eight-bit pad mask.
+  const nodes = [], wires = []
+  function part(id, kind, width, properties={}) {
+    nodes.push({id, kind, width, label:id, x:120 + nodes.length*120, y:120, ...properties})
+  }
+  const pin = (node, pin=0) => ({node,pin})
+  function wire(from,to,input=0) { wires.push({from:pin(from),to:pin(to,input),points:[]}) }
+  part('dot','Clock',1)
+  part('pad','Input',8,{value:'00000000'})
+  part('one','Input',2,{value:'01'})
+  part('sum','Adder',2)
+  part('counter','Register',2)
+  part('bits','Splitter',2)
+  wire('counter','sum')
+  wire('one','sum',1)
+  wire('sum','counter')
+  wire('dot','counter',1)
+  wire('counter','bits')
+  const doc = {version:1, name:'Pixel loop', clockHz:120, nodes, wires, runtime:{
+    display:{pixel:pin('pad'),strobe:pin('dot'),frame:pin('bits',1)}, controller:'pad',
+    audio:{sample:pin('pad'),clock:pin('dot')},
+  }}
+  await page.goto(origin)
+  await workbench(page).uploadCircuit(doc,'pixel-loop.logic.json')
+  await page.locator('#player-open').click()
+  await page.locator('#player-status').filter({hasText:/Running · Frame [1-9]/}).waitFor()
+  await page.keyboard.down('ArrowRight')
+  const firstPixel = value => page.waitForFunction(value =>
+    document.querySelector('#player-screen').getContext('2d').getImageData(0,0,1,1).data[0] === value, value)
+  await firstPixel(128)
+  await page.keyboard.up('ArrowRight')
+  await firstPixel(0)
+  await page.locator('#player-sound').click()
+  await page.locator('#player-sound').filter({hasText:'Mute sound'}).waitFor()
+  await page.locator('#player-pause').click()
+  await page.locator('#player-status').filter({hasText:/Paused/}).waitFor()
+  await page.locator('#player-pause').click()
+  await page.locator('#player-status').filter({hasText:/Running/}).waitFor()
+  await page.keyboard.press('Escape')
+  await page.locator('#circuit-player').waitFor({state:'hidden'})
+  assert.equal(await page.locator('#edge-count').textContent(),'Edge 0')
+  await page.locator('#step').click()
+  await page.locator('#edge-count').filter({hasText:'Edge 1'}).waitFor()
+  // Replacing the clock wire with a derived clock stays supported by the
+  // detailed simulator; the binary player diagnoses the incompatible pin.
+  doc.wires[3] = {from:pin('bits'),to:pin('counter',1),points:[]}
+  doc.name = 'Derived clock'
+  await workbench(page).uploadCircuit(doc,'derived.logic.json')
+  await page.locator('#project-title').filter({hasText:'Derived clock'}).waitFor()
+  await page.locator('#player-open').click()
+  await page.locator('#player-status').filter({hasText:/master clock/}).waitFor()
+  assert.ok(await page.locator('#player-pause').isDisabled())
+  await page.locator('#player-close').click()
+  console.log('Compiled player verified display pixels, keyboard, sound control, pause, editor isolation and derived-clock diagnostics.')
+})

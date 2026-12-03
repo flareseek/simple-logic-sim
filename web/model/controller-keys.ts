@@ -32,3 +32,23 @@ export function readControllerKeys(value: unknown): string[][] | undefined {
     defaults.length === keys[bit].length && defaults.every(code => keys[bit].includes(code)))
   return usesDefaults ? undefined : keys
 }
+
+// Standard gamepad button indices in controller bit order.
+const padButtons = [0, 1, 8, 9, 12, 13, 14, 15]
+
+export function gamepadMask(pads: (Gamepad | null)[]) {
+  for (let i = 0; i < pads.length; i++) {
+    const pad = pads[i]
+    if (!pad?.connected || pad.mapping !== 'standard') continue
+    let value = 0
+    for (let bit = 0; bit < padButtons.length; bit++)
+      if (pad.buttons[padButtons[bit]]?.pressed) value |= 1 << bit
+    const x = pad.axes[0], y = pad.axes[1]
+    if (x < -.5) value |= 1 << 6
+    if (x > .5) value |= 1 << 7
+    if (y < -.5) value |= 1 << 4
+    if (y > .5) value |= 1 << 5
+    return value
+  }
+  return 0
+}

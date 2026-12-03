@@ -147,6 +147,13 @@ export class Playback {
     return this.running && el<HTMLSelectElement>('speed').value === 'fast'
   }
 
+  async pauseForPlayer() {
+    const sync = this.fastRunning
+    this.stop()
+    if (sync) await this.step({ op: 'sync' })
+    this.render()
+  }
+
   private stop() {
     if (this.running) this.controlsVersion++
     this.running = false

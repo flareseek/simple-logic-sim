@@ -24,6 +24,7 @@ import { ComponentInspector } from './editor/inspector'
 import { bindNewSubcircuit } from './editor/new-subcircuit'
 import { SheetTabs } from './editor/sheet-tabs'
 import { bindDrawers, renderPalette, setDrawer } from './editor/palette'
+import { openCircuitPlayer } from './editor/circuit-player'
 import { Playback } from './editor/playback'
 import { RuntimePanel } from './editor/runtime-panel'
 import { observerBindings, readRuntime } from './model/runtime'
@@ -774,6 +775,13 @@ el('recover').onclick = () => {
   })
 }
 playback.bindControls(inspector)
+inspector.onToolbarAction(el('player-open'), drafts => {
+  void commands.inCurrentDocument(async () => {
+    if ((await Promise.all(drafts)).includes(false)) return
+    await playback.pauseForPlayer()
+    openCircuitPlayer(board)
+  })
+})
 inspector.onToolbarAction(el('runtime-setup'), drafts => {
   void commands.inCurrentDocument(async () => {
     if (!(await Promise.all(drafts)).includes(false)) runtime.open()
