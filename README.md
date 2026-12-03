@@ -19,7 +19,7 @@ Open the local URL printed by Vite. The build script installs the Rust WASM targ
 
 Open **Examples → NES · NROM**, click **PRG ROM** at the lower left, and select **Import ROM image**. Choose `cartridge/Super Mario Bros. (World).nes`, assign the top-level **PRG ROM** and **CHR ROM** sockets, and click **Import**. Press **Run** in the top toolbar. When the title appears, click the game screen in **Runtime I/O** and press **Enter** to start. Use **→** to walk and **X** to jump. **Enable sound** turns on the speaker.
 
-The NES example opens at **Fast** with its 5,369,318 Hz board clock. With **Live signals** enabled, open the CPU subcircuit to watch its address pins change during play. **Pause** freezes the game and circuit together, **Step** advances one clock edge, and **Run** resumes play. **Play from reset** opens an independent session using the same circuit and cartridge.
+The NES example opens at **Fast** with its 5,369,318 Hz board clock. Clearing **Clock (Hz)** selects **Auto**, which paces the same circuit by its frame and sound output. Importing a cartridge into the NES pauses and resets the board to **Edge 0**. With **Live signals** enabled, open the CPU subcircuit to watch its address pins change during play. **Pause** freezes the game and circuit together, **Step** advances one clock edge, and **Run** resumes play. **Play from reset** opens an independent session using the same circuit and cartridge.
 
 The Korean workshop starts on an empty board and builds the clock divider, CPU bus, controller, DMA, CPU, PPU and audio channels. Each stage can be opened on its own. The example contains the wiring and empty cartridge sockets. [Step-by-step workshop (한국어)](docs/nes/README.md) · [Editable NES circuit](examples/nes.logic.json)
 
