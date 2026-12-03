@@ -45,6 +45,22 @@ test('preparing an edit shares validated ROMs and libraries and rechecks changed
   assert.throws(() => prepareDocumentEdit({ ...board, parts: [badPart] }, board), /unique/i)
 })
 
+test('preparing a wire edit reuses validated routes and checks them against the new components', () => {
+  const board = validateDocument({ ...circuit(), wires: [
+    { from: endpoint('i'), to: endpoint('s'), points: [{ x: 80, y: 40 }] },
+  ] })
+  const appended = { from: endpoint('s', 2), to: endpoint('q'), points: [{ x: 100, y: 40 }] }
+  const next = { ...board, wires: [...board.wires, appended] }
+  const edit = prepareDocumentEdit(next, board)
+  assert.deepEqual(edit, prepareDocument(next, true))
+  assert.equal(edit.document.wires[0], board.wires[0])
+  assert.notEqual(edit.document.wires[1].points[0], appended.points[0])
+
+  const badRoute = { ...board.wires[0], points: [{ x: NaN, y: 40 }] }
+  assert.throws(() => prepareDocumentEdit({ ...board, wires: [badRoute] }, board), /coordinates/i)
+  assert.throws(() => prepareDocumentEdit({ ...board, nodes: board.nodes.slice(1) }, board), /missing component/i)
+})
+
 test('bus input retains unknown bits and the unsigned 32nd bit', () => {
   assert.equal(normalizeValue('0x80000000', 32), '1'.padEnd(32, '0'))
   assert.equal(normalizeValue('0b1x0', 4), '01X0')

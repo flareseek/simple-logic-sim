@@ -209,3 +209,22 @@ These release WASM measurements compare the engine with `fc0f53b` on the same Ap
 | 128 bits | 4.53 ms | 3.31 ms |
 
 A separate control used zero upper words and 31 alternating batches of 36 changes. The 64-bit median was 0.32 ms in both builds. Across five repeats of the 128-bit control, the median went from 0.491 to 0.519 ms, about 6% slower.
+
+## Bus trace export, wire editing and pointer movement
+
+These measurements compare the changes with `6e1d756` on an Apple M3 Pro using Node 24.19.0 and headless Chrome 149.0.7827.55.
+
+| Operation | Workload | Before | After |
+| --- | --- | ---: | ---: |
+| Export a full bus trace from release WASM | 256 rows, 16-bit address and 8-bit data | 63.2 µs | 14.6 µs |
+| Export a full bus trace from release WASM | 256 rows, 128-bit address and data | 135.6 µs | 58.9 µs |
+| Prepare a new wire on an 8,193-gate NOT chain | 8,191 existing wires with four bends each | 6.72 ms | 6.18 ms |
+| Prepare the same edit with straight wires | 8,191 existing wires | 6.19 ms | 5.92 ms |
+| Sweep the pointer across a fitted circuit | 128 moves, 32,768 components and 28,672 wires | 65.7 ms | 8.7 ms |
+| Move between scattered positions on the same circuit | 128 moves | 72.8 ms | 32.4 ms |
+
+The trace timings cover `take_trace()` through receipt of the JSON string in JavaScript. Each of three runs alternated the two builds for six warm-up batches and 25 measured batches. Each batch drained 32 full traces for the 16-bit address or 24 for the 128-bit address. A separate comparison checked byte-for-byte output at every signal width from 1 to 128, including empty reads, mixed X/Z values and a wrapped trace buffer.
+
+Wire timings cover `prepareDocumentEdit` when connecting the final gate. Each of five runs used seven warm-ups and 25 alternating samples. Both builds produced the same validated document, engine circuit and wire signal sources as a full import.
+
+The pointer workload fit 4,096 chains, each containing an input and seven NOT gates, onto a 1024 × 640 canvas at device pixel ratio 1. Three runs alternated the two builds for four warm-up batches and 11 measured batches. Component and pin hits, hover state and cursor shape matched at 571 positions. The canvas bitmap also matched.

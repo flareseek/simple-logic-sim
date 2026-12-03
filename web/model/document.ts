@@ -155,7 +155,9 @@ function readDocument(data: unknown, depth = 0, disconnectPorts = false, previou
     const node = readComponent(raw, nodes, parts, previous?.nodes[nodes.size])
     nodes.set(node.id, node)
   }
-  const wires = data.wires.map((raw) => {
+  const wires = previous && data.wires === previous.wires ? previous.wires : data.wires.map((raw, i) => {
+    const known = previous?.wires[i]
+    if (known && raw === known) return known
     if (!isRecord(raw) || !Array.isArray(raw.points)) throw Error('A wire is missing its route.')
     return parseWire(raw.from, raw.to, raw.points)
   })

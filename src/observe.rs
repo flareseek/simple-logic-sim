@@ -2,7 +2,7 @@
 //! Circuit IDs are resolved when armed. The hot path only reads signal slots.
 use crate::circuit::Circuit;
 use crate::signal::Signal;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::collections::VecDeque;
 
 #[derive(Deserialize)]
@@ -245,29 +245,26 @@ impl Bus {
     }
 
     fn take_trace(&mut self) -> String {
-        #[derive(Serialize)]
-        struct Row {
-            edge: u64,
-            address: String,
-            data: String,
-            rw: String,
+        // Each row has fixed JSON keys, decimal edge digits and four-state ASCII signals.
+        let row_bytes = 64 + usize::from(self.address.width) + usize::from(self.data.width);
+        let mut bytes = Vec::with_capacity(2 + self.history.len() * row_bytes);
+        bytes.push(b'[');
+        for (index, row) in self.history.drain(..).enumerate() {
+            if index != 0 {
+                bytes.push(b',');
+            }
+            bytes.extend_from_slice(br#"{"edge":"#);
+            serde_json::to_writer(&mut bytes, &row.edge).unwrap();
+            bytes.extend_from_slice(br#","address":""#);
+            row.address.write_binary(self.address.width, &mut bytes);
+            bytes.extend_from_slice(br#"","data":""#);
+            row.data.write_binary(self.data.width, &mut bytes);
+            bytes.extend_from_slice(br#"","rw":""#);
+            row.rw.write_binary(1, &mut bytes);
+            bytes.extend_from_slice(br#""}"#);
         }
-        fn binary(signal: Signal, width: u8) -> String {
-            let mut digits = Vec::with_capacity(usize::from(width));
-            signal.write_binary(width, &mut digits);
-            String::from_utf8(digits).expect("ASCII digits")
-        }
-        let rows: Vec<_> = self
-            .history
-            .drain(..)
-            .map(|r| Row {
-                edge: r.edge,
-                address: binary(r.address, self.address.width),
-                data: binary(r.data, self.data.width),
-                rw: binary(r.rw, 1),
-            })
-            .collect();
-        serde_json::to_string(&rows).unwrap()
+        bytes.push(b']');
+        String::from_utf8(bytes).expect("ASCII trace")
     }
 }
 

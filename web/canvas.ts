@@ -33,7 +33,11 @@ import {
 } from './canvas-layout'
 
 type Tool = 'select' | 'pan' | 'wire' | Kind
-type Overview = { image: HTMLCanvasElement; leds: { id: string; x: number; y: number; side: number }[] }
+type Overview = {
+  image: HTMLCanvasElement
+  leds: { id: string; x: number; y: number; side: number }[]
+  nearby?: { center: Point; nodes: Placed[] }
+}
 type WireTap = { from: WireSource; points: Point[]; via?: WireTarget }
 export type CanvasMenuTarget =
   | { kind: 'components'; addProbe?: () => void }
@@ -78,6 +82,7 @@ const asSource = (p: Pin): WireSource => p.side === 'in' ? { ...endpoint(p), sid
 const asTarget = (p: Pin): WireTarget => p.side === 'out' ? { ...endpoint(p), side: 'out' } : endpoint(p)
 const JUNCTION_RADIUS = 3.8
 const OVERVIEW_NODE_COLOR = '#405b50'
+const OVERVIEW_PICK_RADIUS = 2
 
 function elbow(a: Point, b: Point, axis: 'h' | 'v'): Point {
   return axis === 'h' ? { x: b.x, y: a.y } : { x: a.x, y: b.y }
@@ -426,13 +431,27 @@ export class CircuitCanvas {
   private get pointer(): Point | null {
     return this.pointerScreen && this.world(this.pointerScreen)
   }
+  private nodesNear(point: Point) {
+    if (!this.overview) return this.visibleNodes
+    // Reuse nearby symbols as the pointer moves across a fitted board. Filtering
+    // in paint order keeps coincident pins and foreground components selectable.
+    const radius = 32 / this.scale, nearby = this.overview.nearby
+    if (nearby && Math.abs(point.x - nearby.center.x) <= radius && Math.abs(point.y - nearby.center.y) <= radius)
+      return nearby.nodes
+    const reach = radius + OVERVIEW_PICK_RADIUS / this.scale
+    const box = { left: point.x - reach, right: point.x + reach, top: point.y - reach, bottom: point.y + reach }
+    const nodes = this.visibleNodes.filter(item => intersects(item.bounds, box))
+    this.overview.nearby = { center: point, nodes }
+    return nodes
+  }
   private pinAt(point: Point): Pin | null {
     const tol = Math.max(5, Math.min(14, 9 / this.scale))
     const start = this.draft?.start
     let nearest: Pin | null = null
     let distance = Infinity
-    for (let i = this.visibleNodes.length - 1; i >= 0; i--) {
-      const item = this.visibleNodes[i]
+    const nodes = this.nodesNear(point)
+    for (let i = nodes.length - 1; i >= 0; i--) {
+      const item = nodes[i]
       if (!inBox(point, item.bounds)) continue
       const scale = componentScale(item.node)
       const halfPin = (item.node.kind === 'LED' ? LED_PIN_SIDE : PIN_SIDE) * scale / 2
@@ -464,8 +483,9 @@ export class CircuitCanvas {
     return nearest
   }
   private nodeAt(point: Point): Component | null {
-    for (let i = this.visibleNodes.length - 1; i >= 0; i--) {
-      const item = this.visibleNodes[i]
+    const nodes = this.nodesNear(point)
+    for (let i = nodes.length - 1; i >= 0; i--) {
+      const item = nodes[i]
       if (!inBox(point, item.bounds)) continue
       const n = item.node, scale = componentScale(n), body = bodyBounds(n, 49)
       if (n.kind === 'Tunnel' || n.kind === 'LED') {
@@ -483,8 +503,8 @@ export class CircuitCanvas {
     }
     if (this.overview) {
       // Tiny gates are drawn as at least one screen pixel in the overview.
-      let nearest: Component | null = null, distance = 2 / this.scale
-      for (const { node } of this.visibleNodes) {
+      let nearest: Component | null = null, distance = OVERVIEW_PICK_RADIUS / this.scale
+      for (const { node } of nodes) {
         const d = Math.hypot(node.x - point.x, node.y - point.y)
         if (d < distance) {
           nearest = node

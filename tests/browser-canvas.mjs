@@ -1687,6 +1687,39 @@ await withBrowser(async (page, _version, origin) => {
   })
   assert.deepEqual(overviewColors, [[112, 229, 107, 255], [36, 53, 45, 255], [197, 139, 67, 255]],
     'a fitted large circuit displays live LED values down to a single screen pixel')
+
+  const overviewPicks = await page.evaluate(() => {
+    const original = view.layout.doc, viewport = view.getViewport()
+    const back = original.nodes.at(-1), front = { ...back, id: 'front' }
+    view.canvas.dispatchEvent(new PointerEvent('pointerleave'))
+    view.setCircuit({ ...original, nodes: [...original.nodes, front] })
+    const pick = scale => {
+      view.restoreViewport({ origin: { x: 16, y: 100 }, scale })
+      const at = dx => ({ x: back.x + dx / scale, y: back.y })
+      view.pinAt(at(-33.75))
+      // The nearest one-pixel symbol can lie just beyond the pointer search area.
+      const nearest = view.nodeAt(at(-1.9))?.id
+      const body = view.nodeAt(back)?.id
+      const pin = view.layout.items.get(back.id).pins[0]
+      const hoverAt = point => {
+        const { left, top } = view.canvas.getBoundingClientRect()
+        view.canvas.dispatchEvent(new PointerEvent('pointermove', {
+          clientX: left + view.origin.x + point.x * view.scale,
+          clientY: top + view.origin.y + point.y * view.scale, pointerId: 1,
+        }))
+        return view.hover?.node
+      }
+      return [nearest, body, hoverAt(pin)]
+    }
+    const first = pick(0.01), zoomed = pick(0.02)
+    view.setCircuit(original, true)
+    const replaced = [view.nodeAt(back)?.id, view.hover?.node]
+    view.restoreViewport(viewport)
+    return [first, zoomed, replaced]
+  })
+  assert.deepEqual(overviewPicks, [
+    ['distant', 'front', 'front'], ['distant', 'front', 'front'], ['distant', 'distant'],
+  ], 'overview picks preserve overlap order, the nearest tiny symbol, and hover through zoom and document edits')
   for (const overview of [true, false]) {
     const wirePixels = await page.evaluate(useOverview => {
       const nodes = view.layout.doc.nodes.filter(n => n.kind === 'LED' && (useOverview || n.id === '0' || n.id === 'distant'))
