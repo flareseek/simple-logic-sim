@@ -212,6 +212,18 @@ await withBrowser(async (page, _version, origin) => {
       for (const invalid of [0, 1.5, null, 1_000_000_001]) {
         equal((await sim.request({ op: 'fast', clockHz: invalid })).status, 'error', 'invalid Fast clock ' + invalid);
       }
+      // Fast can return the settled state in the same slice that advances the board.
+      await load(clocks);
+      const quiet = await send({ op: 'fast', clockHz: 10_000 });
+      equal(Object.keys(quiet.changes).length, 0, 'quiet Fast defers dirty signals');
+      const live = await send({ op: 'fast', clockHz: 10_000, liveSignals: true });
+      const liveEdges = quiet.edgesAdvanced + live.edgesAdvanced;
+      equal(live.changes.c1?.[0], String(liveEdges % 2), 'live Fast reports the exact settled clock');
+      equal(live.changes.c1[0], '1', 'a fixed even batch can expose the opposite clock phase');
+      const hidden = await send({ op: 'fast', clockHz: 250 });
+      equal(Object.keys(hidden.changes).length, 0, 'disabling live display resumes quiet batches');
+      equal((await send({ op: 'sync' })).changes.c1[0], String((liveEdges + hidden.edgesAdvanced) % 2),
+        'Pause drains signals accumulated after disabling live display');
       await load(clocks);
       const bus = { address: clockPin, data: clockPin, rw: clockPin };
       await send({ op: 'observe', observers: { bus, breakpoint: { address: '1', rw: 'read' } } });

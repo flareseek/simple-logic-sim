@@ -9,6 +9,14 @@ export function bindFastClockControl(
 ) {
   const control = el('fast-clock-control'), input = el<HTMLInputElement>('fast-clock-hz')
   const speed = el<HTMLSelectElement>('speed')
+  const liveOption = el('fast-live-option'), live = el<HTMLInputElement>('fast-live-signals')
+  const preference = 'logicbench.fastLiveSignals'
+  try {
+    live.checked = localStorage.getItem(preference) === 'true'
+  } catch { /* The checkbox also works for this session without storage. */ }
+  live.addEventListener('change', () => {
+    try { localStorage.setItem(preference, String(live.checked)) } catch { /* Storage is optional. */ }
+  })
   input.max = String(MAX_CLOCK_HZ)
 
   function hasDraft() {
@@ -55,7 +63,9 @@ export function bindFastClockControl(
       if (commitDraft()) input.blur()
     }
   }
-  const showForSpeed = () => { control.hidden = speed.value !== 'fast' }
+  const showForSpeed = () => {
+    control.hidden = liveOption.hidden = speed.value !== 'fast'
+  }
   speed.addEventListener('change', showForSpeed)
   showForSpeed()
   refresh(true)

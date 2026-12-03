@@ -31,7 +31,7 @@ await withBrowser(async (page, _version, origin) => {
       return connect.call(this, destination, ...args)
     }
   })
-  const { uploadCircuit, save } = workbench(page)
+  const { uploadCircuit, save, click, canvas } = workbench(page)
   const run = page.locator('#run'), speed = page.locator('#speed'), hz = page.locator('#fast-clock-hz')
   const open = async doc => {
     await uploadCircuit(doc, 'clock.logic.json')
@@ -122,5 +122,58 @@ await withBrowser(async (page, _version, origin) => {
   await setClock('96000')
   await hear(1500, 12)
   await run.click()
+
+  // Q changes only on a clock edge, so clicking the data switch cannot update Q by itself.
+  const part = (id, kind, x, y) => ({ id, kind, label: id, width: 1, x, y })
+  const wire = (from, to, pin = 0) => ({ from: { node: from, pin: 0 }, to: { node: to, pin }, points: [] })
+  const data = { ...part('data', 'Switch', 120, 120), value: '1' }
+  const led = part('lamp', 'LED', 540, 240)
+  await open({ ...board, name: 'Live MHz schematic', clockHz: 1_000_000,
+    nodes: [data, part('clk', 'Clock', 120, 240), part('reg', 'Register', 336, 180), part('q', 'Output', 540, 120), led],
+    wires: [wire('data', 'reg'), wire('clk', 'reg', 1), wire('reg', 'q'), wire('reg', 'lamp')] })
+  const live = page.getByRole('checkbox', { name: 'Live signals', exact: true })
+  const q = page.locator('[data-signal="q"]')
+  const lampColor = () => canvas.evaluate((c, node) => {
+    const ctx = c.getContext('2d'), p = ctx.getTransform().transformPoint({ x: node.x + 4, y: node.y })
+    return [...ctx.getImageData(p.x, p.y, 1, 1).data]
+  }, led)
+  const advance = async () => {
+    const edge = Number((await page.locator('#edge-count').textContent()).slice(5))
+    await page.waitForFunction(edge => Number(document.querySelector('#edge-count').textContent.slice(5)) > edge + 25_000, edge)
+  }
+  await q.getByText('0', { exact: true }).waitFor()
+  const dark = await lampColor()
+  await run.click()
+  await advance()
+  assert.equal(await q.textContent(), '0', 'Fast keeps the schematic still until live display is enabled')
+  await live.check()
+  await q.getByText('1', { exact: true }).waitFor()
+  const bright = await lampColor()
+  assert(bright[1] > dark[1], 'the running register lights its canvas LED')
+  await click(data.x, data.y)
+  await q.getByText('0', { exact: true }).waitFor()
+  assert.deepEqual(await lampColor(), dark, 'the next live update turns the LED off')
+  await live.uncheck()
+  await advance()
+  await click(data.x, data.y)
+  await advance()
+  assert.equal(await q.textContent(), '0', 'disabling live display freezes the reading while clocks continue')
+  await run.click()
+  await q.getByText('1', { exact: true }).waitFor()
+  assert.deepEqual(await lampColor(), bright, 'Pause synchronizes the final settled schematic')
+
+  // A whole number of clock cycles per batch could always show the same phase.
+  await setClock('10000')
+  await live.check()
+  await run.click()
+  for (const phase of ['1', '0', '1']) {
+    await page.waitForFunction(bit => document.querySelector('[data-signal="clk"]').textContent === bit, phase)
+  }
+  await setClock('')
+  await click(data.x, data.y)
+  await q.getByText('0', { exact: true }).waitFor()
+  await run.click()
+  await page.waitForFunction(() => document.querySelector('[data-signal="clk"]').textContent ===
+    String(Number(document.querySelector('#edge-count').textContent.slice(5)) % 2))
 })
-console.log('Fast clock passed live Hz and MHz targets, save/reopen, draft restore, and clock-driven raster and speaker timing.')
+console.log('Fast clock passed live Hz and MHz targets, optional live schematic updates, save/reopen, and raster and speaker timing.')

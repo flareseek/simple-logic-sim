@@ -15,6 +15,7 @@ export class Playback {
   private nextFrame = 0
   private nextAudio = 0
   private readonly audio = new AudioOutput()
+  private readonly liveSignals = el<HTMLInputElement>('fast-live-signals')
   private soundEnabled = false
   private soundVersion = 0
   private edges = 0
@@ -142,6 +143,10 @@ export class Playback {
     this.clearSound()
   }
 
+  private fastStep(clockHz?: number) {
+    return this.step({ op: 'fast', sound: this.soundEnabled, clockHz, liveSignals: this.liveSignals.checked })
+  }
+
   private schedule(generation: number, nextAt?: number) {
     if (!this.running || generation !== this.runGeneration) return
     const fast = this.fastRunning
@@ -152,7 +157,7 @@ export class Playback {
           if (!this.running || generation !== this.runGeneration) return
           try {
             const started = performance.now(), soundVersion = this.soundVersion
-            const result = await this.step({ op: 'fast', sound: this.soundEnabled })
+            const result = await this.fastStep()
             if (!this.running || generation !== this.runGeneration) return
             const now = performance.now()
             let nextAt: number | undefined
@@ -191,8 +196,8 @@ export class Playback {
         if (!this.running || generation !== this.runGeneration) return
         const started = performance.now(), soundVersion = this.soundVersion
         try {
-          const result = await this.step(fast ? { op: 'fast', clockHz, sound: this.soundEnabled }
-            : { op: 'step', edges: batch, sound: this.soundEnabled })
+          const result = fast ? await this.fastStep(clockHz)
+            : await this.step({ op: 'step', edges: batch, sound: this.soundEnabled })
           if (!this.running || generation !== this.runGeneration) return
           if (result.audio && soundVersion === this.soundVersion) {
             if (rate >= AUDIO_SAMPLE_RATE) this.audio.play(result.audio)

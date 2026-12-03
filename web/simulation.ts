@@ -10,7 +10,7 @@ export type Operation =
   | ({ op: 'load' | 'edit'; circuit: Netlist } & BoardSetup)
   | { op: 'input'; node: string | string[]; value: string; quiet?: boolean }
   | { op: 'observe'; observers: NonNullable<BoardSetup['observers']> }
-  | { op: 'fast'; sound?: boolean; clockHz?: number }
+  | { op: 'fast'; sound?: boolean; clockHz?: number; liveSignals?: boolean }
   | { op: 'sync' }
   | { op: 'step'; edges?: number; sound?: boolean }
 export type Request = { id: number } & (

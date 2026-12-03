@@ -16,6 +16,9 @@ const yieldWorker = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
 const SLICE_MS = 8
 const TRACE_INTERVAL_MS = 100
 let nextTraceAt = 0
+const SIGNAL_INTERVAL_MS = 1000 / 30
+let nextSignalsAt = 0
+let edgeParitySinceSnapshot = 0
 const WORK_UNITS = 8192
 const audioMethods = { fast: 'run_to_output', timed: 'run_timed_edges', resampled: 'run_clocked_edges' } as const
 type AudioCapture = keyof typeof audioMethods | undefined
@@ -55,8 +58,12 @@ async function handle(request: Request): Promise<WorkerResult> {
   const fast = request.op === 'fast'
   const clockHz = fast ? request.clockHz : undefined
   if (clockHz !== undefined) checkClockHz(clockHz)
-  const edges = fast ? (clockHz === undefined ? MAX_FAST_EDGES : fastClockBatch(clockHz))
+  const liveSnapshot = fast && request.liveSignals && performance.now() >= nextSignalsAt
+  let edges = fast ? (clockHz === undefined ? MAX_FAST_EDGES : fastClockBatch(clockHz))
     : request.op === 'step' ? (request.edges === undefined ? 1 : request.edges) : 0
+  // Fixed batches can repeatedly land on the same clock phase. On a display
+  // sample, finish one edge earlier if that exposes the opposite phase.
+  if (liveSnapshot && clockHz !== undefined && edges > 1 && (edgeParitySinceSnapshot + edges) % 2 === 0) edges--
   if (request.op === 'step' && (!Number.isInteger(edges) || edges < 1 || edges > MAX_STEP_EDGES))
     throw Error(`Clock edges must be an integer from 1 to ${MAX_STEP_EDGES}.`)
   if (!engine) await init()
@@ -115,7 +122,11 @@ async function handle(request: Request): Promise<WorkerResult> {
     }
     const quiet = (fast || (request.op === 'input' && request.quiet)) &&
       !result.stopReason && result.status === 'stable'
-    const changesJson = quiet ? '{}' : sim.take_changes()
+    const publishSignals = !quiet || liveSnapshot
+    const changesJson = publishSignals ? sim.take_changes() : '{}'
+    edgeParitySinceSnapshot = publishSignals ? 0 : (edgeParitySinceSnapshot + result.edgesAdvanced) % 2
+    if (liveSnapshot) nextSignalsAt = finish + SIGNAL_INTERVAL_MS
+    else if (!quiet || (fast && !request.liveSignals)) nextSignalsAt = 0
     const frame = observers.display ? sim.take_frame() : undefined
     const audio = capture === 'fast' ? sim.take_audio() : capture ? sim.take_edge_audio() : undefined
     // Rust continuously records into a 256-transaction ring, including during

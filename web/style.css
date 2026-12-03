@@ -674,6 +674,8 @@ kbd {
   position: absolute;
   left: 18px;
   bottom: 16px;
+  max-width: calc(100% - 36px);
+  flex-wrap: wrap;
   font: 500 11px var(--mono);
   color: #4a5b4f;
 }
@@ -694,7 +696,10 @@ kbd {
   background: var(--line);
   margin: 0 3px;
 }
-.pin-width-option {
+.canvas-view-options {
+  display: flex;
+}
+.canvas-view-options label {
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -706,7 +711,7 @@ kbd {
   white-space: nowrap;
   font-family: Geist, system-ui, sans-serif;
 }
-.pin-width-option input {
+.canvas-view-options input {
   margin: 0;
   accent-color: #147663;
   cursor: pointer;
@@ -1244,6 +1249,7 @@ dialog h2 {
   .zoom-panel {
     left: 10px;
     bottom: 10px;
+    max-width: calc(100% - 20px);
   }
   .wasm-label,
   footer > i,

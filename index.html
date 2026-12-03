@@ -207,10 +207,16 @@
           ><button id="fit" aria-label="Fit circuit" title="Fit circuit (F)">
             <i data-icon="fit"></i>
           </button>
-          <label class="pin-width-option" title="Show the bit width of every input and output pin">
-            <input id="show-pin-widths" type="checkbox" aria-label="Show pin bit widths" checked />
-            Pin bit widths
-          </label>
+          <div class="canvas-view-options">
+            <label title="Show the bit width of every input and output pin">
+              <input id="show-pin-widths" type="checkbox" aria-label="Show pin bit widths" checked />
+              Pin bit widths
+            </label>
+            <label id="fast-live-option" title="Update the circuit and signal monitor while Fast is running" hidden>
+              <input id="fast-live-signals" type="checkbox" />
+              Live signals
+            </label>
+          </div>
         </div>
         </section>
       </div>

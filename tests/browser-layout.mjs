@@ -18,6 +18,19 @@ await withBrowser(async (page, _version, origin) => {
   assert.equal(await page.getByRole('button', { name: 'Select tool', pressed: true }).count(), 1);
   for (const tool of ['Wire tool', 'Pan tool'])
     assert.equal(await page.getByRole('button', { name: tool, pressed: false }).count(), 1);
+  const liveSignals = page.getByRole('checkbox', { name: 'Live signals', exact: true });
+  await el('#speed').selectOption('fast');
+  await liveSignals.waitFor({ timeout: 2000 });
+  assert(!await liveSignals.isChecked(), 'live Fast display starts off in a fresh browser');
+  await liveSignals.focus();
+  await page.keyboard.press('Space');
+  assert(await liveSignals.isChecked());
+  await page.reload();
+  await el('#speed').selectOption('fast');
+  assert(await liveSignals.isChecked(), 'the live display preference survives a reload');
+  await liveSignals.uncheck();
+  await el('#speed').selectOption('2');
+  assert(await liveSignals.isHidden());
   async function open(circuit) {
     await uploadCircuit(circuit, 'layout.logic.json');
     await el('#project-title').filter({ hasText: circuit.name }).waitFor();
@@ -131,7 +144,9 @@ await withBrowser(async (page, _version, origin) => {
       'The circuit title and toolbars must fit without horizontal page scrolling');
     for (const selector of ['#examples', '#rename', '#speed', '#step', '#run']) await inViewport(selector);
     await el('#speed').selectOption('fast');
-    for (const selector of ['#fast-clock-hz', '#rename', '#step', '#run']) await inViewport(selector);
+    for (const selector of ['#fast-clock-hz', '#fast-live-signals', '#rename', '#step', '#run']) await inViewport(selector);
+    await liveSignals.check();
+    await liveSignals.uncheck();
     const clockIsReachable = await el('#fast-clock-hz').evaluate(field => {
       const box = field.getBoundingClientRect();
       return document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2) === field;
