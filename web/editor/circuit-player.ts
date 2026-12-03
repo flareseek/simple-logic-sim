@@ -24,10 +24,10 @@ export function openCircuitPlayer(board: CircuitDocument) {
   const held = new Set<string>()
   ctx.clearRect(0, 0, 256, 240)
   function send(req: PlayerRequest) { worker?.postMessage(req) }
-  function refresh() {
+  // Replacing a pressed button's text between pointerdown and pointerup can
+  // cancel its click in WebKit. Only the frame counter changes during playback.
+  function refreshStatus() {
     status.textContent = (paused ? 'Paused' : 'Running') + ' · Frame ' + frames
-    pause.textContent = paused ? 'Resume' : 'Pause'
-    speaker.textContent = sound ? 'Mute sound' : 'Enable sound'
   }
   const release = () => {
     held.clear()
@@ -74,20 +74,22 @@ export function openCircuitPlayer(board: CircuitDocument) {
     paused = !paused
     send({ op: 'pause', paused })
     audio.clear()
-    refresh()
+    pause.textContent = paused ? 'Resume' : 'Pause'
+    refreshStatus()
     canvas.focus()
   }
   speaker.onclick = async () => {
     sound = !sound
+    speaker.textContent = sound ? 'Mute sound' : 'Enable sound'
     try {
       if (sound) await audio.enable()
       else audio.disable()
       if (!active) return
       send({ op: 'sound', enabled: sound })
-      refresh()
     } catch (error) {
+      if (!active) return
       sound = false
-      refresh()
+      speaker.textContent = 'Enable sound'
       status.textContent = error instanceof Error ? error.message : String(error)
     }
     canvas.focus()
@@ -110,14 +112,14 @@ export function openCircuitPlayer(board: CircuitDocument) {
       if (data.ready) {
         ready = true
         pause.disabled = speaker.disabled = false
-        refresh()
+        refreshStatus()
       }
       if (data.audio?.length && sound && !paused) audio.play(data.audio)
       if (data.frame) {
         image.data.set(data.frame)
         ctx.putImageData(image, 0, 0)
         frames = data.frames!
-        refresh()
+        refreshStatus()
       }
     }
     send({ op: 'open', circuit, io: observerBindings(board.runtime, sources),

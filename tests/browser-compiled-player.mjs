@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { webkit } from 'playwright-core'
 import { withBrowser } from './browser-session.mjs'
 import { workbench } from './workbench.mjs'
 
@@ -35,9 +36,26 @@ await withBrowser(async (page, _version, origin) => {
   await firstPixel(128)
   await page.keyboard.up('ArrowRight')
   await firstPixel(0)
-  await page.locator('#player-sound').click()
-  await page.locator('#player-sound').filter({hasText:'Mute sound'}).waitFor()
-  await page.locator('#player-pause').click()
+  const status = page.locator('#player-status')
+  async function pressAcrossFrame(button) {
+    await button.scrollIntoViewIfNeeded()
+    const box = await button.boundingBox()
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+    await page.mouse.down()
+    const label = await button.evaluateHandle(el => el.firstChild)
+    const frame = await status.textContent()
+    await page.waitForFunction(before => document.querySelector('#player-status').textContent !== before, frame)
+    const stillAttached = await label.evaluate(node => node.isConnected)
+    await page.mouse.up()
+    await label.dispose()
+    assert(stillAttached, 'a video frame must preserve the button text being pressed')
+  }
+  const sound = page.locator('#player-sound')
+  for (const next of ['Mute sound', 'Enable sound', 'Mute sound']) {
+    await pressAcrossFrame(sound)
+    await sound.filter({hasText:next}).waitFor()
+  }
+  await pressAcrossFrame(page.locator('#player-pause'))
   await page.locator('#player-status').filter({hasText:/Paused/}).waitFor()
   await page.locator('#player-pause').click()
   await page.locator('#player-status').filter({hasText:/Running/}).waitFor()
@@ -57,4 +75,4 @@ await withBrowser(async (page, _version, origin) => {
   assert.ok(await page.locator('#player-pause').isDisabled())
   await page.locator('#player-close').click()
   console.log('Compiled player verified display pixels, keyboard, sound control, pause, editor isolation and derived-clock diagnostics.')
-})
+}, { engine: process.argv.includes('--webkit') ? webkit : undefined })
