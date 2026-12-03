@@ -7,7 +7,7 @@ PPU(Picture Processing Unit)는 매 클럭마다 화면의 다음 위치로 이�
 1. 저장소 루트의 터미널에서 아래 명령을 실행한다. 마지막 인자는 생성할 파일 경로다.
 2. Logicbench의 **Open**으로 생성된 `ppu.logic.json`을 연다. CPU가 없는 단독 실습판이므로 `cpuTick`, `reg`, `cpuRead`, `cpuWrite`, `dataIn`, `chrData`, `dmaWrite`, `dmaData`를 직접 바꿀 수 있다.
 3. **Select**에서 `timing`을 더블클릭한다. `horizontal-dot`과 `vertical-line`이 0인지 신호 모니터에서 확인한다. 클럭이 0일 때 **Step**을 한 번 누르면 상승 에지가 되어 dot가 1이 된다. 한 번 더 누르면 하강 에지가 되고 dot는 1을 유지한다. 실습에서 **한 사이클**은 이렇게 두 번 누르는 동작이다.
-4. 완성 보드에서는 `ppu`를 열고 같은 신호를 찾을 수 있다. PPU의 하위 시트는 `timing`(좌표), `background → scroll`(주소), `background`(배경), `sprites → slot-0`(스프라이트 한 칸)이다.
+4. 완성 보드에서는 `ppu`를 열고 같은 신호를 찾을 수 있다. PPU의 하위 시트는 `timing`(좌표), `background → scroll`(주소), `background`(배경), `sprites → slot-0`(스프라이트 한 칸), `palette`(색 합성)다. 각 시트의 위쪽에는 입력 핀, 아래쪽에는 출력 핀이 모여 있다.
 
 ```sh
 node scripts/nes/build.mjs ppu ppu.logic.json
@@ -73,7 +73,7 @@ CPU 버스에서 PPU를 선택하면 주소의 아래 3비트가 `reg`로 온다
 ## 7. 프레임 경계와 색 확인하기
 
 1. line 241, dot 0에서 수직 공백 플래그를 세운다. PPUCTRL bit 7이 1이면 `nmi`가 올라가 CPU에 알린다. CPU가 `$2002`를 읽으면 읽기 전 상태를 받아가고 그 에지에서 공백 플래그가 내려간다. 준비 줄의 시작에서는 공백과 sprite zero hit 등의 플래그를 지운다.
-2. 32×6비트 `palette-RAM`의 출력은 0~63이다. `NTSC-RGB` ROM이 이를 24비트 색으로 바꿔 `rgb`로 보낸다. `$3F10`은 `$3F00`과 같은 칸을 사용한다. 배경·스프라이트가 모두 투명인 지점은 이 공통 배경색을 받는다.
+2. `palette` 시트를 연다. 32×6비트 `palette-RAM`의 출력은 0~63이다. `NTSC-RGB` ROM이 이를 24비트 색으로 바꿔 `rgb`로 보낸다. `$3F10`은 `$3F00`과 같은 칸을 사용한다. 배경·스프라이트가 모두 투명인 지점은 이 공통 배경색을 받는다.
 3. 아래 검증은 직접 만든 타일과 팔레트를 Rust 회로 엔진에 넣는다. (16, 3)~(23, 3)에는 스프라이트색, 양옆에는 배경색이 나와야 한다. 스크롤을 255로 바꾸면 x=1에서 두 번째 네임테이블의 첫 픽셀이 나온다. 터미널에 `PPU gate circuit verified`로 시작하는 한 줄을 확인한다.
 
 ```sh

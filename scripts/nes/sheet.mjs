@@ -7,21 +7,33 @@ export class Sheet {
     this.splitters = new Map()
     this.ids = new Set()
     this.serial = 0
+    this.column = 0
     this.row = 0
     this.rowHeight = 0
   }
 
   fresh(prefix) { return prefix + '-' + ++this.serial }
 
+  // Start a new visual band for the next stage of a part.
+  newRow() {
+    this.column = 0
+    this.row += this.rowHeight
+    this.rowHeight = 0
+  }
+
   node(id, kind, width, props = {}) {
     if (this.ids.has(id)) throw Error('Duplicate component on ' + this.doc.name + ': ' + id)
     this.ids.add(id)
-    const col = this.doc.nodes.length % 8
-    if (col === 0) { this.row += this.rowHeight; this.rowHeight = 0 }
-    const pins = kind === 'Joiner' || kind === 'Splitter' ? width :
+    if (this.column === 8) this.newRow()
+    const part = this.doc.parts?.find(p => kind === 'Subcircuit' && p.id === props.partId)?.circuit
+    const pins = part ? Math.max(...['Input', 'Output'].map(k => part.nodes.filter(n => n.kind === k).length)) :
+      kind === 'Joiner' || kind === 'Splitter' ? width :
       kind === 'Multiplexer' ? 2 ** (props.selectBits ?? 1) : props.inputCount ?? 4
-    this.rowHeight = Math.max(this.rowHeight, 96 + 24 * pins)
-    this.doc.nodes.push({ id, kind, label: id, width, x: 144 + col * 252, y: 144 + this.row + pins * 12, ...props })
+    // The canvas paints captions and pin values outside the body, particularly
+    // above and below arithmetic parts. Leave space for both adjacent symbols.
+    this.rowHeight = Math.max(this.rowHeight, 168 + 24 * pins)
+    this.doc.nodes.push({ id, kind, label: id, width, x: 144 + this.column++ * 384,
+      y: 144 + this.row + pins * 12, ...props })
     return { node: id, pin: 0, width }
   }
 

@@ -3,9 +3,14 @@ import { Sheet } from './sheet.mjs'
 
 export class PpuSheet extends Sheet {
   ports(entries) {
-    return Object.fromEntries(Object.entries(entries).map(([id, w]) => [id, this.input(id, w)]))
+    const inputs = Object.fromEntries(Object.entries(entries).map(([id, w]) => [id, this.input(id, w)]))
+    this.newRow()
+    return inputs
   }
-  outputs(entries) { for (const [id, s] of Object.entries(entries)) this.output(id, s) }
+  outputs(entries) {
+    this.newRow()
+    for (const [id, s] of Object.entries(entries)) this.output(id, s)
+  }
   and(...s) { return this.gate('AND', ...s) }
   or(...s) { return this.gate('OR', ...s) }
   not(s) { return this.gate('NOT', s) }

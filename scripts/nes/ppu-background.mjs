@@ -29,6 +29,7 @@ function scrollingCircuit() {
   const addrHalf = b.mux(firstAddr, newAddr, b.concat(b.slice(t, 0, 8), b.slice(data, 0, 6), b.constant(1, 0)))
   b.drive(t, b.mux(addrWrite, fromScroll, addrHalf), b.or(ctlWrite, scrollWrite, addrWrite))
 
+  b.newRow()
   const coarseYStep = b.and(lineStep, b.is(f.fine, 7)), lastRow = b.is(f.y, 29)
   const nextY = b.mux(lastRow, b.inc(f.y), b.constant(5, 0))
   const scrollV = b.concat(
@@ -62,6 +63,7 @@ export function backgroundCircuit() {
     tileStep: loadTile, lineStep: b.and(drawLine, b.is(dot, 255)), copyX: b.and(drawLine, b.is(dot, 256)),
     copyY: b.and(rendering, preRender, b.not(b.lt(dot, 279)), b.lt(dot, 304)),
   })
+  b.newRow()
   const attrAddr = b.concat(b.slice(v, 2, 3), b.slice(v, 7, 3), b.constant(4, 15), b.slice(v, 10))
   const attrPhase = b.is(phase, 1)
   // Vertical nametable mirroring keeps horizontal NT select (v bit 10).
@@ -77,6 +79,7 @@ export function backgroundCircuit() {
   const readBuffer = b.latch('PPUDATA-read-buffer', clk, b.mux(b.slice(v, 13), chrData, nt), dataRead)
   const low = b.latch('pattern-low', clk, chrData, b.and(shifting, b.is(phase, 2)))
   const high = b.latch('pattern-high', clk, chrData, b.and(shifting, b.is(phase, 3)))
+  b.newRow()
   const index = b.concat(b.not(fineX), b.constant(1, 1))
   function shifter(id, reload) {
     const r = b.reg(id, 16, clk)

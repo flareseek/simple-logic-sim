@@ -33,6 +33,36 @@ function timingCircuit() {
   return b.doc
 }
 
+// The output stage has its own sheet so both the video priority and CPU/DAC
+// paths can be inspected without following the fetch sequencers.
+function paletteCircuit() {
+  const b = new PpuSheet('PPU pixel mixer and palette')
+  const { clk, dot, mask, dataIn, dataWrite, backgroundColor, spriteSample, paletteAccess, cpuAddress } =
+    b.ports({ clk: 1, dot: 9, mask: 8, dataIn: 8, dataWrite: 1, backgroundColor: 4, spriteSample: 6,
+      paletteAccess: 1, cpuAddress: 5 })
+  const bgEnabled = b.slice(mask, 3), spritesEnabled = b.slice(mask, 4)
+  const left = b.lt(dot, 8)
+  const show = (pixel, enable, leftBit) => b.and(enable, b.or(b.not(left), b.slice(mask, leftBit)),
+    b.not(b.is(b.slice(pixel, 0, 2), 0)))
+  const bgOpaque = show(backgroundColor, bgEnabled, 1)
+  const spOpaque = show(spriteSample, spritesEnabled, 2)
+  const zeroOverlap = b.and(bgOpaque, spOpaque, b.slice(spriteSample, 5))
+  b.newRow()
+  const spriteWins = b.and(spOpaque, b.or(b.not(bgOpaque), b.not(b.slice(spriteSample, 4))))
+  const backgroundAddr = b.resize(b.mux(bgOpaque, b.constant(4, 0), backgroundColor), 5)
+  const spriteAddr = b.concat(b.slice(spriteSample, 0, 4), b.constant(1, 1))
+  const pal = b.mux(paletteAccess, b.mux(spriteWins, backgroundAddr, spriteAddr), cpuAddress)
+  // $3F10/$14/$18/$1C alias the corresponding background entries.
+  const palAddr = b.concat(b.slice(pal, 0, 4), b.and(b.slice(pal, 4), b.not(b.is(b.slice(pal, 0, 2), 0))))
+  const color = b.ram('palette-RAM', 6, palAddr, b.slice(dataIn, 0, 6), clk, b.and(dataWrite, paletteAccess))
+  const dac = b.node('NTSC-RGB', 'ROM', 24, { addressBits: 6, contents: Object.fromEntries(swatches
+    .map((rgb, i) => [i, rgb.toString(2).padStart(24, '0')]).filter(([, word]) => word.includes('1'))) })
+  const grayscale = b.mux(b.slice(mask, 0), color, b.and(color, b.constant(6, 0x30)))
+  b.wire(grayscale, dac)
+  b.outputs({ rgb: dac, cpuColor: grayscale, zeroOverlap })
+  return b.doc
+}
+
 export function ppuCircuit() {
   const b = new PpuSheet('2C02 picture processing unit')
   const { clk, cpuTick, reg, cpuRead, cpuWrite, dataIn, chrData, dmaWrite, dmaData } =
@@ -46,6 +76,7 @@ export function ppuCircuit() {
   const statusRead = b.and(read, b.is(reg, 2)), dataRead = b.and(read, b.is(reg, 7))
   const bgEnabled = b.slice(mask, 3), spritesEnabled = b.slice(mask, 4)
   const rendering = b.or(bgEnabled, spritesEnabled)
+  b.newRow()
   const timing = b.part('timing', 'timing', timingCircuit(), { clk, rendering })
   const { dot, line } = timing
   const shared = { clk, dot, line, rendering, ctrl, data: dataIn, chrData }
@@ -55,33 +86,20 @@ export function ppuCircuit() {
   const spriteFetch = b.and(b.is(b.slice(dot, 6, 3), 4), b.not(bg.cpuChr))
   const chrAddr = b.mux(spriteFetch, bg.chrAddr, sprites.chrAddr)
 
-  const left = b.lt(dot, 8)
-  const show = (pixel, enable, leftBit) => b.and(enable, b.or(b.not(left), b.slice(mask, leftBit)),
-    b.not(b.is(b.slice(pixel, 0, 2), 0)))
-  const bgOpaque = show(bg.color, bgEnabled, 1)
-  const spOpaque = show(sprites.sample, spritesEnabled, 2)
+  b.newRow()
+  const palette = b.part('palette', 'palette', paletteCircuit(), { clk, dot, mask, dataIn, dataWrite: wr[7],
+    backgroundColor: bg.color, spriteSample: sprites.sample, paletteAccess: bg.paletteAccess, cpuAddress: bg.paletteAddr })
   const hit = b.reg('sprite-zero-hit', 1, clk)
-  const overlap = b.and(timing.active, b.not(b.is(dot, 255)), bgOpaque, spOpaque, b.slice(sprites.sample, 5))
+  const overlap = b.and(timing.active, b.not(b.is(dot, 255)), palette.zeroOverlap)
   b.drive(hit, overlap, b.or(overlap, timing.clearFlags))
   const vblank = b.reg('vblank-flag', 1, clk)
   b.drive(vblank, b.and(timing.setVblank, b.not(statusRead)), b.or(timing.setVblank, timing.clearFlags, statusRead))
   const status = b.concat(b.slice(io, 0, 5), sprites.overflow, hit, vblank)
 
-  const spriteWins = b.and(spOpaque, b.or(b.not(bgOpaque), b.not(b.slice(sprites.sample, 4))))
-  const backgroundAddr = b.resize(b.mux(bgOpaque, b.constant(4, 0), bg.color), 5)
-  const spriteAddr = b.concat(b.slice(sprites.sample, 0, 4), b.constant(1, 1))
-  const pal = b.mux(bg.paletteAccess, b.mux(spriteWins, backgroundAddr, spriteAddr), bg.paletteAddr)
-  // $3F10/$14/$18/$1C alias the corresponding background entries.
-  const palAddr = b.concat(b.slice(pal, 0, 4), b.and(b.slice(pal, 4), b.not(b.is(b.slice(pal, 0, 2), 0))))
-  const color = b.ram('palette-RAM', 6, palAddr, b.slice(dataIn, 0, 6), clk, b.and(wr[7], bg.paletteAccess))
-  const dac = b.node('NTSC-RGB', 'ROM', 24, { addressBits: 6, contents: Object.fromEntries(swatches
-    .map((rgb, i) => [i, rgb.toString(2).padStart(24, '0')]).filter(([, word]) => word.includes('1'))) })
-  const grayscale = b.mux(b.slice(mask, 0), color, b.and(color, b.constant(6, 0x30)))
-  b.wire(grayscale, dac)
-  const paletteRead = b.concat(grayscale, b.slice(io, 6, 2))
+  const paletteRead = b.concat(palette.cpuColor, b.slice(io, 6, 2))
   const dataOut = b.choose(reg, [io, io, status, io, sprites.oamByte, io, io,
     b.mux(bg.paletteAccess, bg.readBuffer, paletteRead)])
-  b.outputs({ dataOut, chrAddr, rgb: dac, pixel: b.and(b.not(clk), timing.active), frame: timing.present,
+  b.outputs({ dataOut, chrAddr, rgb: palette.rgb, pixel: b.and(b.not(clk), timing.active), frame: timing.present,
     nmi: b.and(vblank, b.slice(ctrl, 7)) })
   return b.doc
 }

@@ -14,6 +14,7 @@ function spriteLane() {
   const valid = b.latch('valid', clk, enabled, fetchHigh)
   const zero = b.latch('is-OAM-zero', clk, spriteZero, fetchHigh)
   // Nine bits distinguish x < origin from x in the final 8 screen columns.
+  b.newRow()
   const distance = b.sub(dot, b.resize(origin, 9))
   const within = b.and(valid, b.lt(distance, 8))
   const column = b.slice(distance, 0, 3)
@@ -39,6 +40,7 @@ export function spritesCircuit() {
     b.ram('primary-OAM-' + name, 8, primaryIndex, oamBus, clk, b.and(write, b.is(byte, i))))
   const [y, tile, attr, x] = banks
   const oamByte = b.choose(byte, banks)
+  b.newRow()
   const scan = b.and(rendering, b.lt(line, 240), b.is(b.slice(dot, 6, 3), 1))
   const tall = b.slice(ctrl, 5)
   const dy = b.sub(line, b.resize(y, 9))
@@ -55,6 +57,7 @@ export function spritesCircuit() {
   b.drive(overflow, overflowNow, b.or(clearFlag, overflowNow))
 
   // Record layout, LSB first: row[4], tile[8], attributes[8], x[8], sprite zero.
+  b.newRow()
   const flipMask = b.mux(tall, b.constant(4, 7), b.constant(4, 15))
   const row = b.xor(b.slice(dy, 0, 4), b.mux(b.slice(attr, 7), b.constant(4, 0), flipMask))
   const entry = b.concat(row, tile, attr, x, b.is(primaryIndex, 0))
@@ -65,6 +68,7 @@ export function spritesCircuit() {
   const tile16 = b.concat(b.slice(record, 3), b.slice(patternTile, 1, 7))
   const bank = b.mux(tall, b.slice(ctrl, 3), b.slice(patternTile, 0))
   const chrAddr = b.concat(b.slice(record, 0, 3), b.slice(phase, 0), b.mux(tall, patternTile, tile16), bank)
+  b.newRow()
   const spriteDef = spriteLane()
   const shared = { clk, dot, chr: chrData, x: b.slice(record, 20, 8), attr: b.slice(record, 12, 8),
     spriteZero: b.slice(record, 28) }
