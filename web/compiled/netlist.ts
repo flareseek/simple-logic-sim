@@ -163,7 +163,10 @@ export function compileNetlist(circuit: EngineCircuit, watched: Endpoint[] = [],
   for (const n of circuit.nodes) {
     if (n.kind !== 'RAM' && n.kind !== 'Register' && n.kind !== 'Flip-Flop') continue
     const ram = n.kind === 'RAM'
-    if (input(n, ram ? 2 : 1) !== clock) throw Error('Storage must use the master clock directly at ' + n.id + '.')
+    // A buffer can simplify to the master clock but deliver its edge after other registers update.
+    const driver = inputs.get(n.id)?.[ram ? 2 : 1]
+    if (driver?.pin !== 0 || nodes.get(driver.node)?.kind !== 'Clock')
+      throw Error('Storage must use the master clock directly at ' + n.id + '.')
     if (!ram && input(n, n.kind === 'Register' ? 3 : 2, 0).constant !== 0)
       throw Error('Asynchronous clears require the workbench Run mode.')
     if (ram) {

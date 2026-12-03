@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { compileNetlist } from '../web/compiled/netlist.ts'
+import { prepareDocument } from '../web/model.ts'
 
 const pin = (node, pin = 0) => ({ node, pin })
 const wire = (source, target, input = 0) => ({ from: pin(source), to: pin(target, input) })
@@ -42,6 +43,47 @@ test('unsupported clocks, feedback and unknowns are reported explicitly', () => 
   net.wires[1] = wire('counter','sum',1)
   net.nodes[1].value = '0000000X'
   assert.throws(() => compileNetlist(net), /binary/i)
+})
+
+for (const kind of ['Register', 'Flip-Flop', 'RAM']) {
+  test(kind + ' rejects a buffered or folded gate on its clock input', () => {
+    const ram = kind === 'RAM'
+    const clockPin = ram ? 2 : 1
+    const net = {
+      nodes: [
+        { id:'clock', kind:'Clock', width:1 }, { id:'one', kind:'Input', width:1, value:'1' },
+        { id:'source', kind:'Register', width:1 }, { id:'buffer', kind:'Buffer', width:1 },
+        { id:'both', kind:'AND', width:1 }, { id:'target', kind, width:1, ...(ram && {addressBits:1}) },
+      ],
+      wires: [wire('one','source'), wire('clock','source',1), wire('clock','buffer'),
+        wire('clock','both'), wire('clock','both',1), wire('source','target',ram ? 1 : 0),
+        ...(ram ? [wire('one','target'), wire('one','target',3)] : []), wire('clock','target',clockPin)],
+    }
+    const machine = compileNetlist(net,[pin('target')])
+    machine.step(1)
+    assert.equal(machine.read(0),0)
+    machine.step(1)
+    assert.equal(machine.read(0),1)
+    for (const gate of ['buffer','both']) {
+      net.wires[net.wires.length - 1] = wire(gate,'target',clockPin)
+      assert.throws(() => compileNetlist(net), /master clock.*target/, gate)
+    }
+  })
+}
+
+test('a clock wired through a tunnel and a custom part port remains directly connected', () => {
+  const node = (id, kind, extra = {}) => ({ id, label:id, kind, width:1, x:0, y:0, ...extra })
+  const link = (source, target, input = 0) => ({ ...wire(source,target,input), points:[] })
+  const cell = { version:1, name:'Cell', nodes:[node('tick','Input',{value:'0'}), node('ready','Switch',{value:'1'}),
+    node('reg','Register'), node('out','Output')], wires:[link('tick','reg',1), link('ready','reg'), link('reg','out')] }
+  const doc = { version:1, name:'Board', parts:[{ id:'cell', circuit:cell }], nodes:[
+    node('master','Clock'), node('send','Tunnel',{label:'wire'}), node('receive','Tunnel',{label:'wire'}),
+    node('chip','Subcircuit',{partId:'cell'}), node('value','Output'),
+  ], wires:[link('master','send'), link('receive','chip'), link('chip','value')] }
+  const { circuit } = prepareDocument(doc)
+  const machine = compileNetlist(circuit,[pin('value')])
+  machine.stepEdges(1)
+  assert.equal(machine.read(0),1)
 })
 
 test('RAM stages address and data before commit, including aliases read by a second register', () => {

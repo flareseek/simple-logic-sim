@@ -161,6 +161,15 @@ await withBrowser(async page => {
       await send({ op: 'observe', observers: bindings })
       await fast()
       await send({ op: 'sync' })
+
+      // The RAM now sees the counter's new value on a delayed clock, even
+      // though a buffer has the same settled logic level as its input.
+      circuit.nodes.push(node('delayed', 'Buffer'))
+      circuit.wires.find(w => w.to.node === 'ram' && w.to.pin === 2).from = pin('delayed')
+      circuit.wires.push(wire('clock', 'delayed'))
+      await send({ op: 'edit', circuit, observers: bindings, liveInput })
+      const delayed = await send({ op: 'fast', clockHz: 100_000, liveSignals: true })
+      check(delayed.evaluated > 0 && delayed.edgesAdvanced > 0, 'buffered storage clock needs propagation')
     } finally { reference?.free() }
   })
 })

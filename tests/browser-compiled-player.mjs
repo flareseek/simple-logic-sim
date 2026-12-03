@@ -71,7 +71,9 @@ await withBrowser(async (page, _version, origin) => {
   await page.locator('#edge-count').filter({hasText:'Edge 1'}).waitFor()
   // Replacing the clock wire with a derived clock stays supported by the
   // detailed simulator; the binary player diagnoses the incompatible pin.
-  doc.wires[3] = {from:pin('bits'),to:pin('counter',1),points:[]}
+  part('buffered','Buffer',1)
+  wire('dot','buffered')
+  doc.wires[3] = {from:pin('buffered'),to:pin('counter',1),points:[]}
   doc.name = 'Derived clock'
   await workbench(page).uploadCircuit(doc,'derived.logic.json')
   await page.locator('#project-title').filter({hasText:'Derived clock'}).waitFor()
