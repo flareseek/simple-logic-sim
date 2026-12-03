@@ -8,6 +8,19 @@ export type PlayerReply = { ready?: boolean; frame?: Uint8Array; frames?: number
 
 let machine: ReturnType<typeof compileNetlist>, controller: string | undefined, clockHz: number | undefined
 let timer: ReturnType<typeof setTimeout>, paused = true, sound = false, target = 0, batch = 2048
+// An overdue slice still yields to input and Pause. Nested zero-delay timers
+// can add several milliseconds to every slice while a game is catching up.
+const wake = new MessageChannel()
+let wakePending = false
+function queueRun() {
+  if (wakePending) return
+  wakePending = true
+  wake.port2.postMessage(null)
+}
+wake.port1.onmessage = () => {
+  wakePending = false
+  run()
+}
 function fail(error: unknown) {
   paused = true
   clearTimeout(timer)
@@ -36,7 +49,8 @@ function run() {
     }
     const interval = clockHz ? cycles * 1000 / clockHz : frame ? 1000 / 60 : 0
     target = Math.max(now - 8, target + interval)
-    timer = setTimeout(run, Math.max(0, target - now))
+    if (target > now) timer = setTimeout(run, target - now)
+    else queueRun()
   } catch (error) { fail(error) }
 }
 self.onmessage = ({ data }: MessageEvent<PlayerRequest>) => {
@@ -48,8 +62,9 @@ self.onmessage = ({ data }: MessageEvent<PlayerRequest>) => {
       paused = data.paused
       clearTimeout(timer)
       target = performance.now()
-      if (!paused) run()
+      if (!paused) queueRun()
     } else {
+      clearTimeout(timer)
       controller = data.controller
       clockHz = data.clockHz
       const { display, audio } = data.io
@@ -57,7 +72,7 @@ self.onmessage = ({ data }: MessageEvent<PlayerRequest>) => {
       self.postMessage({ ready: true } satisfies PlayerReply)
       paused = false
       target = performance.now()
-      run()
+      queueRun()
     }
   } catch (error) { fail(error) }
 }

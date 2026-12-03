@@ -56,9 +56,14 @@ await withBrowser(async (page, _version, origin) => {
     await sound.filter({hasText:next}).waitFor()
   }
   await pressAcrossFrame(page.locator('#player-pause'))
-  await page.locator('#player-status').filter({hasText:/Paused/}).waitFor()
+  await status.filter({hasText:/Paused/}).waitFor()
   await page.locator('#player-pause').click()
-  await page.locator('#player-status').filter({hasText:/Running/}).waitFor()
+  await status.filter({hasText:/Running/}).waitFor()
+  // An in-flight frame from before Pause cannot contain this new pad input.
+  await page.keyboard.down('ArrowLeft')
+  await firstPixel(64)
+  await page.keyboard.up('ArrowLeft')
+  await firstPixel(0)
   await page.keyboard.press('Escape')
   await page.locator('#circuit-player').waitFor({state:'hidden'})
   assert.equal(await page.locator('#edge-count').textContent(),'Edge 0')

@@ -5,6 +5,7 @@ import { observerBindings } from '../model/runtime'
 import { AudioOutput } from './audio-output'
 import { controllerKeyHint } from './controller-key-editor'
 import { el } from './dom'
+import { paintFrame } from './runtime-display'
 import type { PlayerReply, PlayerRequest } from '../compiled/worker'
 
 /** An independent session always boots the current schematic and memory images. */
@@ -14,7 +15,6 @@ export function openCircuitPlayer(board: CircuitDocument) {
   const dialog = el<HTMLDialogElement>('circuit-player')
   const canvas = el<HTMLCanvasElement>('player-screen')
   const ctx = canvas.getContext('2d')!
-  const image = ctx.createImageData(256, 240)
   const keys = board.runtime.controllerKeys ?? defaultControllerKeys
   const status = el('player-status'), help = el('player-controller')
   const pause = el<HTMLButtonElement>('player-pause'), speaker = el<HTMLButtonElement>('player-sound')
@@ -116,8 +116,7 @@ export function openCircuitPlayer(board: CircuitDocument) {
       }
       if (data.audio?.length && sound && !paused) audio.play(data.audio)
       if (data.frame) {
-        image.data.set(data.frame)
-        ctx.putImageData(image, 0, 0)
+        paintFrame(ctx, data.frame)
         frames = data.frames!
         refreshStatus()
       }

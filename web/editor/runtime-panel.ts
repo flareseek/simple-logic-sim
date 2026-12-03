@@ -6,6 +6,7 @@ import { runtimePins, type RuntimeBindings, type RuntimePin } from '../model/run
 import type { Result } from '../simulation'
 import { ControllerKeyEditor, controllerKeyHint } from './controller-key-editor'
 import { el } from './dom'
+import { paintFrame } from './runtime-display'
 
 function busValue(bits: string) {
   return /^[01]+$/.test(bits)
@@ -20,7 +21,6 @@ export class RuntimePanel {
   private bindings: RuntimeBindings = {}
   private dialog: HTMLDialogElement
   private canvas: HTMLCanvasElement
-  private pixels?: ImageData
   private keyEditor: ControllerKeyEditor
   private keyGroups?: typeof defaultControllerKeys
   private keyMasks = new Map<string, number>()
@@ -111,10 +111,7 @@ export class RuntimePanel {
 
   accept(result: Result) {
     if (this.bindings.display && result.frame?.length === this.canvas.width * this.canvas.height * 4) {
-      const context = this.canvas.getContext('2d')!
-      this.pixels ??= context.createImageData(this.canvas.width, this.canvas.height)
-      this.pixels.data.set(result.frame)
-      context.putImageData(this.pixels, 0, 0)
+      paintFrame(this.canvas.getContext('2d')!, result.frame)
     }
     if (this.bindings.bus && result.trace?.length) {
       this.transactions = this.transactions.concat(result.trace).slice(-256)

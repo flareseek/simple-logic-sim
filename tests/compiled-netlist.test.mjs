@@ -95,6 +95,21 @@ test('live input edges settle before the next rising master clock', () => {
   assert.deepEqual([...machine.takeFrame().slice(0,3)], [0,0x010101,0])
 })
 
+test('RGBA export preserves each RGB24 channel and fills a short raster with opaque black', () => {
+  const net = counter()
+  net.nodes.push({id:'rgb',kind:'Input',width:24,value:(0x178ae3).toString(2).padStart(24,'0')},
+    {id:'frame',kind:'Input',width:1,value:'0'})
+  const machine = compileNetlist(net, [], ['frame'], {
+    display: {pixel:pin('rgb'), strobe:pin('clock'), frame:pin('frame')},
+  })
+  machine.step(1)
+  machine.setInput('frame',1)
+  const rgba = machine.takeFrameRgba()
+  assert.equal(rgba.length, 256 * 240 * 4)
+  assert.deepEqual([...rgba.subarray(0,8)], [0x17,0x8a,0xe3,255,0,0,0,255])
+  assert.equal(machine.takeFrameRgba(), undefined)
+})
+
 test('a fixed clock samples the held speaker level at 48 kHz', () => {
   const net = counter()
   const machine = compileNetlist(net,[],[],{clockHz:24000,audio:{clock:pin('clock'),sample:pin('counter')}})
@@ -197,4 +212,30 @@ test('frame-limited edge runs stop at the publishing phase and continue from the
   assert.deepEqual(m.readAll(),[1,8])
   m.stepEdges(1)
   assert.deepEqual(m.readAll(),[0,8])
+})
+
+test('register and RAM enables see the previous register even if it is written first', () => {
+  const net = {
+    nodes: [
+      {id:'clock',kind:'Clock',width:1}, {id:'switch',kind:'Input',width:1,value:'0'},
+      {id:'gate',kind:'Register',width:1}, {id:'data',kind:'Input',width:32,value:'1'.repeat(32)},
+      {id:'latched',kind:'Register',width:32}, {id:'ram',kind:'RAM',width:32,addressBits:1},
+    ],
+    wires: [wire('switch','gate'),wire('clock','gate',1),wire('data','latched'),
+      wire('clock','latched',1),wire('gate','latched',2),wire('gate','ram'),
+      wire('data','ram',1),wire('clock','ram',2),wire('gate','ram',3)],
+  }
+  const m = compileNetlist(net,[pin('gate'),pin('latched')],['switch','data'])
+  m.setInput('switch',1)
+  m.step(1)
+  assert.deepEqual(m.readAll(),[1,0])
+  assert.equal(m.readMemory('ram',1),0)
+  m.setInput('switch',0)
+  m.step(1)
+  assert.deepEqual(m.readAll(),[0,0xffffffff])
+  assert.equal(m.readMemory('ram',1),0xffffffff)
+  m.setInput('data',0)
+  m.step(1)
+  assert.deepEqual(m.readAll(),[0,0xffffffff])
+  assert.equal(m.readMemory('ram',0),0)
 })

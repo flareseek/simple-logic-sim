@@ -15,7 +15,12 @@ class Block {
   seen = new Map<number, string>()
   parent?: Block
   owners: Map<number, Block>
-  constructor(parent?: Block) { this.parent = parent; this.owners = parent?.owners ?? new Map() }
+  private readonly registerPrefix: string
+  constructor(parent?: Block, registerPrefix = parent?.registerPrefix ?? 'r') {
+    this.parent = parent
+    this.owners = parent?.owners ?? new Map()
+    this.registerPrefix = registerPrefix
+  }
   // Schedule shared logic at the lowest branch that dominates all its uses.
   // Deep cones such as a memory read bus would otherwise be cloned inside
   // every register write that happens to select it.
@@ -36,7 +41,8 @@ class Block {
   value(e: Expr, phase = '0'): string {
     if (e.constant !== undefined) return String(e.constant)
     if (e.op === 'clock') return phase
-    if (e.op === 'input' || e.op === 'reg') return operation(e.op, [], e.param)
+    if (e.op === 'reg') return this.registerPrefix + e.param
+    if (e.op === 'input') return operation(e.op, [], e.param)
     const owner = this.owners.get(e.id)
     if (owner && owner !== this) return owner.value(e, phase)
     const prior = this.get(e.id)
@@ -91,7 +97,7 @@ function emitUpdates(block: Block, group: Group) {
     if ('addr' in write) {
       block.lines.push('a' + write.memory + '=' + block.value(write.addr))
       block.lines.push('d' + write.memory + '=' + block.value(write.data))
-    } else block.lines.push('q' + write.reg + '=' + block.value(write.data))
+    } else block.lines.push('r' + write.reg + '=' + block.value(write.data))
   }
   for (const [guard, child] of group.branches) {
     if (guard.constant === 0) continue
@@ -178,7 +184,10 @@ export function emitMachine(memories: (Uint8Array | Uint16Array | Uint32Array)[]
       'if(setup)' + observe('high', true) + 'else' + observe('high', false, false), saveBaseline].join('\n')) as
     (m: typeof memories, i: number[], s: Uint32Array, p: typeof capture, sound: boolean, setup: boolean) => void
 
-  const updates = new Block()
+  // All storage samples the state before the rising edge. Snapshot registers
+  // once so a disabled register avoids a write on every simulated cycle.
+  const updates = new Block(undefined, 'old')
+  const ramWrites = writes.filter(w => 'addr' in w)
   const groups = organize(writes)
   schedule(updates, groups)
   emitUpdates(updates, groups)
@@ -189,9 +198,10 @@ export function emitMachine(memories: (Uint8Array | Uint16Array | Uint32Array)[]
     // Keep the control loop small. Browser optimizers otherwise carry the integer
     // relationships of an entire CPU, PPU and bus through every loop backedge.
     'function updateStorage(){',
-    ...writes.map(w => 'addr' in w ? 'let a' + w.memory + '=-1,d' + w.memory + '=0' : 'let q' + w.reg + '=r' + w.reg),
+    ...Array.from(regs, (_, i) => 'const old' + i + '=r' + i),
+    ...ramWrites.map(w => 'let a' + w.memory + '=-1,d' + w.memory + '=0'),
     ...updates.lines,
-    ...writes.map(w => 'addr' in w ? 'if(a' + w.memory + '>=0)m' + w.memory + '[a' + w.memory + ']=d' + w.memory : 'r' + w.reg + '=q' + w.reg),
+    ...ramWrites.map(w => 'if(a' + w.memory + '>=0)m' + w.memory + '[a' + w.memory + ']=d' + w.memory),
     // A player cycle ends in its starting phase. Workbench batches can stop on either edge.
     '}', 'function sampleEdge(level)' + observe('level', false),
     'while(edge<end){if(!high)updateStorage();high=!high;edge++;sampleEdge(Number(high))',
@@ -282,15 +292,17 @@ export function emitMachine(memories: (Uint8Array | Uint16Array | Uint32Array)[]
     takeFrameRgba() {
       if (!capture.dirty) return
       capture.dirty = false
-      const bytes = new Uint8Array(4 * capture.shown.length)
-      for (let i = 0; i < capture.shown.length; i++) {
-        const color = capture.shown[i], offset = 4 * i
-        bytes[offset] = color >>> 16
-        bytes[offset + 1] = color >>> 8
-        bytes[offset + 2] = color
-        bytes[offset + 3] = 255
+      const colors = capture.shown
+      const rgba = new Uint32Array(colors.length)
+      if (littleEndian) {
+        for (let i = 0; i < colors.length; i++) {
+          const rgb = colors[i]
+          rgba[i] = 0xff000000 | ((rgb & 0xff) << 16) | (rgb & 0xff00) | (rgb >>> 16)
+        }
+      } else {
+        for (let i = 0; i < colors.length; i++) rgba[i] = (colors[i] << 8) | 0xff
       }
-      return bytes
+      return new Uint8Array(rgba.buffer)
     },
     takeAudio() {
       const samples = Uint8Array.from(capture.pcm)
@@ -299,3 +311,5 @@ export function emitMachine(memories: (Uint8Array | Uint16Array | Uint32Array)[]
     },
   }
 }
+
+const littleEndian = new Uint8Array(Uint32Array.of(1).buffer)[0] === 1

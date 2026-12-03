@@ -170,6 +170,17 @@ Run `npm run bench:runtime` to measure the built-in Raster & controller circuit 
 
 On an Apple M3 Pro with Chrome 149.0.7827.55, one run produced 11.10 frames per second, a median interval of 89.75 ms and 1,455,547 simulated edges per second. This circuit exercises raster timing, a palette ROM and a divide-by-three enable. Measuring a complete NES requires a circuit with its CPU, PPU and cartridge logic.
 
+### NES cartridge playback
+
+On an Apple M3 Pro, the NES · NROM board ran a local Super Mario Bros. (World) cartridge at its configured 5,369,318 Hz. The table compares release builds against `382e2d9`. Each run started a fresh **Play from reset** worker, pressed Start on the title screen, and timed 100 frames from the first World 1-1 playfield with sound off. Each browser ran the two builds in before–after–after–before order. The rates count frames received from the worker.
+
+| Browser | Before (frames/s) | After (frames/s) |
+| --- | ---: | ---: |
+| Google Chrome 158, headless | 29.8 | 59.5 |
+| Safari 26.6.2 | 23.8 | 48.1 |
+
+In a separate Chrome 158 editor test with live signals and sound enabled, the Runtime I/O canvas received 48.1 → 59.6 frames/s. The measurement used two fresh profiles per build and a 3.5-second sample in World 1-1. The cartridge regression also checks the title, CPU signals, bus trace, controller input and audio. [Cartridge test](../tests/browser-nes-cartridge.mjs)
+
 ## Editing reusable circuits
 
 The following medians compare the editor model and canvas layout with `1f6a46a` on an Apple M3 Pro running Node 24.19. Each timing covers the operation named in the table.
