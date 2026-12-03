@@ -2,6 +2,8 @@
 
 Logicbench는 브라우저에서 디지털 회로를 그리고 실행하는 편집기다. TypeScript 편집기는 사용자가 저장할 회로 문서와 화면을 관리한다. Rust 엔진은 Web Worker 안에서 WebAssembly로 실행되며 신호, 클록, 메모리의 현재 값을 관리한다. 두 쪽이 공유하는 단위는 부품 ID와 핀 번호다.
 
+**Runtime I/O → Play from reset**은 화면을 연결한 동기식 이진 회로를 별도 Worker에서 실행한다. 같은 평탄화된 배선과 ROM 초기값으로 레지스터 갱신식·RAM 쓰기·픽셀 샘플링을 컴파일한다. 편집기의 Step과 Run에서 멈춘 Rust 엔진은 계속 그 시점의 신호를 보관한다. [재생 경로](../web/compiled/netlist.ts) · [회로를 조립하고 실행하는 실습](nes/README.md)
+
 ## CMOS 인버터의 입력을 바꿨을 때
 
 **Examples → CMOS inverter**를 열고 입력 부품 **A**의 몸체를 클릭해 보자. A가 `0`에서 `1`로 바뀌면 PMOS가 출력을 해제하고 NMOS가 접지 값을 전달해 Q가 `1`에서 `0`으로 바뀐다. 예제 파일에서 A의 ID는 `a`, Q의 ID는 `q`다. 이 ID를 따라가면 한 번의 클릭이 화면에 반영되기까지의 코드를 읽을 수 있다. [예제 회로](../examples/cmos-inverter.logic.json)

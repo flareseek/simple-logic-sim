@@ -15,6 +15,12 @@ npm run dev
 
 Open the local URL printed by Vite. The build script installs the Rust WASM target when needed and uses a matching wasm-bindgen CLI from the project or PATH. If the matching CLI is missing, it installs it under `.tools/`. To build and serve the production bundle, run `npm run build` followed by `npm run preview`.
 
+## Build and play the NES circuit
+
+Open **Examples → NES · NROM**, click **PRG ROM** at the lower left, and select **Import ROM image**. Choose `cartridge/Super Mario Bros. (World).nes`, assign the top-level **PRG ROM** and **CHR ROM** sockets, and click **Import**. Open **Runtime I/O → Play from reset**. At the title screen, press **Enter** to start, **→** to walk and **X** to jump.
+
+The Korean workshop starts on an empty board and builds the clock divider, CPU bus, controller, DMA, CPU, PPU and audio channels. Each stage can be opened on its own. The example contains the wiring and empty cartridge sockets. [Step-by-step workshop (한국어)](docs/nes/README.md) · [Editable NES circuit](examples/nes.logic.json)
+
 ## Use the workbench
 
 - Choose a component, then click the grid to place it. Drag its body to move it. In the inspector, **Data Bits** sets the signal width from 1 to 128 bits. Clocks and LEDs have a fixed width of 1 bit.
