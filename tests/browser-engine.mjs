@@ -224,6 +224,27 @@ await withBrowser(async (page, _version, origin) => {
       equal(Object.keys(hidden.changes).length, 0, 'disabling live display resumes quiet batches');
       equal((await send({ op: 'sync' })).changes.c1[0], String((liveEdges + hidden.edgesAdvanced) % 2),
         'Pause drains signals accumulated after disabling live display');
+
+      // A raster frame on every rising edge makes regular Auto batches end high.
+      // Single-edge batches at 25 Hz can also land on the displayed phase when a sample is due.
+      for (const clockHz of [undefined, 25]) {
+        const fast = { op: 'fast', clockHz, liveSignals: true };
+        await send({ op: 'load', circuit: clocks, observers: {
+          display: { pixel: clockPin, strobe: clockPin, frame: clockPin },
+        } });
+        const first = await send(fast);
+        equal(first.changes.c1?.[0], '1', 'first live sample after a rising edge');
+        const between = await send({ ...fast, liveSignals: false });
+        let edges = first.edgesAdvanced + between.edgesAdvanced;
+        let sampled;
+        for (let i = 0; i < 2 && sampled === undefined; i++) {
+          const result = await send(fast);
+          edges += result.edgesAdvanced;
+          sampled = result.changes.c1?.[0];
+        }
+        equal(sampled, '0', 'live clock exposes its falling phase at ' + (clockHz ?? 'Auto'));
+        equal(sampled, String(edges % 2), 'sample agrees with the settled master clock');
+      }
       await load(clocks);
       const bus = { address: clockPin, data: clockPin, rw: clockPin };
       await send({ op: 'observe', observers: { bus, breakpoint: { address: '1', rw: 'read' } } });

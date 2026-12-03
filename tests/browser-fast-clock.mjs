@@ -105,12 +105,28 @@ await withBrowser(async (page, _version, origin) => {
   await page.reload()
   await speed.selectOption('fast')
   assert.equal(await hz.inputValue(), '1789773', 'the browser draft restores its clock target')
+  await setClock('64000')
+  await page.locator('#undo').click()
+  // Retype the same target after requesting Undo, before the engine can apply it.
+  await hz.fill('')
   await hz.fill('64000')
-  releaseWasm()
+  const focused = await save(async () => {
+    await page.locator('#save').evaluate(button => button.click())
+    releaseWasm()
+  })
   await page.locator('#engine-status').getByText('Engine ready', { exact: true }).waitFor()
   await page.context().unroute(wasm)
-  const focused = await save(() => page.locator('#save').evaluate(button => button.click()))
-  assert.equal(focused.clockHz, 64000, 'Save captures a focused clock field without a preceding blur')
+  assert.equal(focused.clockHz, 64000, 'Save queues the retyped target after the pending Undo')
+
+  // Start typing before the queued Undo runs, then finish once its clock has changed.
+  await hz.evaluate(field => {
+    document.querySelector('#undo').click()
+    field.value = '64'
+    field.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  assert.equal(await hz.inputValue(), '64')
+  await hz.fill('64000')
+  assert.equal((await save()).clockHz, 64000, 'the completed draft can restore the undone target')
   const waitClock = value => page.waitForFunction(value =>
     document.querySelector('#fast-clock-hz').value === value, value)
   await page.locator('#undo').click()

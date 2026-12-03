@@ -83,7 +83,7 @@ const fastClock = bindFastClockControl(() => board.clockHz, hz => {
     else next.clockHz = hz
     installClock(next)
   }, 'clock')
-}, notice, updateEditControls)
+}, notice, updateEditControls, () => commands.pendingChanges > 0)
 let controllerBits = '00000000'
 const runtime = new RuntimePanel(() => board, bindings => commands.edit(async () => {
   const checked = readRuntime(bindings, nodesById(board.nodes))

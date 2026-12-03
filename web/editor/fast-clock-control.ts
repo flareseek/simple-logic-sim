@@ -6,6 +6,7 @@ export function bindFastClockControl(
   apply: (hz: number | undefined) => void,
   notice: (message: string, error?: boolean) => void,
   draftChanged: () => void,
+  hasPendingChanges: () => boolean,
 ) {
   const control = el('fast-clock-control'), input = el<HTMLInputElement>('fast-clock-hz')
   const speed = el<HTMLSelectElement>('speed')
@@ -18,23 +19,29 @@ export function bindFastClockControl(
     try { localStorage.setItem(preference, String(live.checked)) } catch { /* Storage is optional. */ }
   })
   input.max = String(MAX_CLOCK_HZ)
+  let editing = false
 
   function hasDraft() {
-    return input.validity.badInput || input.value !== input.defaultValue
+    // An earlier queued edit or Undo may still replace the displayed baseline.
+    return input.validity.badInput || input.value !== input.defaultValue || (editing && hasPendingChanges())
   }
 
   function display(hz: number | undefined) {
     const value = hz === undefined ? '' : String(hz)
     input.defaultValue = value
-    input.value = value
+    if (!editing) input.value = value
   }
 
   function refresh(force = false) {
-    if (force || !hasDraft()) display(read())
+    // Queued clock edits can finish while the user is typing the next value.
+    if (force) editing = false
+    display(read())
   }
 
   function commitDraft() {
-    if (!hasDraft()) return true
+    const changed = hasDraft()
+    editing = false
+    if (!changed) return true
     const hz = input.value === '' && !input.validity.badInput ? undefined : input.valueAsNumber
     try {
       if (hz !== undefined) checkClockHz(hz)
@@ -49,7 +56,10 @@ export function bindFastClockControl(
     return true
   }
 
-  input.oninput = draftChanged
+  input.oninput = () => {
+    editing = true
+    draftChanged()
+  }
   input.onchange = commitDraft
   input.onblur = commitDraft
   input.onkeydown = event => {
