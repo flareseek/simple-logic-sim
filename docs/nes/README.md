@@ -134,6 +134,13 @@ npm run test:nes:cartridge
 
 첫 명령은 직접 만든 짧은 ROM과 부품 회로로 CPU, PPU, DMA, 컨트롤러, 오디오를 검사한다. 두 번째는 Chromium에서 로컬 Mario 파일을 가져와 상단 **Run**으로 부팅한다. Runtime I/O의 타이틀·WORLD 1-1, 변하는 CPU 주소 핀과 버스 추적, Pause·Step 후 이어서 하는 점프와 소리를 확인한다. 다른 위치에 같은 게임 파일이 있으면 `npm run test:nes:cartridge -- "/경로/Super Mario Bros. (World).nes"`처럼 경로를 준다. Chromium 자동 검색이 실패하면 `CHROME_PATH`에 실행 파일 경로를 지정한다.
 
+Safari와 같은 WebKit 엔진에서 **Fast + Auto**를 검사하려면 다음 명령을 실행한다. 첫 명령은 테스트용 브라우저를 설치한다. 두 번째는 클록을 Auto로 저장한 회로를 다시 열어 작은 화면에 게임이 뜨고 조작에 반응하는지 확인한다.
+
+```sh
+npx playwright-core install webkit
+npm run test:nes:cartridge -- --webkit --auto
+```
+
 ## 제작 이력 읽기
 
 부품과 실행 기능을 나누어 커밋했다. 예를 들어 `git show --stat 1291553`은 **Play from reset**이 추가한 파일을 보여 준다. `--stat`을 빼면 실제 코드를 볼 수 있다.

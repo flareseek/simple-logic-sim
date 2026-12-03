@@ -2,10 +2,14 @@
 // Run npm run test:nes:cartridge from the project root; ROM bytes stay local.
 import assert from 'node:assert/strict'
 import { access, readFile } from 'node:fs/promises'
+import { parseArgs } from 'node:util'
+import { chromium, webkit } from 'playwright-core'
 import { withBrowser } from './browser-session.mjs'
 import { workbench } from './workbench.mjs'
 
-const path = process.argv[2] ?? 'cartridge/Super Mario Bros. (World).nes'
+const { values, positionals } = parseArgs({ allowPositionals: true, options: { auto: { type: 'boolean' }, webkit: { type: 'boolean' } } })
+const engine = values.webkit ? webkit : chromium
+const path = positionals[0] ?? 'cartridge/Super Mario Bros. (World).nes'
 try { await access(path) }
 catch { throw Error('Supply Super Mario Bros. (World).nes using npm run test:nes:cartridge -- "path/to/file.nes"') }
 
@@ -24,6 +28,7 @@ await withBrowser(async (page, version, origin) => {
   const { x, y } = example.nodes.find(n => n.id === 'prg')
   await workbench(page).click(x, y)
   await page.getByRole('button', { name: 'Import ROM image' }).click()
+  await page.locator('#cartridge-dialog').waitFor({ state: 'visible' })
   await page.locator('#cartridge-file').setInputFiles(path)
   await page.locator('#cartridge-summary').getByText(/32 KiB PRG ROM.*vertical/i).waitFor()
   assert.match(await page.locator('#cartridge-summary').textContent(), /pauses at Edge 0/)
@@ -37,6 +42,17 @@ await withBrowser(async (page, version, origin) => {
   assert.equal(await page.locator('#fast-clock-hz').inputValue(), '5369318')
   const live = page.locator('#fast-live-signals')
   assert(await live.isChecked(), 'live pins are visible on the first run')
+  if (values.auto) {
+    const hz = page.locator('#fast-clock-hz')
+    await hz.fill('')
+    await hz.press('Enter')
+    await page.getByText('Saved in this browser', { exact: true }).waitFor()
+    await page.reload()
+    await page.locator('#project-title').getByText('NES · NROM', {exact: true}).waitFor()
+    await page.locator('#speed').selectOption('fast')
+    assert.equal(await hz.inputValue(), '', 'the restored console uses Auto')
+    await live.check()
+  }
   const cpu = example.nodes.find(n => n.id === 'cpu')
   await workbench(page).click(cpu.x, cpu.y)
   await page.getByRole('button', {name: 'Edit subcircuit', exact: true}).click()
@@ -44,6 +60,20 @@ await withBrowser(async (page, version, origin) => {
   await address.waitFor({state: 'attached'})
 
   const screen = page.locator('#runtime-display')
+  if (values.webkit) await page.evaluate(() => {
+    // Optimizing a large circuit used to stall the worker or the page for
+    // tens of seconds during boot. Capture gaps even if a later frame arrives.
+    const count = document.querySelector('#edge-count')
+    let edges = count.textContent, last = performance.now()
+    window.longestClockGap = 0
+    window.clockSampler = setInterval(() => {
+      if (count.textContent === edges) return
+      const now = performance.now()
+      window.longestClockGap = Math.max(window.longestClockGap, now - last)
+      edges = count.textContent
+      last = now
+    }, 100)
+  })
   await run.click()
   await page.locator('#edge-count').getByText(/^Edge [1-9]/).waitFor()
   const first = await address.textContent()
@@ -68,6 +98,13 @@ await withBrowser(async (page, version, origin) => {
   await picture([80,80,112,32], 0x6e5b21ef)
   await page.keyboard.up('Enter')
   await picture([132,46,32,28], 0xeb75bd90)
+  if (values.webkit) {
+    const gap = await page.evaluate(() => {
+      clearInterval(window.clockSampler)
+      return window.longestClockGap
+    })
+    assert(gap < 10000, 'Runtime I/O clock stalled for ' + Math.round(gap) + ' ms')
+  }
 
   await run.click()
   await page.locator('#run-status').getByText('Paused', {exact: true}).waitFor()
@@ -126,5 +163,5 @@ await withBrowser(async (page, version, origin) => {
   await page.locator('#project-title').getByText('NES · NROM', {exact: true}).waitFor()
   assert.equal(await page.locator('#speed').inputValue(), 'fast')
   assert.equal(await live.isChecked(), false, 'a saved preference to hide live pins survives reopening the board')
-  console.log('Chromium ' + version + ' verified the Runtime I/O title, World 1-1, live CPU pins and bus trace, and a rightward jump with audio after Pause, Step and Run.')
-})
+  console.log(engine.name() + ' ' + version + ' verified the Runtime I/O title, World 1-1, live CPU pins and bus trace, and a rightward jump with audio after Pause, Step and Run.')
+}, { engine })

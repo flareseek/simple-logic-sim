@@ -12,7 +12,7 @@ export function pinPosition(node, side, index = 0) {
   return [pin.x, pin.y];
 }
 
-export async function withBrowser(run, { httpAlias } = {}) {
+export async function withBrowser(run, { httpAlias, engine = chromium } = {}) {
   const candidates = [
     process.env.CHROME_PATH,
     chromium.executablePath(),
@@ -22,8 +22,8 @@ export async function withBrowser(run, { httpAlias } = {}) {
     '/usr/bin/chromium-browser',
     process.env.PROGRAMFILES && process.env.PROGRAMFILES + '/Google/Chrome/Application/chrome.exe',
   ];
-  const executablePath = candidates.find(path => path && existsSync(path));
-  if (!executablePath) throw new Error('Set CHROME_PATH to a Chrome or Chromium executable.');
+  const executablePath = engine === chromium ? candidates.find(path => path && existsSync(path)) : undefined;
+  if (engine === chromium && !executablePath) throw new Error('Set CHROME_PATH to a Chrome or Chromium executable.');
   const server = await createServer({
     root,
     logLevel: 'error',
@@ -32,7 +32,7 @@ export async function withBrowser(run, { httpAlias } = {}) {
   let browser;
   try {
     await server.listen();
-    browser = await chromium.launch({
+    browser = await engine.launch({
       executablePath, headless: true,
       args: httpAlias ? ['--host-resolver-rules=MAP ' + httpAlias + ' 127.0.0.1', '--no-proxy-server'] : [],
     });
