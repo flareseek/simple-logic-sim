@@ -186,12 +186,15 @@ export function emitMachine(memories: (Uint8Array | Uint16Array | Uint32Array)[]
     '"use strict"', ...declarations,
     baseline,
     'let high=port.high,edge=port.edges; const end=edge+count,first=port.scans',
-    'while(edge<end){if(!high){',
+    // Keep the control loop small. Browser optimizers otherwise carry the integer
+    // relationships of an entire CPU, PPU and bus through every loop backedge.
+    'function updateStorage(){',
     ...writes.map(w => 'addr' in w ? 'let a' + w.memory + '=-1,d' + w.memory + '=0' : 'let q' + w.reg + '=r' + w.reg),
     ...updates.lines,
     ...writes.map(w => 'addr' in w ? 'if(a' + w.memory + '>=0)m' + w.memory + '[a' + w.memory + ']=d' + w.memory : 'r' + w.reg + '=q' + w.reg),
     // A player cycle ends in its starting phase. Workbench batches can stop on either edge.
-    '}', 'high=!high;edge++;const level=Number(high)', observe('level', false),
+    '}', 'function sampleEdge(level)' + observe('level', false),
+    'while(edge<end){if(!high)updateStorage();high=!high;edge++;sampleEdge(Number(high))',
     'if(stop&&first!==port.scans&&(halfEdges||high===port.high))break',
     ...(audio && !audio.clockHz ? ['if(audioLimit&&port.pcm.length>=audioLimit)break'] : []), '}',
     ...Array.from(regs, (_, i) => 'state[' + i + ']=r' + i),
