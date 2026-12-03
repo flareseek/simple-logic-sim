@@ -57,14 +57,16 @@ async function execute(sim: Simulator, edges: number, frameBoundary: boolean, au
     stopReason: progress.stopReason, evaluated, edgesAdvanced, computeMs }
 }
 
-function executeCompiled(machine: NonNullable<ToolbarCircuit['machine']>, edges: number, sound: boolean) {
+function executeCompiled(machine: NonNullable<ToolbarCircuit['machine']>, edges: number, sound: boolean, stopOnOutput: boolean) {
   const start = performance.now()
   let edgesAdvanced = 0
   // An unoptimized generated circuit or a very high target must still leave
   // regular opportunities for Pause and controller events on the worker queue.
   while (edgesAdvanced < edges) {
-    edgesAdvanced += machine.stepEdges(Math.min(edges - edgesAdvanced, 16_384), false, sound)
-    if (performance.now() - start >= SLICE_MS) break
+    const count = Math.min(edges - edgesAdvanced, 16_384)
+    const advanced = stopOnOutput ? machine.stepToOutput(count, sound) : machine.stepEdges(count, false, sound)
+    edgesAdvanced += advanced
+    if (advanced < count || performance.now() - start >= SLICE_MS) break
   }
   return { status: 'stable' as const, loopNodes: [], stopReason: undefined,
     evaluated: 0, edgesAdvanced, computeMs: performance.now() - start }
@@ -133,8 +135,11 @@ async function handle(request: Request): Promise<WorkerResult> {
       resampleClock = hz
     }
     // Fast plays each strobe once. Discard strobes accumulated before starting its stream.
-    if (!machine && capture === 'fast' && !streamedFastAudio) sim.take_audio()
-    const result = machine ? executeCompiled(machine, edges, !!capture)
+    if (capture === 'fast' && !streamedFastAudio) {
+      if (machine) machine.takeAudio()
+      else sim.take_audio()
+    }
+    const result = machine ? executeCompiled(machine, edges, !!capture, fast && clockHz === undefined)
       : await execute(sim, edges, fast && clockHz === undefined && !!observers.display, capture)
     if (request.op !== 'input') streamedFastAudio = capture === 'fast'
     const finish = performance.now()

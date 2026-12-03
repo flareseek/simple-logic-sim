@@ -10,7 +10,7 @@ type Machine = ReturnType<typeof compileNetlist>
 // The initial Rust snapshot contains every readable pin, including monitors and
 // nested module pins. Keep that layout for all later workbench snapshots.
 function compileToolbar(circuitJson: string, pinsJson: string, controller: string | undefined,
-  bindings: Bindings, hz: number, state: BinaryState) {
+  bindings: Bindings, hz: number | undefined, state: BinaryState) {
   const circuit: EngineCircuit = JSON.parse(circuitJson)
   for (const n of circuit.nodes) {
     if (n.kind === 'Input') n.value = state.inputs[n.id].toString(2).padStart(n.width, '0')
@@ -65,7 +65,7 @@ export class ToolbarCircuit {
   // A rejected circuit continues through the four-state engine. Only switch
   // ownership once the destination has accepted the entire settled state.
   start(sim: Simulator, bindings: Bindings, hz: number | undefined) {
-    if (!isHighRateClock(hz) || !bindings.display || bindings.breakpoint || bindings.trigger) return
+    if ((hz !== undefined && !isHighRateClock(hz)) || !bindings.display || bindings.breakpoint || bindings.trigger) return
     if (this.hz !== hz) {
       this.invalidate()
       this.hz = hz

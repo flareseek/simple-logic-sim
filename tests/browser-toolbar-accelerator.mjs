@@ -79,6 +79,11 @@ await withBrowser(async page => {
         check(mismatch === -1, operation.op + ' frame mismatch at byte ' + mismatch)
         frames++
       }
+      const pcm = reference.take_audio()
+      if (operation.op === 'fast' && operation.clockHz === undefined && operation.sound) {
+        check(pcm.length === (result.audio?.length ?? 0), 'Auto PCM sample count')
+        check(!pcm.some((sample, i) => sample !== result.audio[i]), 'Auto strobe PCM samples')
+      }
       // Fast batches may leave undisplayed transactions in the 256-row ring until Pause.
       if (operation.op !== 'fast' || result.trace || result.stopReason) {
         const rows = JSON.parse(reference.take_trace()), actual = result.trace ?? []
@@ -101,6 +106,25 @@ await withBrowser(async page => {
       const liveInput = { node: 'controller', value: bits(0, 8) }
       await send({ op: 'load', circuit, observers: bindings, liveInput })
       await send({ op: 'step', edges: 37 }) // Start high and partway through the first raster.
+      // Auto must advance the same machine, publish on frame sync and cap a
+      // strobe-driven sound batch before a long interval between frames.
+      const audioBindings = { ...bindings, audio: { clock: pin('clock'), sample: pin('byte') } }
+      await send({ op: 'observe', observers: audioBindings })
+      const auto = async (sound = false) => {
+        const result = await send({ op: 'fast', liveSignals: true, sound })
+        check(result.evaluated === 0 && result.edgesAdvanced > 0, 'Auto did not accelerate the display')
+        if (sound) check((result.audio?.length ?? 0) <= 512, 'Auto crossed the PCM chunk boundary')
+        return result
+      }
+      for (let i = 0; i < 100 && !(await auto()).frame; i++)
+        check(edges < 2047, 'Auto skipped the first frame boundary')
+      check(edges === 2047 && frames === 1, 'Auto must stop on the publishing half-edge')
+      let samples = 0
+      for (let i = 0; i < 32 && samples < 512; i++) samples += (await auto(true)).audio?.length ?? 0
+      check(samples >= 512, 'Auto did not emit strobe PCM')
+      await send({ op: 'sync' })
+      await send({ op: 'step' })
+      await send({ op: 'observe', observers: bindings })
       const live = await fast(true)
       check(Object.hasOwn(live.changes, 'clock'), 'Fast did not publish a live clock')
       await send({ op: 'sync' })
@@ -132,6 +156,8 @@ await withBrowser(async page => {
       await send({ op: 'observe', observers: { ...bindings, trigger: { signal: pin('clock'), edge: 'rising' } } })
       const hit = await send({ op: 'fast', clockHz: 100_000 })
       check(hit.stopReason === 'trigger' && hit.edgesAdvanced <= 2, 'Fast skipped the armed clock trigger')
+      const autoHit = await send({ op: 'fast' })
+      check(autoHit.stopReason === 'trigger' && autoHit.edgesAdvanced <= 2, 'Auto skipped the armed clock trigger')
       await send({ op: 'observe', observers: bindings })
       await fast()
       await send({ op: 'sync' })

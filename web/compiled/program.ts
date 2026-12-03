@@ -7,6 +7,9 @@ type Speaker = { clock: Expr; sample: Expr; width: number; clockHz?: number }
 
 type Bus = { address: Expr; addressWidth: number; data: Expr; dataWidth: number; rw: Expr; strobe?: Expr; falling: boolean }
 
+// Match the strobe PCM batch size used by the four-state runtime.
+const AUDIO_CHUNK = 512
+
 class Block {
   lines: string[] = []
   seen = new Map<number, string>()
@@ -189,19 +192,20 @@ export function emitMachine(memories: (Uint8Array | Uint16Array | Uint32Array)[]
     ...writes.map(w => 'addr' in w ? 'if(a' + w.memory + '>=0)m' + w.memory + '[a' + w.memory + ']=d' + w.memory : 'r' + w.reg + '=q' + w.reg),
     // A player cycle ends in its starting phase. Workbench batches can stop on either edge.
     '}', 'high=!high;edge++;const level=Number(high)', observe('level', false),
-    'if(stop&&first!==port.scans&&(halfEdges||high===port.high))break', '}',
+    'if(stop&&first!==port.scans&&(halfEdges||high===port.high))break',
+    ...(audio && !audio.clockHz ? ['if(audioLimit&&port.pcm.length>=audioLimit)break'] : []), '}',
     ...Array.from(regs, (_, i) => 'state[' + i + ']=r' + i),
     saveBaseline, 'const advanced=edge-port.edges;port.edges=edge;port.high=high;return advanced',
   ]
-  const run = Function('memory','input','state','port','count','halfEdges','stop','sound',program.join('\n')) as
-    (m: typeof memories, i: number[], s: Uint32Array, p: typeof capture, n: number, halfEdges: boolean, stop: boolean, sound: boolean) => number
+  const run = Function('memory','input','state','port','count','halfEdges','stop','sound','audioLimit',program.join('\n')) as
+    (m: typeof memories, i: number[], s: Uint32Array, p: typeof capture, n: number, halfEdges: boolean, stop: boolean, sound: boolean, audioLimit: number) => number
   let capturingAudio = false
   sampleInput(memories, inputs, regs, capture, false, true)
-  function advance(edges: number, halfEdges: boolean, stop: boolean, sound: boolean) {
+  function advance(edges: number, halfEdges: boolean, stop: boolean, sound: boolean, audioLimit = 0) {
     if (!Number.isSafeInteger(edges) || edges < 0 || !Number.isSafeInteger(capture.edges + edges))
       throw Error('Edge count exceeds the supported range.')
     capturingAudio = sound
-    return run(memories, inputs, regs, capture, edges, halfEdges, stop, sound)
+    return run(memories, inputs, regs, capture, edges, halfEdges, stop, sound, audioLimit)
   }
   const readAll = () => getProbes(memories, inputs, regs, Number(capture.high))
   return {
@@ -228,6 +232,10 @@ export function emitMachine(memories: (Uint8Array | Uint16Array | Uint32Array)[]
     },
     stepEdges(edges: number, stopOnFrame = false, sound = false) {
       return advance(edges, true, stopOnFrame, sound)
+    },
+    stepToOutput(edges: number, sound: boolean) {
+      if (capture.dirty || (sound && capture.pcm.length >= AUDIO_CHUNK)) return 0
+      return advance(edges, true, true, sound, sound ? AUDIO_CHUNK : 0)
     },
     readAll,
     read(index: number) {
