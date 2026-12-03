@@ -70,7 +70,7 @@ export function ppuCircuit() {
       dmaWrite: 1, dmaData: 8 })
   const write = b.and(cpuWrite, cpuTick), read = b.and(cpuRead, cpuTick)
   const wr = Array.from({ length: 8 }, (_, i) => b.and(write, b.is(reg, i)))
-  const io = b.latch('CPU-I-O-latch', clk, dataIn, write)
+  const io = b.reg('CPU-I-O-latch', 8, clk)
   const ctrl = b.latch('PPUCTRL', clk, dataIn, wr[0])
   const mask = b.latch('PPUMASK', clk, dataIn, wr[1])
   const statusRead = b.and(read, b.is(reg, 2)), dataRead = b.and(read, b.is(reg, 7))
@@ -101,5 +101,9 @@ export function ppuCircuit() {
     b.mux(bg.paletteAccess, bg.readBuffer, paletteRead)])
   b.outputs({ dataOut, chrAddr, rgb: palette.rgb, pixel: b.and(b.not(clk), timing.active), frame: timing.present,
     nmi: b.and(vblank, b.slice(ctrl, 7)) })
+  // Sample what the CPU read before that edge clears flags or refills PPUDATA.
+  // Write-only ports already select the held byte on a read.
+  b.newRow()
+  b.drive(io, b.mux(dmaWrite, b.mux(write, dataOut, dataIn), dmaData), b.or(read, write, dmaWrite))
   return b.doc
 }

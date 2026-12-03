@@ -17356,6 +17356,31 @@
             "width": 1,
             "x": 2064,
             "y": 4224
+          },
+          {
+            "id": "mux-55",
+            "kind": "Multiplexer",
+            "label": "mux-55",
+            "width": 8,
+            "x": 144,
+            "y": 4464
+          },
+          {
+            "id": "mux-56",
+            "kind": "Multiplexer",
+            "label": "mux-56",
+            "width": 8,
+            "x": 528,
+            "y": 4464
+          },
+          {
+            "id": "OR-57",
+            "kind": "OR",
+            "label": "OR-57",
+            "width": 1,
+            "x": 912,
+            "y": 4476,
+            "inputCount": 3
           }
         ],
         "wires": [
@@ -17851,28 +17876,6 @@
             "to": {
               "node": "CPU-I-O-latch",
               "pin": 1
-            },
-            "points": []
-          },
-          {
-            "from": {
-              "node": "dataIn",
-              "pin": 0
-            },
-            "to": {
-              "node": "CPU-I-O-latch",
-              "pin": 0
-            },
-            "points": []
-          },
-          {
-            "from": {
-              "node": "AND-1",
-              "pin": 0
-            },
-            "to": {
-              "node": "CPU-I-O-latch",
-              "pin": 2
             },
             "points": []
           },
@@ -19435,6 +19438,127 @@
             "to": {
               "node": "nmi",
               "pin": 0
+            },
+            "points": []
+          },
+          {
+            "from": {
+              "node": "choice-50",
+              "pin": 0
+            },
+            "to": {
+              "node": "mux-55",
+              "pin": 0
+            },
+            "points": []
+          },
+          {
+            "from": {
+              "node": "dataIn",
+              "pin": 0
+            },
+            "to": {
+              "node": "mux-55",
+              "pin": 1
+            },
+            "points": []
+          },
+          {
+            "from": {
+              "node": "AND-1",
+              "pin": 0
+            },
+            "to": {
+              "node": "mux-55",
+              "pin": 2
+            },
+            "points": []
+          },
+          {
+            "from": {
+              "node": "mux-55",
+              "pin": 0
+            },
+            "to": {
+              "node": "mux-56",
+              "pin": 0
+            },
+            "points": []
+          },
+          {
+            "from": {
+              "node": "dmaData",
+              "pin": 0
+            },
+            "to": {
+              "node": "mux-56",
+              "pin": 1
+            },
+            "points": []
+          },
+          {
+            "from": {
+              "node": "dmaWrite",
+              "pin": 0
+            },
+            "to": {
+              "node": "mux-56",
+              "pin": 2
+            },
+            "points": []
+          },
+          {
+            "from": {
+              "node": "AND-2",
+              "pin": 0
+            },
+            "to": {
+              "node": "OR-57",
+              "pin": 0
+            },
+            "points": []
+          },
+          {
+            "from": {
+              "node": "AND-1",
+              "pin": 0
+            },
+            "to": {
+              "node": "OR-57",
+              "pin": 1
+            },
+            "points": []
+          },
+          {
+            "from": {
+              "node": "dmaWrite",
+              "pin": 0
+            },
+            "to": {
+              "node": "OR-57",
+              "pin": 2
+            },
+            "points": []
+          },
+          {
+            "from": {
+              "node": "mux-56",
+              "pin": 0
+            },
+            "to": {
+              "node": "CPU-I-O-latch",
+              "pin": 0
+            },
+            "points": []
+          },
+          {
+            "from": {
+              "node": "OR-57",
+              "pin": 0
+            },
+            "to": {
+              "node": "CPU-I-O-latch",
+              "pin": 2
             },
             "points": []
           }
@@ -30098,12 +30222,32 @@
                   "y": 960
                 },
                 {
+                  "id": "stored-attribute-bits",
+                  "kind": "AND",
+                  "label": "stored-attribute-bits",
+                  "width": 8,
+                  "x": 2448,
+                  "y": 984
+                },
+                {
+                  "id": "constant-8-e3",
+                  "kind": "ROM",
+                  "label": "Constant 227",
+                  "width": 8,
+                  "x": 2832,
+                  "y": 984,
+                  "addressBits": 1,
+                  "contents": {
+                    "0": "11100011"
+                  }
+                },
+                {
                   "id": "constant-2-0",
                   "kind": "ROM",
                   "label": "Constant 0",
                   "width": 2,
-                  "x": 2448,
-                  "y": 984,
+                  "x": 144,
+                  "y": 1344,
                   "addressBits": 1,
                   "contents": {
                     "0": "00"
@@ -30114,15 +30258,15 @@
                   "kind": "Comparator",
                   "label": "compare-12",
                   "width": 2,
-                  "x": 2832,
-                  "y": 984
+                  "x": 528,
+                  "y": 1344
                 },
                 {
                   "id": "AND-13",
                   "kind": "AND",
                   "label": "AND-13",
                   "width": 1,
-                  "x": 144,
+                  "x": 912,
                   "y": 1344
                 },
                 {
@@ -30130,7 +30274,7 @@
                   "kind": "RAM",
                   "label": "primary-OAM-Y",
                   "width": 8,
-                  "x": 528,
+                  "x": 1296,
                   "y": 1344,
                   "addressBits": 6
                 },
@@ -30139,7 +30283,7 @@
                   "kind": "ROM",
                   "label": "Constant 1",
                   "width": 2,
-                  "x": 912,
+                  "x": 1680,
                   "y": 1344,
                   "addressBits": 1,
                   "contents": {
@@ -30151,7 +30295,7 @@
                   "kind": "Comparator",
                   "label": "compare-14",
                   "width": 2,
-                  "x": 1296,
+                  "x": 2064,
                   "y": 1344
                 },
                 {
@@ -30159,7 +30303,7 @@
                   "kind": "AND",
                   "label": "AND-15",
                   "width": 1,
-                  "x": 1680,
+                  "x": 2448,
                   "y": 1344
                 },
                 {
@@ -30167,7 +30311,7 @@
                   "kind": "RAM",
                   "label": "primary-OAM-tile",
                   "width": 8,
-                  "x": 2064,
+                  "x": 2832,
                   "y": 1344,
                   "addressBits": 6
                 },
@@ -30176,8 +30320,8 @@
                   "kind": "ROM",
                   "label": "Constant 2",
                   "width": 2,
-                  "x": 2448,
-                  "y": 1344,
+                  "x": 144,
+                  "y": 1608,
                   "addressBits": 1,
                   "contents": {
                     "0": "10"
@@ -30188,15 +30332,15 @@
                   "kind": "Comparator",
                   "label": "compare-16",
                   "width": 2,
-                  "x": 2832,
-                  "y": 1344
+                  "x": 528,
+                  "y": 1608
                 },
                 {
                   "id": "AND-17",
                   "kind": "AND",
                   "label": "AND-17",
                   "width": 1,
-                  "x": 144,
+                  "x": 912,
                   "y": 1608
                 },
                 {
@@ -30204,7 +30348,7 @@
                   "kind": "RAM",
                   "label": "primary-OAM-attributes",
                   "width": 8,
-                  "x": 528,
+                  "x": 1296,
                   "y": 1608,
                   "addressBits": 6
                 },
@@ -30213,7 +30357,7 @@
                   "kind": "ROM",
                   "label": "Constant 3",
                   "width": 2,
-                  "x": 912,
+                  "x": 1680,
                   "y": 1608,
                   "addressBits": 1,
                   "contents": {
@@ -30225,7 +30369,7 @@
                   "kind": "Comparator",
                   "label": "compare-18",
                   "width": 2,
-                  "x": 1296,
+                  "x": 2064,
                   "y": 1608
                 },
                 {
@@ -30233,7 +30377,7 @@
                   "kind": "AND",
                   "label": "AND-19",
                   "width": 1,
-                  "x": 1680,
+                  "x": 2448,
                   "y": 1608
                 },
                 {
@@ -30241,7 +30385,7 @@
                   "kind": "RAM",
                   "label": "primary-OAM-X",
                   "width": 8,
-                  "x": 2064,
+                  "x": 2832,
                   "y": 1608,
                   "addressBits": 6
                 },
@@ -30250,8 +30394,8 @@
                   "kind": "Multiplexer",
                   "label": "choice-20",
                   "width": 8,
-                  "x": 2448,
-                  "y": 1608,
+                  "x": 144,
+                  "y": 1872,
                   "selectBits": 2
                 },
                 {
@@ -30260,7 +30404,7 @@
                   "label": "less-21",
                   "width": 9,
                   "x": 144,
-                  "y": 1872
+                  "y": 2136
                 },
                 {
                   "id": "constant-9-f0",
@@ -30268,7 +30412,7 @@
                   "label": "Constant 240",
                   "width": 9,
                   "x": 528,
-                  "y": 1872,
+                  "y": 2136,
                   "addressBits": 1,
                   "contents": {
                     "0": "011110000"
@@ -30280,7 +30424,7 @@
                   "label": "split-22",
                   "width": 9,
                   "x": 912,
-                  "y": 1932
+                  "y": 2196
                 },
                 {
                   "id": "join-23",
@@ -30288,7 +30432,7 @@
                   "label": "join-23",
                   "width": 3,
                   "x": 1296,
-                  "y": 1860
+                  "y": 2124
                 },
                 {
                   "id": "constant-3-1",
@@ -30296,7 +30440,7 @@
                   "label": "Constant 1",
                   "width": 3,
                   "x": 1680,
-                  "y": 1872,
+                  "y": 2136,
                   "addressBits": 1,
                   "contents": {
                     "0": "001"
@@ -30308,7 +30452,7 @@
                   "label": "compare-24",
                   "width": 3,
                   "x": 2064,
-                  "y": 1872
+                  "y": 2136
                 },
                 {
                   "id": "AND-25",
@@ -30316,7 +30460,7 @@
                   "label": "AND-25",
                   "width": 1,
                   "x": 2448,
-                  "y": 1860,
+                  "y": 2124,
                   "inputCount": 3
                 },
                 {
@@ -30325,7 +30469,7 @@
                   "label": "split-26",
                   "width": 8,
                   "x": 2832,
-                  "y": 1920
+                  "y": 2184
                 },
                 {
                   "id": "resize-27",
@@ -30333,7 +30477,7 @@
                   "label": "resize-27",
                   "width": 9,
                   "x": 144,
-                  "y": 2256,
+                  "y": 2520,
                   "inputWidth": 8,
                   "extensionType": "zero"
                 },
@@ -30343,7 +30487,7 @@
                   "label": "subtract-28",
                   "width": 9,
                   "x": 528,
-                  "y": 2256
+                  "y": 2520
                 },
                 {
                   "id": "less-29",
@@ -30351,7 +30495,7 @@
                   "label": "less-29",
                   "width": 9,
                   "x": 912,
-                  "y": 2256
+                  "y": 2520
                 },
                 {
                   "id": "constant-9-8",
@@ -30359,7 +30503,7 @@
                   "label": "Constant 8",
                   "width": 9,
                   "x": 1296,
-                  "y": 2256,
+                  "y": 2520,
                   "addressBits": 1,
                   "contents": {
                     "0": "000001000"
@@ -30371,7 +30515,7 @@
                   "label": "less-30",
                   "width": 9,
                   "x": 1680,
-                  "y": 2256
+                  "y": 2520
                 },
                 {
                   "id": "constant-9-10",
@@ -30379,7 +30523,7 @@
                   "label": "Constant 16",
                   "width": 9,
                   "x": 2064,
-                  "y": 2256,
+                  "y": 2520,
                   "addressBits": 1,
                   "contents": {
                     "0": "000010000"
@@ -30391,7 +30535,7 @@
                   "label": "mux-31",
                   "width": 1,
                   "x": 2448,
-                  "y": 2232
+                  "y": 2496
                 },
                 {
                   "id": "AND-32",
@@ -30399,7 +30543,7 @@
                   "label": "AND-32",
                   "width": 1,
                   "x": 2832,
-                  "y": 2256
+                  "y": 2520
                 },
                 {
                   "id": "sprites-found",
@@ -30407,7 +30551,7 @@
                   "label": "sprites-found",
                   "width": 4,
                   "x": 144,
-                  "y": 2520
+                  "y": 2784
                 },
                 {
                   "id": "constant-4-8",
@@ -30415,7 +30559,7 @@
                   "label": "Constant 8",
                   "width": 4,
                   "x": 528,
-                  "y": 2520,
+                  "y": 2784,
                   "addressBits": 1,
                   "contents": {
                     "0": "1000"
@@ -30427,7 +30571,7 @@
                   "label": "compare-33",
                   "width": 4,
                   "x": 912,
-                  "y": 2520
+                  "y": 2784
                 },
                 {
                   "id": "NOT-34",
@@ -30435,7 +30579,7 @@
                   "label": "NOT-34",
                   "width": 1,
                   "x": 1296,
-                  "y": 2520
+                  "y": 2784
                 },
                 {
                   "id": "AND-35",
@@ -30443,7 +30587,7 @@
                   "label": "AND-35",
                   "width": 1,
                   "x": 1680,
-                  "y": 2520
+                  "y": 2784
                 },
                 {
                   "id": "constant-9-0",
@@ -30451,7 +30595,7 @@
                   "label": "Constant 0",
                   "width": 9,
                   "x": 2064,
-                  "y": 2520,
+                  "y": 2784,
                   "addressBits": 1,
                   "contents": {
                     "0": "000000000"
@@ -30463,7 +30607,7 @@
                   "label": "compare-36",
                   "width": 9,
                   "x": 2448,
-                  "y": 2520
+                  "y": 2784
                 },
                 {
                   "id": "constant-4-1",
@@ -30471,7 +30615,7 @@
                   "label": "Constant 1",
                   "width": 4,
                   "x": 2832,
-                  "y": 2520,
+                  "y": 2784,
                   "addressBits": 1,
                   "contents": {
                     "0": "0001"
@@ -30483,7 +30627,7 @@
                   "label": "add-37",
                   "width": 4,
                   "x": 144,
-                  "y": 2784
+                  "y": 3048
                 },
                 {
                   "id": "constant-4-0",
@@ -30491,7 +30635,7 @@
                   "label": "Constant 0",
                   "width": 4,
                   "x": 528,
-                  "y": 2784,
+                  "y": 3048,
                   "addressBits": 1,
                   "contents": {
                     "0": "0000"
@@ -30503,7 +30647,7 @@
                   "label": "mux-38",
                   "width": 4,
                   "x": 912,
-                  "y": 2760
+                  "y": 3024
                 },
                 {
                   "id": "OR-39",
@@ -30511,7 +30655,7 @@
                   "label": "OR-39",
                   "width": 1,
                   "x": 1296,
-                  "y": 2784
+                  "y": 3048
                 },
                 {
                   "id": "more-than-eight",
@@ -30519,7 +30663,7 @@
                   "label": "more-than-eight",
                   "width": 1,
                   "x": 1680,
-                  "y": 2784
+                  "y": 3048
                 },
                 {
                   "id": "constant-9-105",
@@ -30527,7 +30671,7 @@
                   "label": "Constant 261",
                   "width": 9,
                   "x": 2064,
-                  "y": 2784,
+                  "y": 3048,
                   "addressBits": 1,
                   "contents": {
                     "0": "100000101"
@@ -30539,7 +30683,7 @@
                   "label": "compare-40",
                   "width": 9,
                   "x": 2448,
-                  "y": 2784
+                  "y": 3048
                 },
                 {
                   "id": "AND-41",
@@ -30547,7 +30691,7 @@
                   "label": "AND-41",
                   "width": 1,
                   "x": 2832,
-                  "y": 2784
+                  "y": 3048
                 },
                 {
                   "id": "AND-42",
@@ -30555,7 +30699,7 @@
                   "label": "AND-42",
                   "width": 1,
                   "x": 144,
-                  "y": 3048
+                  "y": 3312
                 },
                 {
                   "id": "OR-43",
@@ -30563,7 +30707,7 @@
                   "label": "OR-43",
                   "width": 1,
                   "x": 528,
-                  "y": 3048
+                  "y": 3312
                 },
                 {
                   "id": "constant-4-7",
@@ -30571,7 +30715,7 @@
                   "label": "Constant 7",
                   "width": 4,
                   "x": 144,
-                  "y": 3312,
+                  "y": 3576,
                   "addressBits": 1,
                   "contents": {
                     "0": "0111"
@@ -30583,7 +30727,7 @@
                   "label": "Constant 15",
                   "width": 4,
                   "x": 528,
-                  "y": 3312,
+                  "y": 3576,
                   "addressBits": 1,
                   "contents": {
                     "0": "1111"
@@ -30595,7 +30739,7 @@
                   "label": "mux-44",
                   "width": 4,
                   "x": 912,
-                  "y": 3288
+                  "y": 3552
                 },
                 {
                   "id": "resize-45",
@@ -30603,7 +30747,7 @@
                   "label": "resize-45",
                   "width": 4,
                   "x": 1296,
-                  "y": 3312,
+                  "y": 3576,
                   "inputWidth": 9,
                   "extensionType": "zero"
                 },
@@ -30613,7 +30757,7 @@
                   "label": "split-46",
                   "width": 8,
                   "x": 1680,
-                  "y": 3360
+                  "y": 3624
                 },
                 {
                   "id": "mux-47",
@@ -30621,7 +30765,7 @@
                   "label": "mux-47",
                   "width": 4,
                   "x": 2064,
-                  "y": 3288
+                  "y": 3552
                 },
                 {
                   "id": "XOR-48",
@@ -30629,7 +30773,7 @@
                   "label": "XOR-48",
                   "width": 4,
                   "x": 2448,
-                  "y": 3312
+                  "y": 3576
                 },
                 {
                   "id": "constant-6-0",
@@ -30637,7 +30781,7 @@
                   "label": "Constant 0",
                   "width": 6,
                   "x": 2832,
-                  "y": 3312,
+                  "y": 3576,
                   "addressBits": 1,
                   "contents": {
                     "0": "000000"
@@ -30649,7 +30793,7 @@
                   "label": "compare-49",
                   "width": 6,
                   "x": 144,
-                  "y": 3672
+                  "y": 3936
                 },
                 {
                   "id": "split-50",
@@ -30657,7 +30801,7 @@
                   "label": "split-50",
                   "width": 4,
                   "x": 528,
-                  "y": 3672
+                  "y": 3936
                 },
                 {
                   "id": "split-51",
@@ -30665,7 +30809,7 @@
                   "label": "split-51",
                   "width": 8,
                   "x": 912,
-                  "y": 3720
+                  "y": 3984
                 },
                 {
                   "id": "split-52",
@@ -30673,7 +30817,7 @@
                   "label": "split-52",
                   "width": 8,
                   "x": 1296,
-                  "y": 3720
+                  "y": 3984
                 },
                 {
                   "id": "join-53",
@@ -30681,7 +30825,7 @@
                   "label": "join-53",
                   "width": 29,
                   "x": 1680,
-                  "y": 3972
+                  "y": 4236
                 },
                 {
                   "id": "join-54",
@@ -30689,7 +30833,7 @@
                   "label": "join-54",
                   "width": 3,
                   "x": 2064,
-                  "y": 3660
+                  "y": 3924
                 },
                 {
                   "id": "constant-3-4",
@@ -30697,7 +30841,7 @@
                   "label": "Constant 4",
                   "width": 3,
                   "x": 2448,
-                  "y": 3672,
+                  "y": 3936,
                   "addressBits": 1,
                   "contents": {
                     "0": "100"
@@ -30709,7 +30853,7 @@
                   "label": "compare-55",
                   "width": 3,
                   "x": 2832,
-                  "y": 3672
+                  "y": 3936
                 },
                 {
                   "id": "join-56",
@@ -30717,7 +30861,7 @@
                   "label": "join-56",
                   "width": 3,
                   "x": 144,
-                  "y": 4524
+                  "y": 4788
                 },
                 {
                   "id": "resize-57",
@@ -30725,7 +30869,7 @@
                   "label": "resize-57",
                   "width": 3,
                   "x": 528,
-                  "y": 4536,
+                  "y": 4800,
                   "inputWidth": 9,
                   "extensionType": "zero"
                 },
@@ -30735,7 +30879,7 @@
                   "label": "resize-58",
                   "width": 3,
                   "x": 912,
-                  "y": 4536,
+                  "y": 4800,
                   "inputWidth": 4,
                   "extensionType": "zero"
                 },
@@ -30745,7 +30889,7 @@
                   "label": "mux-59",
                   "width": 3,
                   "x": 1296,
-                  "y": 4512
+                  "y": 4776
                 },
                 {
                   "id": "secondary-OAM",
@@ -30753,7 +30897,7 @@
                   "label": "secondary-OAM",
                   "width": 29,
                   "x": 1680,
-                  "y": 4536,
+                  "y": 4800,
                   "addressBits": 3
                 },
                 {
@@ -30762,7 +30906,7 @@
                   "label": "split-60",
                   "width": 29,
                   "x": 2064,
-                  "y": 4836
+                  "y": 5100
                 },
                 {
                   "id": "join-61",
@@ -30770,7 +30914,7 @@
                   "label": "join-61",
                   "width": 8,
                   "x": 2448,
-                  "y": 4584
+                  "y": 4848
                 },
                 {
                   "id": "split-62",
@@ -30778,7 +30922,7 @@
                   "label": "split-62",
                   "width": 8,
                   "x": 2832,
-                  "y": 4584
+                  "y": 4848
                 },
                 {
                   "id": "join-63",
@@ -30786,7 +30930,7 @@
                   "label": "join-63",
                   "width": 7,
                   "x": 144,
-                  "y": 5436
+                  "y": 5700
                 },
                 {
                   "id": "split-64",
@@ -30794,7 +30938,7 @@
                   "label": "split-64",
                   "width": 7,
                   "x": 528,
-                  "y": 5436
+                  "y": 5700
                 },
                 {
                   "id": "join-65",
@@ -30802,7 +30946,7 @@
                   "label": "join-65",
                   "width": 8,
                   "x": 912,
-                  "y": 5448
+                  "y": 5712
                 },
                 {
                   "id": "resize-66",
@@ -30810,7 +30954,7 @@
                   "label": "resize-66",
                   "width": 1,
                   "x": 1296,
-                  "y": 5400,
+                  "y": 5664,
                   "inputWidth": 8,
                   "extensionType": "zero"
                 },
@@ -30820,7 +30964,7 @@
                   "label": "mux-67",
                   "width": 1,
                   "x": 1680,
-                  "y": 5376
+                  "y": 5640
                 },
                 {
                   "id": "resize-68",
@@ -30828,7 +30972,7 @@
                   "label": "resize-68",
                   "width": 3,
                   "x": 2064,
-                  "y": 5400,
+                  "y": 5664,
                   "inputWidth": 29,
                   "extensionType": "zero"
                 },
@@ -30838,7 +30982,7 @@
                   "label": "resize-69",
                   "width": 1,
                   "x": 2448,
-                  "y": 5400,
+                  "y": 5664,
                   "inputWidth": 3,
                   "extensionType": "zero"
                 },
@@ -30848,7 +30992,7 @@
                   "label": "mux-70",
                   "width": 8,
                   "x": 2832,
-                  "y": 5376
+                  "y": 5640
                 },
                 {
                   "id": "split-71",
@@ -30856,7 +31000,7 @@
                   "label": "split-71",
                   "width": 3,
                   "x": 144,
-                  "y": 5748
+                  "y": 6012
                 },
                 {
                   "id": "split-72",
@@ -30864,7 +31008,7 @@
                   "label": "split-72",
                   "width": 8,
                   "x": 528,
-                  "y": 5808
+                  "y": 6072
                 },
                 {
                   "id": "join-73",
@@ -30872,7 +31016,7 @@
                   "label": "join-73",
                   "width": 13,
                   "x": 912,
-                  "y": 5868
+                  "y": 6132
                 },
                 {
                   "id": "join-74",
@@ -30880,7 +31024,7 @@
                   "label": "join-74",
                   "width": 8,
                   "x": 144,
-                  "y": 6288
+                  "y": 6552
                 },
                 {
                   "id": "join-75",
@@ -30888,7 +31032,7 @@
                   "label": "join-75",
                   "width": 8,
                   "x": 528,
-                  "y": 6288
+                  "y": 6552
                 },
                 {
                   "id": "constant-3-7",
@@ -30896,7 +31040,7 @@
                   "label": "Constant 7",
                   "width": 3,
                   "x": 912,
-                  "y": 6240,
+                  "y": 6504,
                   "addressBits": 1,
                   "contents": {
                     "0": "111"
@@ -30908,7 +31052,7 @@
                   "label": "compare-76",
                   "width": 3,
                   "x": 1296,
-                  "y": 6240
+                  "y": 6504
                 },
                 {
                   "id": "AND-77",
@@ -30916,7 +31060,7 @@
                   "label": "AND-77",
                   "width": 1,
                   "x": 1680,
-                  "y": 6240
+                  "y": 6504
                 },
                 {
                   "id": "less-78",
@@ -30924,7 +31068,7 @@
                   "label": "less-78",
                   "width": 4,
                   "x": 2064,
-                  "y": 6240
+                  "y": 6504
                 },
                 {
                   "id": "NOT-79",
@@ -30932,7 +31076,7 @@
                   "label": "NOT-79",
                   "width": 1,
                   "x": 2448,
-                  "y": 6240
+                  "y": 6504
                 },
                 {
                   "id": "constant-3-0",
@@ -30940,7 +31084,7 @@
                   "label": "Constant 0",
                   "width": 3,
                   "x": 2832,
-                  "y": 6240,
+                  "y": 6504,
                   "addressBits": 1,
                   "contents": {
                     "0": "000"
@@ -30952,7 +31096,7 @@
                   "label": "compare-80",
                   "width": 3,
                   "x": 144,
-                  "y": 6600
+                  "y": 6864
                 },
                 {
                   "id": "AND-81",
@@ -30960,7 +31104,7 @@
                   "label": "AND-81",
                   "width": 1,
                   "x": 528,
-                  "y": 6600
+                  "y": 6864
                 },
                 {
                   "id": "compare-82",
@@ -30968,7 +31112,7 @@
                   "label": "compare-82",
                   "width": 3,
                   "x": 912,
-                  "y": 6600
+                  "y": 6864
                 },
                 {
                   "id": "AND-83",
@@ -30976,7 +31120,7 @@
                   "label": "AND-83",
                   "width": 1,
                   "x": 1296,
-                  "y": 6600
+                  "y": 6864
                 },
                 {
                   "id": "slot-7",
@@ -30984,7 +31128,7 @@
                   "label": "slot-7",
                   "width": 1,
                   "x": 1680,
-                  "y": 6660,
+                  "y": 6924,
                   "partId": "one-slot"
                 },
                 {
@@ -30993,7 +31137,7 @@
                   "label": "mux-84",
                   "width": 6,
                   "x": 2064,
-                  "y": 6576
+                  "y": 6840
                 },
                 {
                   "id": "constant-3-6",
@@ -31001,7 +31145,7 @@
                   "label": "Constant 6",
                   "width": 3,
                   "x": 2448,
-                  "y": 6600,
+                  "y": 6864,
                   "addressBits": 1,
                   "contents": {
                     "0": "110"
@@ -31013,7 +31157,7 @@
                   "label": "compare-85",
                   "width": 3,
                   "x": 2832,
-                  "y": 6600
+                  "y": 6864
                 },
                 {
                   "id": "AND-86",
@@ -31021,7 +31165,7 @@
                   "label": "AND-86",
                   "width": 1,
                   "x": 144,
-                  "y": 6984
+                  "y": 7248
                 },
                 {
                   "id": "less-87",
@@ -31029,7 +31173,7 @@
                   "label": "less-87",
                   "width": 4,
                   "x": 528,
-                  "y": 6984
+                  "y": 7248
                 },
                 {
                   "id": "NOT-88",
@@ -31037,7 +31181,7 @@
                   "label": "NOT-88",
                   "width": 1,
                   "x": 912,
-                  "y": 6984
+                  "y": 7248
                 },
                 {
                   "id": "compare-89",
@@ -31045,7 +31189,7 @@
                   "label": "compare-89",
                   "width": 3,
                   "x": 1296,
-                  "y": 6984
+                  "y": 7248
                 },
                 {
                   "id": "AND-90",
@@ -31053,7 +31197,7 @@
                   "label": "AND-90",
                   "width": 1,
                   "x": 1680,
-                  "y": 6984
+                  "y": 7248
                 },
                 {
                   "id": "compare-91",
@@ -31061,7 +31205,7 @@
                   "label": "compare-91",
                   "width": 3,
                   "x": 2064,
-                  "y": 6984
+                  "y": 7248
                 },
                 {
                   "id": "AND-92",
@@ -31069,7 +31213,7 @@
                   "label": "AND-92",
                   "width": 1,
                   "x": 2448,
-                  "y": 6984
+                  "y": 7248
                 },
                 {
                   "id": "slot-6",
@@ -31077,7 +31221,7 @@
                   "label": "slot-6",
                   "width": 1,
                   "x": 2832,
-                  "y": 7044,
+                  "y": 7308,
                   "partId": "one-slot"
                 },
                 {
@@ -31086,7 +31230,7 @@
                   "label": "mux-93",
                   "width": 6,
                   "x": 144,
-                  "y": 7344
+                  "y": 7608
                 },
                 {
                   "id": "constant-3-5",
@@ -31094,7 +31238,7 @@
                   "label": "Constant 5",
                   "width": 3,
                   "x": 528,
-                  "y": 7368,
+                  "y": 7632,
                   "addressBits": 1,
                   "contents": {
                     "0": "101"
@@ -31106,7 +31250,7 @@
                   "label": "compare-94",
                   "width": 3,
                   "x": 912,
-                  "y": 7368
+                  "y": 7632
                 },
                 {
                   "id": "AND-95",
@@ -31114,7 +31258,7 @@
                   "label": "AND-95",
                   "width": 1,
                   "x": 1296,
-                  "y": 7368
+                  "y": 7632
                 },
                 {
                   "id": "less-96",
@@ -31122,7 +31266,7 @@
                   "label": "less-96",
                   "width": 4,
                   "x": 1680,
-                  "y": 7368
+                  "y": 7632
                 },
                 {
                   "id": "constant-4-6",
@@ -31130,7 +31274,7 @@
                   "label": "Constant 6",
                   "width": 4,
                   "x": 2064,
-                  "y": 7368,
+                  "y": 7632,
                   "addressBits": 1,
                   "contents": {
                     "0": "0110"
@@ -31142,7 +31286,7 @@
                   "label": "NOT-97",
                   "width": 1,
                   "x": 2448,
-                  "y": 7368
+                  "y": 7632
                 },
                 {
                   "id": "compare-98",
@@ -31150,7 +31294,7 @@
                   "label": "compare-98",
                   "width": 3,
                   "x": 2832,
-                  "y": 7368
+                  "y": 7632
                 },
                 {
                   "id": "AND-99",
@@ -31158,7 +31302,7 @@
                   "label": "AND-99",
                   "width": 1,
                   "x": 144,
-                  "y": 7632
+                  "y": 7896
                 },
                 {
                   "id": "compare-100",
@@ -31166,7 +31310,7 @@
                   "label": "compare-100",
                   "width": 3,
                   "x": 528,
-                  "y": 7632
+                  "y": 7896
                 },
                 {
                   "id": "AND-101",
@@ -31174,7 +31318,7 @@
                   "label": "AND-101",
                   "width": 1,
                   "x": 912,
-                  "y": 7632
+                  "y": 7896
                 },
                 {
                   "id": "slot-5",
@@ -31182,7 +31326,7 @@
                   "label": "slot-5",
                   "width": 1,
                   "x": 1296,
-                  "y": 7692,
+                  "y": 7956,
                   "partId": "one-slot"
                 },
                 {
@@ -31191,7 +31335,7 @@
                   "label": "mux-102",
                   "width": 6,
                   "x": 1680,
-                  "y": 7608
+                  "y": 7872
                 },
                 {
                   "id": "compare-103",
@@ -31199,7 +31343,7 @@
                   "label": "compare-103",
                   "width": 3,
                   "x": 2064,
-                  "y": 7632
+                  "y": 7896
                 },
                 {
                   "id": "AND-104",
@@ -31207,7 +31351,7 @@
                   "label": "AND-104",
                   "width": 1,
                   "x": 2448,
-                  "y": 7632
+                  "y": 7896
                 },
                 {
                   "id": "less-105",
@@ -31215,7 +31359,7 @@
                   "label": "less-105",
                   "width": 4,
                   "x": 2832,
-                  "y": 7632
+                  "y": 7896
                 },
                 {
                   "id": "constant-4-5",
@@ -31223,7 +31367,7 @@
                   "label": "Constant 5",
                   "width": 4,
                   "x": 144,
-                  "y": 8016,
+                  "y": 8280,
                   "addressBits": 1,
                   "contents": {
                     "0": "0101"
@@ -31235,7 +31379,7 @@
                   "label": "NOT-106",
                   "width": 1,
                   "x": 528,
-                  "y": 8016
+                  "y": 8280
                 },
                 {
                   "id": "compare-107",
@@ -31243,7 +31387,7 @@
                   "label": "compare-107",
                   "width": 3,
                   "x": 912,
-                  "y": 8016
+                  "y": 8280
                 },
                 {
                   "id": "AND-108",
@@ -31251,7 +31395,7 @@
                   "label": "AND-108",
                   "width": 1,
                   "x": 1296,
-                  "y": 8016
+                  "y": 8280
                 },
                 {
                   "id": "compare-109",
@@ -31259,7 +31403,7 @@
                   "label": "compare-109",
                   "width": 3,
                   "x": 1680,
-                  "y": 8016
+                  "y": 8280
                 },
                 {
                   "id": "AND-110",
@@ -31267,7 +31411,7 @@
                   "label": "AND-110",
                   "width": 1,
                   "x": 2064,
-                  "y": 8016
+                  "y": 8280
                 },
                 {
                   "id": "slot-4",
@@ -31275,7 +31419,7 @@
                   "label": "slot-4",
                   "width": 1,
                   "x": 2448,
-                  "y": 8076,
+                  "y": 8340,
                   "partId": "one-slot"
                 },
                 {
@@ -31284,7 +31428,7 @@
                   "label": "mux-111",
                   "width": 6,
                   "x": 2832,
-                  "y": 7992
+                  "y": 8256
                 },
                 {
                   "id": "constant-3-3",
@@ -31292,7 +31436,7 @@
                   "label": "Constant 3",
                   "width": 3,
                   "x": 144,
-                  "y": 8400,
+                  "y": 8664,
                   "addressBits": 1,
                   "contents": {
                     "0": "011"
@@ -31304,7 +31448,7 @@
                   "label": "compare-112",
                   "width": 3,
                   "x": 528,
-                  "y": 8400
+                  "y": 8664
                 },
                 {
                   "id": "AND-113",
@@ -31312,7 +31456,7 @@
                   "label": "AND-113",
                   "width": 1,
                   "x": 912,
-                  "y": 8400
+                  "y": 8664
                 },
                 {
                   "id": "less-114",
@@ -31320,7 +31464,7 @@
                   "label": "less-114",
                   "width": 4,
                   "x": 1296,
-                  "y": 8400
+                  "y": 8664
                 },
                 {
                   "id": "constant-4-4",
@@ -31328,7 +31472,7 @@
                   "label": "Constant 4",
                   "width": 4,
                   "x": 1680,
-                  "y": 8400,
+                  "y": 8664,
                   "addressBits": 1,
                   "contents": {
                     "0": "0100"
@@ -31340,7 +31484,7 @@
                   "label": "NOT-115",
                   "width": 1,
                   "x": 2064,
-                  "y": 8400
+                  "y": 8664
                 },
                 {
                   "id": "compare-116",
@@ -31348,7 +31492,7 @@
                   "label": "compare-116",
                   "width": 3,
                   "x": 2448,
-                  "y": 8400
+                  "y": 8664
                 },
                 {
                   "id": "AND-117",
@@ -31356,7 +31500,7 @@
                   "label": "AND-117",
                   "width": 1,
                   "x": 2832,
-                  "y": 8400
+                  "y": 8664
                 },
                 {
                   "id": "compare-118",
@@ -31364,7 +31508,7 @@
                   "label": "compare-118",
                   "width": 3,
                   "x": 144,
-                  "y": 8664
+                  "y": 8928
                 },
                 {
                   "id": "AND-119",
@@ -31372,7 +31516,7 @@
                   "label": "AND-119",
                   "width": 1,
                   "x": 528,
-                  "y": 8664
+                  "y": 8928
                 },
                 {
                   "id": "slot-3",
@@ -31380,7 +31524,7 @@
                   "label": "slot-3",
                   "width": 1,
                   "x": 912,
-                  "y": 8724,
+                  "y": 8988,
                   "partId": "one-slot"
                 },
                 {
@@ -31389,7 +31533,7 @@
                   "label": "mux-120",
                   "width": 6,
                   "x": 1296,
-                  "y": 8640
+                  "y": 8904
                 },
                 {
                   "id": "constant-3-2",
@@ -31397,7 +31541,7 @@
                   "label": "Constant 2",
                   "width": 3,
                   "x": 1680,
-                  "y": 8664,
+                  "y": 8928,
                   "addressBits": 1,
                   "contents": {
                     "0": "010"
@@ -31409,7 +31553,7 @@
                   "label": "compare-121",
                   "width": 3,
                   "x": 2064,
-                  "y": 8664
+                  "y": 8928
                 },
                 {
                   "id": "AND-122",
@@ -31417,7 +31561,7 @@
                   "label": "AND-122",
                   "width": 1,
                   "x": 2448,
-                  "y": 8664
+                  "y": 8928
                 },
                 {
                   "id": "less-123",
@@ -31425,7 +31569,7 @@
                   "label": "less-123",
                   "width": 4,
                   "x": 2832,
-                  "y": 8664
+                  "y": 8928
                 },
                 {
                   "id": "constant-4-3",
@@ -31433,7 +31577,7 @@
                   "label": "Constant 3",
                   "width": 4,
                   "x": 144,
-                  "y": 9048,
+                  "y": 9312,
                   "addressBits": 1,
                   "contents": {
                     "0": "0011"
@@ -31445,7 +31589,7 @@
                   "label": "NOT-124",
                   "width": 1,
                   "x": 528,
-                  "y": 9048
+                  "y": 9312
                 },
                 {
                   "id": "compare-125",
@@ -31453,7 +31597,7 @@
                   "label": "compare-125",
                   "width": 3,
                   "x": 912,
-                  "y": 9048
+                  "y": 9312
                 },
                 {
                   "id": "AND-126",
@@ -31461,7 +31605,7 @@
                   "label": "AND-126",
                   "width": 1,
                   "x": 1296,
-                  "y": 9048
+                  "y": 9312
                 },
                 {
                   "id": "compare-127",
@@ -31469,7 +31613,7 @@
                   "label": "compare-127",
                   "width": 3,
                   "x": 1680,
-                  "y": 9048
+                  "y": 9312
                 },
                 {
                   "id": "AND-128",
@@ -31477,7 +31621,7 @@
                   "label": "AND-128",
                   "width": 1,
                   "x": 2064,
-                  "y": 9048
+                  "y": 9312
                 },
                 {
                   "id": "slot-2",
@@ -31485,7 +31629,7 @@
                   "label": "slot-2",
                   "width": 1,
                   "x": 2448,
-                  "y": 9108,
+                  "y": 9372,
                   "partId": "one-slot"
                 },
                 {
@@ -31494,7 +31638,7 @@
                   "label": "mux-129",
                   "width": 6,
                   "x": 2832,
-                  "y": 9024
+                  "y": 9288
                 },
                 {
                   "id": "compare-130",
@@ -31502,7 +31646,7 @@
                   "label": "compare-130",
                   "width": 3,
                   "x": 144,
-                  "y": 9432
+                  "y": 9696
                 },
                 {
                   "id": "AND-131",
@@ -31510,7 +31654,7 @@
                   "label": "AND-131",
                   "width": 1,
                   "x": 528,
-                  "y": 9432
+                  "y": 9696
                 },
                 {
                   "id": "less-132",
@@ -31518,7 +31662,7 @@
                   "label": "less-132",
                   "width": 4,
                   "x": 912,
-                  "y": 9432
+                  "y": 9696
                 },
                 {
                   "id": "constant-4-2",
@@ -31526,7 +31670,7 @@
                   "label": "Constant 2",
                   "width": 4,
                   "x": 1296,
-                  "y": 9432,
+                  "y": 9696,
                   "addressBits": 1,
                   "contents": {
                     "0": "0010"
@@ -31538,7 +31682,7 @@
                   "label": "NOT-133",
                   "width": 1,
                   "x": 1680,
-                  "y": 9432
+                  "y": 9696
                 },
                 {
                   "id": "compare-134",
@@ -31546,7 +31690,7 @@
                   "label": "compare-134",
                   "width": 3,
                   "x": 2064,
-                  "y": 9432
+                  "y": 9696
                 },
                 {
                   "id": "AND-135",
@@ -31554,7 +31698,7 @@
                   "label": "AND-135",
                   "width": 1,
                   "x": 2448,
-                  "y": 9432
+                  "y": 9696
                 },
                 {
                   "id": "compare-136",
@@ -31562,7 +31706,7 @@
                   "label": "compare-136",
                   "width": 3,
                   "x": 2832,
-                  "y": 9432
+                  "y": 9696
                 },
                 {
                   "id": "AND-137",
@@ -31570,7 +31714,7 @@
                   "label": "AND-137",
                   "width": 1,
                   "x": 144,
-                  "y": 9696
+                  "y": 9960
                 },
                 {
                   "id": "slot-1",
@@ -31578,7 +31722,7 @@
                   "label": "slot-1",
                   "width": 1,
                   "x": 528,
-                  "y": 9756,
+                  "y": 10020,
                   "partId": "one-slot"
                 },
                 {
@@ -31587,7 +31731,7 @@
                   "label": "mux-138",
                   "width": 6,
                   "x": 912,
-                  "y": 9672
+                  "y": 9936
                 },
                 {
                   "id": "compare-139",
@@ -31595,7 +31739,7 @@
                   "label": "compare-139",
                   "width": 3,
                   "x": 1296,
-                  "y": 9696
+                  "y": 9960
                 },
                 {
                   "id": "AND-140",
@@ -31603,7 +31747,7 @@
                   "label": "AND-140",
                   "width": 1,
                   "x": 1680,
-                  "y": 9696
+                  "y": 9960
                 },
                 {
                   "id": "less-141",
@@ -31611,7 +31755,7 @@
                   "label": "less-141",
                   "width": 4,
                   "x": 2064,
-                  "y": 9696
+                  "y": 9960
                 },
                 {
                   "id": "NOT-142",
@@ -31619,7 +31763,7 @@
                   "label": "NOT-142",
                   "width": 1,
                   "x": 2448,
-                  "y": 9696
+                  "y": 9960
                 },
                 {
                   "id": "compare-143",
@@ -31627,7 +31771,7 @@
                   "label": "compare-143",
                   "width": 3,
                   "x": 2832,
-                  "y": 9696
+                  "y": 9960
                 },
                 {
                   "id": "AND-144",
@@ -31635,7 +31779,7 @@
                   "label": "AND-144",
                   "width": 1,
                   "x": 144,
-                  "y": 10080
+                  "y": 10344
                 },
                 {
                   "id": "compare-145",
@@ -31643,7 +31787,7 @@
                   "label": "compare-145",
                   "width": 3,
                   "x": 528,
-                  "y": 10080
+                  "y": 10344
                 },
                 {
                   "id": "AND-146",
@@ -31651,7 +31795,7 @@
                   "label": "AND-146",
                   "width": 1,
                   "x": 912,
-                  "y": 10080
+                  "y": 10344
                 },
                 {
                   "id": "slot-0",
@@ -31659,7 +31803,7 @@
                   "label": "slot-0",
                   "width": 1,
                   "x": 1296,
-                  "y": 10140,
+                  "y": 10404,
                   "partId": "one-slot"
                 },
                 {
@@ -31668,7 +31812,7 @@
                   "label": "mux-147",
                   "width": 6,
                   "x": 1680,
-                  "y": 10056
+                  "y": 10320
                 },
                 {
                   "id": "sample",
@@ -31676,7 +31820,7 @@
                   "label": "sample",
                   "width": 6,
                   "x": 144,
-                  "y": 10464
+                  "y": 10728
                 },
                 {
                   "id": "chrAddr",
@@ -31684,7 +31828,7 @@
                   "label": "chrAddr",
                   "width": 13,
                   "x": 528,
-                  "y": 10464
+                  "y": 10728
                 },
                 {
                   "id": "oamByte",
@@ -31692,7 +31836,7 @@
                   "label": "oamByte",
                   "width": 8,
                   "x": 912,
-                  "y": 10464
+                  "y": 10728
                 },
                 {
                   "id": "overflow",
@@ -31700,7 +31844,7 @@
                   "label": "overflow",
                   "width": 1,
                   "x": 1296,
-                  "y": 10464
+                  "y": 10728
                 }
               ],
               "wires": [
@@ -32036,6 +32180,39 @@
                 },
                 {
                   "from": {
+                    "node": "mux-5",
+                    "pin": 0
+                  },
+                  "to": {
+                    "node": "stored-attribute-bits",
+                    "pin": 0
+                  },
+                  "points": []
+                },
+                {
+                  "from": {
+                    "node": "constant-1-0",
+                    "pin": 0
+                  },
+                  "to": {
+                    "node": "constant-8-e3",
+                    "pin": 0
+                  },
+                  "points": []
+                },
+                {
+                  "from": {
+                    "node": "constant-8-e3",
+                    "pin": 0
+                  },
+                  "to": {
+                    "node": "stored-attribute-bits",
+                    "pin": 1
+                  },
+                  "points": []
+                },
+                {
+                  "from": {
                     "node": "constant-1-0",
                     "pin": 0
                   },
@@ -32300,7 +32477,7 @@
                 },
                 {
                   "from": {
-                    "node": "mux-5",
+                    "node": "stored-attribute-bits",
                     "pin": 0
                   },
                   "to": {

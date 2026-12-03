@@ -36,8 +36,13 @@ export function spritesCircuit() {
   const oamBus = b.mux(dmaWrite, data, dmaData)
   const byte = b.slice(oamAddr, 0, 2)
   const primaryIndex = b.mux(b.or(write, oamRead), b.slice(dot, 0, 6), b.slice(oamAddr, 2, 6))
+  // Attribute bits 2–4 have no storage cells in primary OAM.
+  const attributeBits = b.node('stored-attribute-bits', 'AND', 8)
+  b.wire(oamBus, attributeBits)
+  b.wire(b.constant(8, 0xe3), attributeBits, 1)
   const banks = ['Y', 'tile', 'attributes', 'X'].map((name, i) =>
-    b.ram('primary-OAM-' + name, 8, primaryIndex, oamBus, clk, b.and(write, b.is(byte, i))))
+    b.ram('primary-OAM-' + name, 8, primaryIndex, name === 'attributes' ? attributeBits : oamBus,
+      clk, b.and(write, b.is(byte, i))))
   const [y, tile, attr, x] = banks
   const oamByte = b.choose(byte, banks)
   b.newRow()
