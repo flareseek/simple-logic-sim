@@ -799,10 +799,23 @@ async function openCircuit(next: unknown) {
 
 // Some activations keep focus in the inspector. Queue its edit before the
 // replacement so the unsaved-changes check sees the same revision as Save.
+let pendingReplacements = 0
 function requestOpen(read: () => unknown, pressDrafts: Promise<boolean>[]) {
   const drafts = [...pressDrafts, ...inspector.captureEdits()]
+  // A replacement resets the placement tool and changes the destination sheet.
+  // Expose the palette and grid again once the last queued file has settled.
+  pendingReplacements++
+  el('palette').inert = el('schematic').inert = true
+  el('sheet-panel').setAttribute('aria-busy', 'true')
   void commands.enqueue(async () => {
-    if (!(await Promise.all(drafts)).includes(false)) await openCircuit(await read())
+    try {
+      if (!(await Promise.all(drafts)).includes(false)) await openCircuit(await read())
+    } finally {
+      if (--pendingReplacements === 0) {
+        el('palette').inert = el('schematic').inert = false
+        el('sheet-panel').removeAttribute('aria-busy')
+      }
+    }
   })
 }
 

@@ -564,6 +564,8 @@ kbd {
 .sheet-tab svg { width: 14px; height: 14px; flex: none; }
 .sheet-tab-close { padding: 0 5px; height: 28px; margin-inline-end: 2px; }
 .sheet-tab button:hover { background: #e4ede2; }
+.sheet[aria-busy="true"] { cursor: progress; }
+#palette[inert] { opacity: 0.55; }
 .sheet {
   flex: 1;
   position: relative;

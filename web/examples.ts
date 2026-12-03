@@ -1,4 +1,5 @@
 import type { CircuitDocument, Kind, Point } from './model';
+import nesBoardUrl from '../examples/nes.logic.json?url';
 import gatedSr from '../gated-sr-latch.logic.json';
 import dLatch from '../examples/d-latch.logic.json';
 import dFlipFlop from '../examples/d-flip-flop.logic.json';
@@ -9,9 +10,15 @@ import bufferBusReceiver from '../examples/buffer-bus-receiver.logic.json';
 import bufferClockPipeline from '../examples/buffer-clock-pipeline.logic.json';
 import controlledBufferBus from '../examples/controlled-buffer-bus.logic.json';
 
+async function loadNesBoard(): Promise<unknown> {
+  const file = await fetch(nesBoardUrl);
+  if (!file.ok) throw Error('Could not load the NES circuit.');
+  return file.json();
+}
+
 export function exampleDocument(id: string | null | undefined) {
   switch (id) {
-    case 'nes': return import('../examples/nes.logic.json?raw').then(file => JSON.parse(file.default));
+    case 'nes': return loadNesBoard();
     case 'gated-sr': return gatedSr;
     case 'd-latch': return dLatch;
     case 'd-flip-flop': return dFlipFlop;
