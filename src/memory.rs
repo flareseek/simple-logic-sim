@@ -3,7 +3,10 @@
 use crate::circuit::{Kind, Node};
 use crate::signal::Signal;
 use serde::Deserialize;
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(variant_identifier, rename_all = "lowercase")]
@@ -98,6 +101,44 @@ impl Storage {
                 }
             }
             _ => unreachable!("only compatible storage layouts are restored"),
+        }
+    }
+
+    pub(crate) fn binary_overrides(&self, width: u8) -> Option<BTreeMap<u32, u32>> {
+        let Words::Array { initial, overrides } = &self.words else {
+            unreachable!()
+        };
+        let mask = Signal::width_mask(width);
+        if initial
+            .values()
+            .chain(overrides.values())
+            .any(|s| s.known != mask)
+        {
+            return None;
+        }
+        Some(
+            overrides
+                .iter()
+                .map(|(&address, value)| (address, value.bits as u32))
+                .collect(),
+        )
+    }
+
+    pub(crate) fn replace_binary_overrides(&mut self, words: &BTreeMap<u32, u32>, width: u8) {
+        let Words::Array { initial, overrides } = &mut self.words else {
+            unreachable!()
+        };
+        let zero = Signal::zero(width);
+        let overrides = Arc::make_mut(overrides);
+        overrides.clear();
+        for (&address, &bits) in words {
+            let value = Signal {
+                bits: u128::from(bits),
+                ..zero
+            };
+            if value != *initial.get(&address).unwrap_or(&zero) {
+                overrides.insert(address, value);
+            }
         }
     }
 

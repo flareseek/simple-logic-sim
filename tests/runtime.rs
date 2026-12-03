@@ -511,3 +511,134 @@ fn ten_thousand_edges_match_step_across_input_changes_and_ram_banks() {
         assert_eq!(values(&mut fast), values(&mut manual));
     }
 }
+
+#[test]
+fn binary_handoff_resumes_both_clock_phases_with_ram_inputs_and_absolute_trace() {
+    let bus =
+        json!({"bus":{"address":{"node":"addr"},"data":{"node":"probe"},"rw":{"node":"clk"}}});
+    for edges in [0, 3, 4, 9] {
+        let mut original = stateful();
+        original.set_input("addr", "1").unwrap();
+        run(&mut original, edges, 1000);
+        let state = original.binary_state().unwrap();
+        let snapshot: Value = serde_json::from_str(&state).unwrap();
+        assert_eq!(snapshot["edges"], edges);
+        assert_eq!(snapshot["high"], edges % 2 == 1);
+        assert_eq!(snapshot["inputs"], json!({"addr":1,"one":1}));
+        assert_eq!(snapshot["registers"], json!({"ff":edges.div_ceil(2) % 2}));
+        assert_eq!(
+            snapshot["ram"]["ram"],
+            if edges == 3 || edges == 4 {
+                json!({"1":1})
+            } else {
+                json!({})
+            }
+        );
+
+        let mut resumed = stateful();
+        run(&mut resumed, 7, 1000);
+        values(&mut resumed);
+        observe(&mut resumed, &bus);
+        resumed.restore_binary_state(&state).unwrap();
+        assert!(trace(&mut resumed).is_empty());
+        assert_eq!(values(&mut resumed), values(&mut original));
+        observe(&mut original, &bus);
+        for _ in 0..4 {
+            run(&mut original, 1, 1000);
+            run(&mut resumed, 1, 1000);
+            assert_eq!(values(&mut resumed), values(&mut original));
+            assert_eq!(trace(&mut resumed), trace(&mut original));
+        }
+    }
+}
+
+#[test]
+fn binary_handoff_rejects_unknown_unsettled_and_malformed_state_without_partial_update() {
+    let mut sim = stateful();
+    assert!(sim.binary_state().is_err());
+    run(&mut sim, 3, 1000);
+    let state: Value = serde_json::from_str(&sim.binary_state().unwrap()).unwrap();
+    for invalid in [
+        json!({"registers":{}}),
+        json!({"registers":{"ff":2}}),
+        json!({"ram":{"ram":{"2":1}}}),
+        json!({"ram":{"ram":{"0":2}}}),
+        json!({"inputs":{"addr":1,"one":1,"extra":0}}),
+        json!({"edges":9007199254740992u64}),
+    ] {
+        let mut bad = state.clone();
+        for (key, value) in invalid.as_object().unwrap() {
+            bad[key] = value.clone();
+        }
+        assert!(
+            sim.restore_binary_state(&bad.to_string()).is_err(),
+            "accepted {bad}"
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(&sim.binary_state().unwrap()).unwrap(),
+            state
+        );
+    }
+    sim.set_input("addr", "X").unwrap();
+    run(&mut sim, 0, 100);
+    assert!(sim.binary_state().is_err());
+    let mut unknown = simulator(
+        json!([
+            {"id":"a","kind":"Input","width":1,"value":"0"},
+            {"id":"m","kind":"RAM","width":1,"addressBits":1,"contents":{"1":"X"}}
+        ]),
+        vec![wire("a", 0, "m", 0)],
+    );
+    run(&mut unknown, 0, 100);
+    assert!(unknown.binary_state().is_err());
+}
+
+#[test]
+fn observer_handoff_preserves_partial_rgb_frame_and_audio_phase() {
+    let create = || {
+        simulator(
+            json!([
+                {"id":"clock","kind":"Clock","width":1},
+                {"id":"color","kind":"Input","width":24,"value":"000100100011010001010110"},
+                {"id":"level","kind":"Input","width":8,"value":"01000000"},
+                {"id":"sync","kind":"Input","width":1,"value":"0"}
+            ]),
+            vec![],
+        )
+    };
+    let cfg = json!({"display":{"pixel":{"node":"color"},"strobe":{"node":"clock"},"frame":{"node":"sync"}},
+        "audio":{"sample":{"node":"level"},"clock":{"node":"clock"}}});
+    let mut from = create();
+    run(&mut from, 0, 100);
+    observe(&mut from, &cfg);
+    from.set_audio_clock_hz(50_000).unwrap();
+    from.run_clocked_edges(3, 100);
+    from.take_edge_audio();
+    let pixels = from.partial_raster();
+    assert_eq!(pixels, [0x123456, 0x123456]);
+    let audio = from.audio_timeline();
+    assert_eq!(audio, [64., 44_000., 50_000.]);
+
+    let mut to = create();
+    to.restore_binary_state(&from.binary_state().unwrap())
+        .unwrap();
+    observe(&mut to, &cfg);
+    to.restore_partial_raster(&pixels).unwrap();
+    to.restore_audio_timeline(&audio).unwrap();
+    assert!(to.restore_partial_raster(&[0x1000000]).is_err());
+    assert!(to.restore_audio_timeline(&[1., 100_000., 50_000.]).is_err());
+    for sim in [&mut from, &mut to] {
+        sim.set_input("color", "111111110000000000000001").unwrap();
+        sim.set_input("level", "11111111").unwrap();
+        sim.run_clocked_edges(2, 100);
+        sim.set_input("sync", "1").unwrap();
+        run(sim, 0, 100);
+    }
+    assert_eq!(to.take_edge_audio(), from.take_edge_audio());
+    let frame = to.take_frame();
+    assert_eq!(
+        &frame[..12],
+        &[0x12, 0x34, 0x56, 255, 0x12, 0x34, 0x56, 255, 255, 0, 1, 255]
+    );
+    assert_eq!(frame, from.take_frame());
+}

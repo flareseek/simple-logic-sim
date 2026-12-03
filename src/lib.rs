@@ -58,6 +58,50 @@ impl Simulator {
         })
     }
 
+    /// Export the settled sources, synchronous storage and absolute clock position.
+    pub fn binary_state(&self) -> Result<String, String> {
+        self.engine.binary_state()
+    }
+
+    /// Restore a handoff for this compiler-validated synchronous topology and settle
+    /// combinational outputs without advancing the clock or generating observer events.
+    pub fn restore_binary_state(&mut self, json: &str) -> Result<(), String> {
+        self.engine.restore_binary_state(json)
+    }
+
+    /// Already scanned 0xRRGGBB pixels of the current frame. Length is the raster cursor.
+    pub fn partial_raster(&self) -> Vec<u32> {
+        self.engine
+            .observers
+            .as_ref()
+            .map_or_else(Vec::new, |o| o.partial_raster())
+    }
+
+    pub fn restore_partial_raster(&mut self, pixels: &[u32]) -> Result<(), String> {
+        match &mut self.engine.observers {
+            Some(o) => o.restore_partial_raster(pixels),
+            None if pixels.is_empty() => Ok(()),
+            None => Err("No display configured".into()),
+        }
+    }
+
+    /// Held DAC level, integer resampler phase and clock cycles per second.
+    /// Without an audio observer the timeline is empty.
+    pub fn audio_timeline(&self) -> Vec<f64> {
+        self.engine
+            .observers
+            .as_ref()
+            .map_or_else(Vec::new, |o| o.audio_timeline())
+    }
+
+    pub fn restore_audio_timeline(&mut self, timeline: &[f64]) -> Result<(), String> {
+        match &mut self.engine.observers {
+            Some(o) => o.restore_audio_timeline(timeline),
+            None if timeline.is_empty() => Ok(()),
+            None => Err("No audio configured".into()),
+        }
+    }
+
     pub fn set_input(&mut self, id: &str, value: &str) -> Result<(), String> {
         self.engine.set_input(id, value)
     }

@@ -1,4 +1,6 @@
 //! Schedule and commit simultaneous propagation waves, within each requested work budget.
+mod binary;
+
 use crate::circuit::{Circuit, ExtensionType, Kind, WiringTiming};
 use crate::memory::{Sampling, StorageUpdate};
 use crate::observe::{AudioTiming, Observers};
@@ -209,7 +211,7 @@ pub(crate) struct Engine {
     clock: Signal,
     edge_count: u64,
     edge_pending: bool,
-    observers: Option<Box<Observers>>,
+    pub(crate) observers: Option<Box<Observers>>,
     levels: Vec<Signal>,
     waves: Waves,
     cursor: usize,

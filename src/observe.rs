@@ -527,6 +527,91 @@ impl Observers {
         }
     }
 
+    /// Reconnect transition detection at a settled boundary without generating an event.
+    pub(crate) fn baseline(&mut self, levels: &[Signal]) {
+        let reset = |t: &mut Transition| t.previous = levels[t.channel.slot];
+        if let Some(display) = &mut self.display {
+            reset(&mut display.frame);
+            reset(&mut display.strobe);
+        }
+        if let Some(audio) = &mut self.audio {
+            reset(&mut audio.clock);
+        }
+        if let Some(strobe) = self.bus.as_mut().and_then(|bus| bus.strobe.as_mut()) {
+            reset(strobe);
+        }
+        if let Some(trigger) = &mut self.trigger {
+            reset(&mut trigger.transition);
+        }
+    }
+
+    pub(crate) fn partial_raster(&self) -> Vec<u32> {
+        self.display.as_ref().map_or_else(Vec::new, |display| {
+            display
+                .scanning
+                .chunks_exact(4)
+                .map(|rgba| u32::from_be_bytes([0, rgba[0], rgba[1], rgba[2]]))
+                .collect()
+        })
+    }
+
+    pub(crate) fn restore_partial_raster(&mut self, pixels: &[u32]) -> Result<(), String> {
+        let Some(display) = &mut self.display else {
+            return if pixels.is_empty() {
+                Ok(())
+            } else {
+                Err("No display configured".into())
+            };
+        };
+        if pixels.len() > PIXELS || pixels.iter().any(|&rgb| rgb > 0xffffff) {
+            return Err("Invalid partial RGB raster".into());
+        }
+        display.scanning.clear();
+        display.scanning.reserve(pixels.len() * 4);
+        for rgb in pixels {
+            let [_, r, g, b] = rgb.to_be_bytes();
+            display.scanning.extend_from_slice(&[r, g, b, 255]);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn audio_timeline(&self) -> Vec<f64> {
+        self.audio.as_ref().map_or_else(Vec::new, |a| {
+            vec![
+                f64::from(a.held_level),
+                a.pcm_phase as f64,
+                (a.edge_rate / 2) as f64,
+            ]
+        })
+    }
+
+    pub(crate) fn restore_audio_timeline(&mut self, timeline: &[f64]) -> Result<(), String> {
+        let Some(audio) = &mut self.audio else {
+            return if timeline.is_empty() {
+                Ok(())
+            } else {
+                Err("No audio configured".into())
+            };
+        };
+        let &[held, phase, hz] = timeline else {
+            return Err("Invalid audio timeline".into());
+        };
+        if !timeline
+            .iter()
+            .all(|n| n.is_finite() && n.fract() == 0. && *n >= 0.)
+            || held > 255.
+            || hz > f64::from(u32::MAX)
+            || (hz != 0. && hz < f64::from(AUDIO_RATE / 2))
+            || phase >= (2. * hz).max(1.)
+        {
+            return Err("Invalid audio timeline".into());
+        }
+        audio.held_level = held as u8;
+        audio.pcm_phase = phase as u64;
+        audio.edge_rate = 2 * hz as u64;
+        Ok(())
+    }
+
     pub(crate) fn take_trace(&mut self) -> String {
         self.bus
             .as_mut()
