@@ -6,7 +6,7 @@ PPU(Picture Processing Unit)는 매 클럭마다 화면의 다음 위치로 이�
 
 1. 저장소 루트의 터미널에서 아래 명령을 실행한다. 마지막 인자는 생성할 파일 경로다.
 2. Logicbench의 **Open**으로 생성된 `ppu.logic.json`을 연다. CPU가 없는 단독 실습판이므로 `cpuTick`, `reg`, `cpuRead`, `cpuWrite`, `dataIn`, `chrData`, `dmaWrite`, `dmaData`를 직접 바꿀 수 있다.
-3. **Select**에서 `timing`을 더블클릭한다. `horizontal-dot`과 `vertical-line`이 0인지 신호 모니터에서 확인한다. 클럭이 0일 때 **Step**을 한 번 누르면 상승 에지가 되어 dot가 1이 된다. 한 번 더 누르면 하강 에지가 되고 dot는 1을 유지한다. 실습에서 **한 사이클**은 이렇게 두 번 누르는 동작이다.
+3. **Select**에서 `timing`을 더블클릭한다. `horizontal-dot`과 `vertical-line` 레지스터를 차례로 선택해 오른쪽 Inspector에서 출력값 0을 확인한다. 두 값을 함께 보려면 **Probe**를 각 출력 핀에 붙여 신호 모니터에 표시한다. 클럭이 0일 때 **Step**을 한 번 누르면 상승 에지가 되어 dot가 1이 된다. 한 번 더 누르면 하강 에지가 되고 dot는 1을 유지한다. 실습에서 **한 사이클**은 이렇게 두 번 누르는 동작이다.
 4. 완성 보드에서는 `ppu`를 열고 같은 신호를 찾을 수 있다. PPU의 하위 시트는 `timing`(좌표), `background → scroll`(주소), `background`(배경), `sprites → slot-0`(스프라이트 한 칸), `palette`(색 합성)다. 각 시트의 위쪽에는 입력 핀, 아래쪽에는 출력 핀이 모여 있다.
 
 ```sh
