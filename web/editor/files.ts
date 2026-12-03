@@ -18,7 +18,7 @@ export function downloadCircuit(circuit: CircuitDocument) {
 }
 
 interface FileActions {
-  requestOpen(read: () => unknown): void
+  requestOpen(read: () => unknown, drafts: Promise<boolean>[]): void
   save(drafts: Promise<boolean>[]): void
   rename(name: string): void
   name(): string
@@ -26,10 +26,16 @@ interface FileActions {
 }
 
 export function bindFileControls(inspector: ComponentInspector, actions: FileActions) {
-  el('open').onclick = () => el<HTMLInputElement>('file').click()
-  el<HTMLInputElement>('file').onchange = (event) => {
-    const input = event.target as HTMLInputElement,
-      file = input.files?.[0]
+  const input = el<HTMLInputElement>('file')
+  let chooserDrafts: Promise<boolean>[] = []
+  inspector.onToolbarAction(el('open'), drafts => {
+    chooserDrafts = drafts
+    input.click()
+  })
+  input.oncancel = () => { chooserDrafts = [] }
+  input.onchange = () => {
+    const file = input.files?.[0], drafts = chooserDrafts
+    chooserDrafts = []
     input.value = ''
     if (file)
       actions.requestOpen(async () => {
@@ -38,18 +44,20 @@ export function bindFileControls(inspector: ComponentInspector, actions: FileAct
         } catch {
           throw Error('Could not read this file as circuit JSON.')
         }
-      })
+      }, drafts)
   }
   inspector.onToolbarAction(el('save'), actions.save)
-  el('new').onclick = () => actions.requestOpen(emptyCircuit)
+  inspector.onToolbarAction(el('new'), drafts => actions.requestOpen(emptyCircuit, drafts))
   const menu = el('example-menu')
   const examples = el('examples')
-  function showMenu(open: boolean) {
+  let exampleDrafts: Promise<boolean>[] = []
+  function showMenu(open: boolean, drafts: Promise<boolean>[] = []) {
+    exampleDrafts = open ? drafts : []
     menu.hidden = !open
     examples.setAttribute('aria-expanded', String(open))
     if (open) examples.focus()
   }
-  examples.onclick = () => showMenu(menu.hidden)
+  inspector.onToolbarAction(examples, drafts => showMenu(menu.hidden, drafts))
   examples.onkeydown = event => {
     // Selecting an example restores focus here while Enter can still be held.
     if (event.key === 'Enter' && event.repeat) event.preventDefault()
@@ -72,10 +80,11 @@ export function bindFileControls(inspector: ComponentInspector, actions: FileAct
   }
   menu.querySelectorAll<HTMLElement>('[data-example]').forEach((button) => {
     button.onclick = () => {
+      const drafts = exampleDrafts
       showMenu(false)
       examples.focus()
       const example = exampleDocument(button.dataset.example)
-      if (example) actions.requestOpen(() => example)
+      if (example) actions.requestOpen(() => example, drafts)
     }
   })
   const rename = el<HTMLDialogElement>('rename-dialog')

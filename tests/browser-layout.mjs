@@ -225,6 +225,8 @@ await withBrowser(async (page, _version, origin) => {
 
   await page.goto(origin);
   await el('#engine-status').filter({ hasText: 'Engine ready' }).waitFor();
+  await el('#new').click();
+  await el('#counts').filter({ hasText: '0 components · 0 wires' }).waitFor();
   const touch = await page.context().newCDPSession(page);
   await touch.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
   const sendTouch = (type, points) => touch.send('Input.dispatchTouchEvent', {

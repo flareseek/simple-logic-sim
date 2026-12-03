@@ -1132,7 +1132,7 @@ dialog h2 {
 }
 @media (max-width: 650px) {
   body {
-    grid-template-rows: 52px 96px minmax(0, 1fr) 27px;
+    grid-template-rows: 52px 96px minmax(0, 1fr) minmax(27px, auto);
   }
   .brand {
     font-size: 19px;

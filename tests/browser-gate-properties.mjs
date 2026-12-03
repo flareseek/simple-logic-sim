@@ -334,9 +334,11 @@ await withBrowser(async (page, _version, origin) => {
   await checkWidths([]);
   assert(await page.locator('#undo').isDisabled(), 'hiding widths does not change circuit history');
   assert.equal(await page.locator('#edge-count').textContent(), 'Edge 1');
+  await page.locator('#autosave-status').getByText('Saved in this browser', { exact: true }).waitFor();
   await page.reload();
+  await page.getByTitle('Inspect Switch', { exact: true }).waitFor();
   await observeCanvasText();
-  await open(pinWidths);
+  await page.locator('#fit').click();
   assert.equal(await showWidths.isChecked(), false);
   await checkWidths([]);
   await showWidths.check();

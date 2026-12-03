@@ -9,6 +9,9 @@ await withBrowser(async (page, _version, origin) => {
   const { canvas, uploadCircuit } = workbench(page);
   await page.setViewportSize({ width: 2200, height: 1080 });
   page.setDefaultTimeout(5000);
+  await page.goto(origin);
+  // Each case intentionally replaces the preceding circuit and its input edits.
+  page.on('dialog', dialog => dialog.accept());
   const monitor = label => page.getByTitle('Inspect ' + label, { exact: true }).locator('code');
   const waitText = (locator, text) => locator.getByText(text, { exact: true }).waitFor();
   const setField = async (selector, value) => {
@@ -20,7 +23,7 @@ await withBrowser(async (page, _version, origin) => {
   // Start at the editor's default zoom and place each gate from the palette.
   // All opens, edits, edges and readouts use the same controls as the user.
   async function build(design) {
-    await page.goto(origin);
+    await page.locator('#new').click();
     await waitText(page.locator('#counts'), '0 components · 0 wires');
     for (const [i, node] of design.nodes.entries()) {
       await page.locator('[data-kind="' + node.kind + '"]').click();
@@ -130,7 +133,6 @@ await withBrowser(async (page, _version, origin) => {
     { from: { node: 'enable', pin: 0 }, to: { node: buffer.id, pin: 1 }, points: [] },
     { from: { node: 'external', pin: 0 }, to: { node: buffer.id, pin: 0, side: 'out' }, points: [] },
   );
-  await page.goto(origin);
   await uploadCircuit(shared, 'shared-latch.logic.json');
   await waitText(page.locator('#project-title'), shared.name);
   await step('1'); await outputs('1', '0', 'enabled return drives the shared wire');
@@ -151,7 +153,6 @@ await withBrowser(async (page, _version, origin) => {
     feedback.from = { node: id, pin: 0 };
   }
   feedback.points = [];
-  await page.goto(origin);
   await uploadCircuit(tied, 'tied-latch.logic.json');
   await waitText(page.locator('#project-title'), tied.name);
   await step('1'); await outputs('1', '0', 'set with tied feedback gates');

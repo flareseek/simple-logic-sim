@@ -51,6 +51,7 @@ export class RuntimePanel {
   private focused = false
   private pollId = 0
   private dialogPins: RuntimePin[] = []
+  private initialFields = ''
   private transactions: NonNullable<Result['trace']> = []
   private traceVisible = false
   private traceDirty = false
@@ -368,8 +369,19 @@ export class RuntimePanel {
     controller.value = cfg.controller ?? ''
     this.keyEditor.open(cfg.controllerKeys)
     this.showFields()
+    this.initialFields = JSON.stringify(this.readFields())
     el('runtime-error').hidden = true
     this.dialog.showModal()
+  }
+
+  hasDraft() {
+    if (!this.dialog.open) return false
+    try {
+      return JSON.stringify(this.readFields()) !== this.initialFields
+    } catch {
+      // Partially configured ports and unfinished values also need protection.
+      return true
+    }
   }
 
   private showFields() {
@@ -389,12 +401,12 @@ export class RuntimePanel {
     return this.dialogPins.find(p => p.endpoint.node === port.node && p.endpoint.pin === port.pin)!.width
   }
 
-  private readFields(): RuntimeBindings {
+  private readFields(onMissingSignal?: (field: HTMLSelectElement) => void): RuntimeBindings {
     const cfg: RuntimeBindings = {}
     const signal = (id: string) => {
       const selector = select(id)
       if (!selector.value) {
-        selector.focus()
+        onMissingSignal?.(selector)
         throw Error('Choose a signal for each enabled connection.')
       }
       return JSON.parse(selector.value) as Endpoint
@@ -443,7 +455,7 @@ export class RuntimePanel {
     if (apply.disabled) return
     try {
       error.hidden = true
-      const cfg = this.readFields()
+      const cfg = this.readFields(field => field.focus())
       apply.disabled = cancel.disabled = true
       if (!await this.configure(cfg)) throw Error('Could not apply the runtime connections.')
       this.dialog.close()

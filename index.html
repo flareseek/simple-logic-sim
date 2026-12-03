@@ -9,7 +9,7 @@
     <link rel="stylesheet" href="./web/style.css" />
   </head>
   <body>
-    <header class="mast">
+    <header class="mast" inert>
       <div class="brand">
         <img src="./web/mark.svg" alt="" width="33" height="33" /><span>Logicbench</span>
       </div>
@@ -17,7 +17,7 @@
       <nav class="file-actions" aria-label="Circuit files">
         <button id="new" title="New circuit"><i data-icon="new"></i><span>New</span></button>
         <button id="open" title="Open circuit"><i data-icon="open"></i><span>Open</span></button>
-        <button id="save" title="Save circuit"><i data-icon="save"></i><span>Save</span></button>
+        <button id="save" title="Download circuit file"><i data-icon="save"></i><span>Save</span></button>
         <span class="nav-divider"></span>
         <button id="examples" class="examples-btn" aria-expanded="false">
           <i data-icon="examples"></i>Examples<i data-icon="down"></i>
@@ -60,7 +60,7 @@
       </div>
       <input id="file" type="file" accept=".json,application/json" hidden />
     </header>
-    <section class="project-bar" aria-label="Simulation controls">
+    <section class="project-bar" aria-label="Simulation controls" inert>
       <div class="project-heading">
         <span class="project-chip"><i data-icon="wire"></i></span>
         <h1 id="project-title">Untitled circuit</h1>
@@ -94,7 +94,7 @@
         <button id="recover" class="primary" hidden><i data-icon="play"></i><span>Retry</span></button>
       </div>
     </section>
-    <main class="workbench">
+    <main class="workbench" inert>
       <aside id="library" class="library" aria-label="Component library">
         <div class="rail-heading">
           <h2>Components</h2>
@@ -241,8 +241,9 @@
     </main>
     <footer>
       <span class="engine-indicator" id="engine-indicator"></span
-      ><span id="engine-status" role="status">Starting engine</span><span class="foot-divider"></span
+      ><span id="engine-status" role="status">Opening circuit…</span><span class="foot-divider"></span
       ><span id="counts">0 components · 0 wires</span><span class="foot-spacer"></span
+      ><span id="autosave-status" hidden></span
       ><span id="edge-count">Edge 0</span><span class="foot-divider"></span><i data-icon="chip"></i
       ><span class="wasm-label">Rust / WASM</span>
     </footer>

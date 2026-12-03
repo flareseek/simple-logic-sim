@@ -25,6 +25,8 @@ await withBrowser(async (page, _version, origin) => {
   page.setDefaultTimeout(8000);
   await page.goto(origin);
   const el = id => page.locator('#' + id);
+  const warnsOnUnload = () => page.evaluate(() =>
+    !window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
   const signal = (id, value) => page.locator('[data-signal="' + id + '"]').getByText(value, { exact: true }).waitFor();
   const choose = (id, node, index = 0) => el(id).selectOption(JSON.stringify(pin(node, index)));
   const apply = async () => {
@@ -45,6 +47,12 @@ await withBrowser(async (page, _version, origin) => {
   await open(circuit);
   await signal('Pad', '10101010');
   await el('runtime-setup').click();
+  assert.equal(await warnsOnUnload(), false, 'opening Runtime I/O leaves the saved circuit clean');
+  await el('display-enabled').check();
+  assert.equal(await warnsOnUnload(), true, 'an incomplete display connection needs a reload warning');
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'display-enabled');
+  await el('display-enabled').uncheck();
+  assert.equal(await warnsOnUnload(), false, 'reverting the draft clears the reload warning');
   await el('display-enabled').check();
   await choose('display-pixel', 'Pixel');
   await choose('display-strobe', 'Clock');
@@ -151,7 +159,14 @@ await withBrowser(async (page, _version, origin) => {
   assert.equal(await firstKey.textContent(), 'X', 'tabbing backward cancels capture without rebinding Shift');
   await bindKey(0, 'ShiftLeft');
   assert.equal(await firstKey.textContent(), 'Left Shift', 'a standalone Shift press can still be assigned');
+  const reload = page.waitForEvent('dialog', { timeout: 3000 });
+  await page.evaluate(() => { setTimeout(() => location.reload(), 0); });
+  const prompt = await reload;
+  assert.equal(prompt.type(), 'beforeunload');
+  await prompt.dismiss();
+  assert.equal(await firstKey.textContent(), 'Left Shift', 'cancelling reload preserves the key mapping awaiting Apply');
   await el('controller-keys-reset').click();
+  assert.equal(await warnsOnUnload(), false, 'restoring the saved key map clears the reload warning');
   await bindKey(7, 'x'); // Move X from bit 0 and remove ArrowRight from bit 7.
   const startKey = el('controller-key-3');
   await startKey.focus();

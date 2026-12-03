@@ -15,8 +15,9 @@ import { nodesById } from './model/components'
 import { Simulation, type Result } from './simulation'
 
 import { DocumentCommands, type EditEffect } from './editor/commands'
+import { CircuitAutosave } from './editor/autosave'
 import { cartridgeDialog, openRomImporter } from './editor/cartridge'
-import { el, isDeleteShortcut } from './editor/dom'
+import { el, isDeleteShortcut, newId } from './editor/dom'
 import { bindFileControls, downloadCircuit } from './editor/files'
 import { ComponentInspector } from './editor/inspector'
 import { bindNewSubcircuit } from './editor/new-subcircuit'
@@ -33,7 +34,10 @@ document.querySelectorAll<HTMLElement>('[data-icon]').forEach((i) => {
   i.innerHTML = icon(i.dataset.icon!)
 })
 // File operations, history and the simulator use the whole board. Canvas tools edit the visible sheet.
-const initialCircuit = prepareDocument(exampleDocument(new URLSearchParams(location.search).get('example')) ?? emptyCircuit())
+const autosave = new CircuitAutosave(el('autosave-status'))
+const example = exampleDocument(new URLSearchParams(location.search).get('example'))
+const restored = example ? undefined : await autosave.restore()
+const initialCircuit = restored?.circuit ?? prepareDocument(example ?? emptyCircuit())
 let board = initialCircuit.document
 let doc = board
 const tabs: SheetTabs = new SheetTabs(requestNavigation, () => inspector.captureEdits())
@@ -57,7 +61,7 @@ let projection: ReturnType<typeof sheetSignals> | undefined
 let unplaced = false
 const monitor = new SignalMonitor(id => selectNodes(new Set([id])))
 let pendingOpen: CircuitDocument | undefined
-let savedDocument = board
+let savedDocument: CircuitDocument | undefined = restored?.needsExport ? undefined : board
 let toastTimer: number | undefined
 const commands = new DocumentCommands(
   () => ({ doc: board, path: tabs.active.path, selection: commandSelection }),
@@ -66,6 +70,7 @@ const commands = new DocumentCommands(
     renderProperties()
   },
   updateEditControls,
+  saveBrowserDraft,
 )
 const simulation = new Simulation(error => playback.unavailable(error))
 const playback = new Playback(commands, () => board, step, notice)
@@ -285,10 +290,6 @@ function travelHistory(direction: -1 | 1, drafts = inspector.captureEdits()) {
   })
 }
 
-function newComponentId() {
-  return crypto.randomUUID?.() ?? crypto.getRandomValues(new Uint32Array(4)).join('-')
-}
-
 function placementLabel(n: Component) {
   // Imported part ports retain their spelling, but their names must be unique after trimming.
   if (tabs.active.path.length && (n.kind === 'Input' || n.kind === 'Output')) return n.label.trim() || n.kind
@@ -322,7 +323,7 @@ const view = new CircuitCanvas(el<HTMLCanvasElement>('schematic'), {
     }
     const type = kind ?? (kinds.includes(tool as Kind) ? (tool as Kind) : undefined)
     if (!type) return
-    const id = newComponentId(), partId = selectedPart?.id
+    const id = newId(), partId = selectedPart?.id
     insertComponents(async () => {
       const part = type === 'Subcircuit' ? doc.parts?.find(p => p.id === partId) : undefined
       if (type === 'Subcircuit' && !part) throw Error('Choose a subcircuit from the current library.')
@@ -391,7 +392,7 @@ function placeRuntimePorts(device: DeviceTool, point: Point) {
     const key = device === 'Add controller' ? 'controller' : 'display'
     if (doc.runtime?.[key]) throw Error('This device is already connected. Use Runtime I/O to change its signals.')
     const labels = existingLabels()
-    const nodes = portTemplates(device).map(template => ({ ...template, id: newComponentId(),
+    const nodes = portTemplates(device).map(template => ({ ...template, id: newId(),
       label: availableLabel(template.label, labels), x: point.x + template.x, y: point.y + template.y,
     }))
     const [first, strobe, frame] = nodes
@@ -678,7 +679,10 @@ async function installPreparedCircuit(
   displaySimulation(result)
   if (mode === 'initial' || mode === 'open') {
     commands.clearHistory()
-    savedDocument = board
+    if (mode === 'open') {
+      savedDocument = board
+      saveBrowserDraft(board)
+    }
     updateEditControls()
   }
 }
@@ -755,7 +759,7 @@ inspector.onToolbarAction(el('runtime-setup'), drafts => {
 async function openCircuit(next: unknown) {
   // Validate before asking to discard or changing execution state.
   const prepared = prepareDocument(next)
-  if (board !== savedDocument && !window.confirm('Replace this circuit? Save it first to keep your edits.')) return
+  if (board !== savedDocument && !window.confirm('Replace this circuit? Use Save to download a copy first if you want to keep your edits.')) return
   await installPreparedCircuit(prepared, 'open')
   chooseTool('select')
   view.fit()
@@ -763,9 +767,21 @@ async function openCircuit(next: unknown) {
 
 // Some activations keep focus in the inspector. Queue its edit before the
 // replacement so the unsaved-changes check sees the same revision as Save.
-function requestOpen(read: () => unknown) {
-  inspector.commitDraft()
-  void commands.enqueue(async () => openCircuit(await read()))
+function requestOpen(read: () => unknown, pressDrafts: Promise<boolean>[]) {
+  const drafts = [...pressDrafts, ...inspector.captureEdits()]
+  void commands.enqueue(async () => {
+    if (!(await Promise.all(drafts)).includes(false)) await openCircuit(await read())
+  })
+}
+
+function saveBrowserDraft(circuit: CircuitDocument) {
+  // After editing an example, reloading its link should resume the edited circuit.
+  const url = new URL(location.href)
+  if (url.searchParams.has('example')) {
+    url.searchParams.delete('example')
+    history.replaceState(history.state, '', url)
+  }
+  autosave.save(circuit, circuit !== savedDocument)
 }
 
 function saveCircuit(drafts: Promise<boolean>[], part?: { path: SheetPath; id: string }) {
@@ -780,8 +796,11 @@ function saveCircuit(drafts: Promise<boolean>[], part?: { path: SheetPath; id: s
       return
     }
     downloadCircuit(circuit)
-    if (generation === commands.generation) savedDocument = circuit
-    notice('Circuit saved.')
+    if (generation === commands.generation && savedDocument !== circuit) {
+      savedDocument = circuit
+      autosave.exported(circuit)
+    }
+    notice('Circuit downloaded.')
   }
   // Starting the simulator leaves the initial document intact. Earlier edits and drafts still go first.
   if (commands.pending === initialLoad && !drafts.length) download()
@@ -794,7 +813,8 @@ const fileControls = bindFileControls(inspector, {
   requestOpen,
   save: saveCircuit,
   name: () => board.name,
-  hasUnsavedChanges: () => board !== savedDocument || commands.pendingChanges > 0,
+  hasUnsavedChanges: () => commands.pendingChanges > 0 || (board !== savedDocument && !autosave.isSaved(board))
+    || runtime.hasDraft() || newSubcircuit.hasDraft(),
   rename(name) {
     void commands.edit(() => {
       if (board.name === name) return
@@ -816,7 +836,7 @@ inspector.onToolbarAction(newSubcircuit.button, drafts => {
       if (tabs.active !== owner) return
       void editSheet(() => {
         if (taken(name)) throw Error('A subcircuit with this name is already in the library.')
-        const part = { id: newComponentId(), circuit: { ...emptyCircuit(), name } }
+        const part = { id: newId(), circuit: { ...emptyCircuit(), name } }
         setSheet({ ...doc, parts: [...doc.parts ?? [], part] })
         navigate([...owner.path, { part: part.id }])
       })
@@ -833,7 +853,7 @@ const partFiles = bindPartFiles((file, replaceId) => {
       notice('Subcircuit definition updated.')
     } else {
       const names = new Set(doc.parts?.map(part => part.circuit.name))
-      const part = { id: newComponentId(), circuit: { ...circuit, name: availableLabel(circuit.name.trim() || 'Untitled part', names) } }
+      const part = { id: newId(), circuit: { ...circuit, name: availableLabel(circuit.name.trim() || 'Untitled part', names) } }
       setSheet({ ...doc, parts: [...doc.parts ?? [], part] })
       displayDocument(true)
       chooseTool('Subcircuit', part)
@@ -1034,7 +1054,7 @@ function pasteSelection(at?: Point) {
     const library = sheetDefinitionPath(board, tabs.active.path)
     const source = contents.library && library && sameSheetPath(contents.library, library)
       ? refreshCopiedParts(contents.circuit, doc) : contents.circuit
-    const copies = new Map(source.nodes.map(node => [node.id, newComponentId()]))
+    const copies = new Map(source.nodes.map(node => [node.id, newId()]))
     const target = at ?? view.keyboardPasteAnchor(source.nodes, source.wires, contents.origin, contents.lastPaste)
     const labels = existingLabels()
     const nextSuffix = new Map<string, number>()
@@ -1102,3 +1122,4 @@ playback.render()
 displayDocument(false)
 if (doc.nodes.length) view.fit()
 const initialLoad = commands.enqueue(() => installPreparedCircuit(initialCircuit, 'initial'))
+document.querySelectorAll<HTMLElement>('body > [inert]').forEach(surface => { surface.inert = false })

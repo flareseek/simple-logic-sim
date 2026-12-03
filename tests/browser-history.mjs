@@ -31,6 +31,21 @@ await withBrowser(async (page, _version, origin) => {
   await el('#component-value').press('Enter');
   await el('#toast.error').waitFor();
   assert(await undo.isDisabled() && await redo.isEnabled(), 'a rejected draft leaves Undo disabled');
+  await el('#component-value').fill('2');
+  await el('#new').click();
+  await saved(); // Wait for the file command and any engine reply.
+  assert.equal(await el('#project-title').textContent(), 'D latch', 'New keeps the current circuit when its focused edit is rejected');
+  await el('#component-value').fill('2');
+  const chooseFile = page.waitForEvent('filechooser');
+  await el('#open').click();
+  await (await chooseFile).setFiles('examples/d-flip-flop.logic.json');
+  await saved();
+  assert.equal(await el('#project-title').textContent(), 'D latch', 'Open keeps the current circuit when the originating edit was rejected');
+  await el('#component-value').fill('2');
+  await el('#examples').click();
+  await el('[data-example="d-flip-flop"]').click();
+  await saved();
+  assert.equal(await el('#project-title').textContent(), 'D latch', 'choosing an example keeps the current circuit after a rejected edit');
   await el('#step').click();
   await signal('q', '1');
   await el('#step').click();
@@ -121,6 +136,17 @@ await withBrowser(async (page, _version, origin) => {
   await textIs('#counts', '0 components · 0 wires');
   assert.equal(prompts, 1, 'returning to the saved revision makes it clean');
   assert(await undo.isDisabled() && await redo.isDisabled(), 'the new document starts a new history');
+  const warnsOnLeave = () => page.evaluate(() =>
+    !window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
+  await el('#new-part').click();
+  const partName = el('#new-part-name');
+  const suggestedName = await partName.inputValue();
+  assert.equal(await warnsOnLeave(), false, 'a suggested subcircuit name can be dismissed without a warning');
+  await partName.fill('Register file');
+  assert(await warnsOnLeave(), 'reloading would discard the typed subcircuit name');
+  await partName.fill(suggestedName);
+  assert.equal(await warnsOnLeave(), false, 'restoring the suggested name clears the warning');
+  await el('#new-part-cancel').click();
   const unnamed = { version: 1, name: 'Unnamed terminals', nodes: [
     { id: 'in', kind: 'Input', label: '', width: 1, x: 120, y: 120, value: '1' },
     { id: 'out', kind: 'Output', label: '', width: 1, x: 360, y: 120 },
@@ -194,23 +220,24 @@ await withBrowser(async (page, _version, origin) => {
   assert.equal(await el('#component-label').inputValue(), 'Temporary label',
     'Undo dismisses a rejected inspector draft without reverting the preceding component edit');
   await undo.click();
-  await page.getByTitle('Inspect Edited again', {exact: true}).waitFor();
-  // A browser navigation can bypass the workbench's New and Open buttons.
-  async function dismissReload() {
-    const dialog = page.waitForEvent('dialog', { timeout: 3000 });
-    await page.evaluate(() => { setTimeout(() => location.reload(), 0); });
-    assert.equal((await dialog).type(), 'beforeunload');
-  }
-  await dismissReload();
-  await page.getByTitle('Inspect Edited again', {exact: true}).waitFor();
-  await saved();
+  const editedInput = page.getByTitle('Inspect Edited again', {exact: true});
+  await editedInput.waitFor();
+  await textIs('#autosave-status', 'Saved in this browser');
+  const afterUndo = prompts;
+  await page.reload();
+  await editedInput.click();
+  assert.equal(prompts, afterUndo, 'an autosaved Undo survives reload without a discard prompt');
+
   await el('#component-label').fill('Focused draft');
-  await dismissReload();
+  const dialog = page.waitForEvent('dialog', { timeout: 3000 });
+  await page.evaluate(() => { setTimeout(() => location.reload(), 0); });
+  assert.equal((await dialog).type(), 'beforeunload');
   assert.equal(await el('#component-label').inputValue(), 'Focused draft');
   await saved();
+  await textIs('#autosave-status', 'Saved in this browser');
   const afterSave = prompts;
   await page.reload();
-  await signal('d', '1');
+  await page.getByTitle('Inspect Focused draft', {exact: true}).waitFor();
   assert.equal(prompts, afterSave, 'a saved circuit can be reloaded without a discard prompt');
 
   const netLabel = 'Address\r\nBus';

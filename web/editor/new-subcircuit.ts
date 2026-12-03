@@ -13,7 +13,7 @@ export function bindNewSubcircuit() {
   dialog.onclose = () => { if (!dialog.open) form.onsubmit = null }
 
   function open(suggestedName: string, create: (value: string) => void, nameTaken?: (value: string) => boolean) {
-    name.value = suggestedName
+    name.defaultValue = name.value = suggestedName
     name.setCustomValidity('')
     form.onsubmit = event => {
       event.preventDefault()
@@ -29,5 +29,6 @@ export function bindNewSubcircuit() {
     dialog.showModal()
     name.select()
   }
-  return { button: el<HTMLButtonElement>('new-part'), open, close }
+  const hasDraft = () => dialog.open && name.value.trim() !== name.defaultValue
+  return { button: el<HTMLButtonElement>('new-part'), open, close, hasDraft }
 }

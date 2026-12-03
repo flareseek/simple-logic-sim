@@ -36,7 +36,8 @@ export async function withBrowser(run, { httpAlias } = {}) {
       executablePath, headless: true,
       args: httpAlias ? ['--host-resolver-rules=MAP ' + httpAlias + ' 127.0.0.1', '--no-proxy-server'] : [],
     });
-    const page = await browser.newPage({ viewport: { width: 1024, height: 640 }, deviceScaleFactor: 1 });
+    const context = await browser.newContext({ viewport: { width: 1024, height: 640 }, deviceScaleFactor: 1 });
+    const page = await context.newPage();
     const errors = [];
     page.on('pageerror', error => errors.push(error));
     const origin = 'http://' + (httpAlias ?? '127.0.0.1') + ':' + server.httpServer.address().port;

@@ -1,6 +1,6 @@
 # Logicbench
 
-Build and run digital circuits on a Canvas 2D workbench. The editor opens on an empty grid. **Examples** includes a 4-bit ripple-carry adder, three latches, a rising-edge D flip-flop, a transistor-level CMOS inverter, and a ROM-to-RAM transfer.
+Build and run digital circuits on a Canvas 2D workbench. The editor opens on an empty grid on your first visit and restores your last circuit when you return. **Examples** includes a 4-bit ripple-carry adder, three latches, a rising-edge D flip-flop, a transistor-level CMOS inverter, and a ROM-to-RAM transfer.
 
 For a walkthrough of an edit from the canvas to the Rust engine, and a guide to where to make changes, see the [contributor architecture guide (한국어)](docs/architecture.md).
 
@@ -40,6 +40,7 @@ Open the local URL printed by Vite. The build script installs the Rust WASM targ
 - **Step** settles the current inputs, toggles all clocks together, and settles the circuit again. The numeric **Run** settings target 1–4096 edges per second (default 2). Two edges make one full clock cycle. Choose **Fast** for continuous execution in Rust. With a raster connected, Fast paces completed frames up to approximately 60 per second. **Pause** brings the schematic and signal monitor up to the current edge. The simulator settles every edge in order, so complex circuits can run below the selected rate. A repeating feedback state pauses execution and highlights the affected gates.
 - If the engine fails to start, **Retry** loads it again. If it stops during use, **Restart** keeps your circuit, current inputs and undo history, and resets the clock and stored signals.
 - Scroll with two fingers to pan in any direction. Pinch to zoom around the pointer. With a mouse, use Ctrl+wheel to zoom or Shift+wheel to scroll horizontally. Space-drag also pans, and F fits the whole circuit. V selects, W wires, and H pans.
+- The editor automatically saves the current board and all its subcircuits in this browser. When the footer shows **Saved in this browser**, you can close the tab and resume on your next visit. Opening a direct example link preserves your previous circuit until you edit the example.
 - **Save** downloads a versioned `.logic.json` file containing the layout, input settings and routed connections. **Open** validates the file, starts clocks low and recomputes from unknown internal signals. Moving a component preserves its live signals. Renaming a tunnel updates its connections immediately.
 
 ### Place display and controller ports

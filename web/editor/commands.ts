@@ -21,6 +21,7 @@ export class DocumentCommands {
     private revision: () => Revision,
     private onError: (error: unknown) => void,
     private onHistoryChange: () => void,
+    private onDocumentChange: (document: CircuitDocument) => void,
   ) {}
 
   enqueue(action: Command) {
@@ -82,6 +83,7 @@ export class DocumentCommands {
       this.edits.splice(this.index, this.edits.length - this.index, { before, after, effect: editEffect })
       if (this.edits.length > historyLimit) this.edits.shift()
       this.index = this.edits.length
+      this.onDocumentChange(after.doc)
     })
   }
 
@@ -90,8 +92,10 @@ export class DocumentCommands {
       if (drafts.length && (await Promise.all(drafts)).includes(false)) return
       const edit = this.edits[direction < 0 ? this.index - 1 : this.index]
       if (!edit) return
-      await restore(direction < 0 ? edit.before : edit.after, edit.effect)
+      const target = direction < 0 ? edit.before : edit.after
+      await restore(target, edit.effect)
       this.index += direction
+      this.onDocumentChange(target.doc)
     })
   }
 
