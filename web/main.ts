@@ -255,7 +255,9 @@ function travelHistory(direction: -1 | 1, drafts = inspector.captureEdits()) {
         board = target.doc
         doc = sheetAt(board, tabs.active.path)!
         applyResult(result)
-        displayDocument(true)
+        // A live input edit can replace a shared part definition while its pins and wires stay in place.
+        refreshPartLibrary()
+        renderProperties()
       } else {
         const previousTab = tabs.active
         board = target.doc
@@ -681,15 +683,18 @@ async function installPreparedCircuit(
   }
 }
 
-function displayDocument(preserveInteraction: boolean) {
-  if (doc.parts !== displayedParts) {
-    displayedParts = doc.parts
-    if (selectedPart) {
-      const part = doc.parts?.find(p => p.id === selectedPart!.id && canPlacePart(p))
-      chooseTool(part ? 'Subcircuit' : 'select', part)
-    }
-    refreshPalette()
+function refreshPartLibrary() {
+  if (doc.parts === displayedParts) return
+  displayedParts = doc.parts
+  if (selectedPart) {
+    const part = doc.parts?.find(p => p.id === selectedPart!.id && canPlacePart(p))
+    chooseTool(part ? 'Subcircuit' : 'select', part)
   }
+  refreshPalette()
+}
+
+function displayDocument(preserveInteraction: boolean) {
+  refreshPartLibrary()
   updateDeviceButtons()
   view.setCircuit(doc, preserveInteraction, wireSources)
   view.setSelection(selected)

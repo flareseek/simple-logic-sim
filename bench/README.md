@@ -181,3 +181,31 @@ The following medians compare the editor model and canvas layout with `1f6a46a` 
 | Recompute wire paths and junctions for one drag step | 8,192 components with 2,048 independent three-way fan-outs | 5.19 ms | 0.27 ms |
 
 The first two rows use three runs after warm-up. The drag row uses five runs of 15 steps after warm-up. Preparing the fan-out cache added about 1–2 ms to the initial wire layout of that board. The drag comparison checked the resulting paths, junctions and paint order against a full rebuild.
+
+## Live switch history
+
+These medians compare the editor with `fc0f53b` on an Apple M3 Pro in headless Chrome 149. A switch drove one of 1,024 eight-buffer chains on a board with 7,170 wires. After four warm-up pairs, the benchmark alternated Undo and Redo 40 times each. Each measurement ran from the toolbar click until the signal monitor and inspector showed the expected values.
+
+| Operation | Before | After |
+| --- | ---: | ---: |
+| Undo a switch toggle | 22.6 ms | 1.5 ms |
+| Redo a switch toggle | 22.7 ms | 1.4 ms |
+
+Both actions previously rebuilt all wire routes. Live input history now reuses the existing routes. [Browser regression test](../tests/browser-history.mjs)
+
+## Hierarchical circuit preparation
+
+The Node.js model prepared a board with four instances of a module, each containing eight 1,024-gate NOT chains. Across 15 alternating samples after warm-up, the median for expanding the hierarchy fell from 40.35 to 24.64 ms compared with `fc0f53b`. Preparing the complete circuit for the editor, including validation and compilation, fell from 111.16 to 96.06 ms. The comparison checked the expanded nodes and wires, compiled circuit, signal sources and saved document for equality.
+
+## Divider simulation
+
+These release WASM measurements compare the engine with `fc0f53b` on the same Apple M3 Pro. A common input changed the low dividend word on 4,096 dividers with nonzero upper words. Each run timed 15 alternating batches of 12 changes after four warm-up batches. The table reports the median of three runs' median times per change. Each change evaluated all 4,096 dividers.
+
+| Divider width | Before | After |
+| --- | ---: | ---: |
+| 16 bits | 0.77 ms | 0.32 ms |
+| 32 bits | 1.52 ms | 0.44 ms |
+| 64 bits | 2.28 ms | 0.66 ms |
+| 128 bits | 4.53 ms | 3.31 ms |
+
+A separate control used zero upper words and 31 alternating batches of 36 changes. The 64-bit median was 0.32 ms in both builds. Across five repeats of the 128-bit control, the median went from 0.491 to 0.519 ms, about 6% slower.

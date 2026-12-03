@@ -274,19 +274,39 @@ fn divide(low: Signal, divisor: Signal, upper: Signal, width: u8) -> (Signal, Si
 }
 
 fn divide_words(low: u128, d: u128, upper: u128, width: u8) -> (u128, u128) {
+    if width <= 64 {
+        let dividend = (upper << width) | low;
+        // WASM can divide in one native integer when the upper word is
+        // empty or the two words together fit in 64 bits.
+        let (quotient, remainder) = if let Ok(dividend) = u64::try_from(dividend) {
+            let divisor = d as u64;
+            (
+                u128::from(dividend / divisor),
+                u128::from(dividend % divisor),
+            )
+        } else {
+            (dividend / d, dividend % d)
+        };
+        return (quotient & Signal::width_mask(width), remainder);
+    }
     if upper == 0 {
         return (low / d, low % d);
     }
-    // Long division of the low half starts with the remainder from the
-    // upper half. Only the low word of the quotient is exposed at the pin.
+    divide_wide(low, d, upper, width)
+}
+
+fn divide_wide(low: u128, d: u128, upper: u128, width: u8) -> (u128, u128) {
+    // Start with the upper word's remainder. Each shift consumes one
+    // dividend bit from the top and makes room for a quotient bit below.
     let mut remainder = upper % d;
-    let mut quotient = 0;
-    for index in (0..width).rev() {
+    let mut quotient = low << (u128::BITS - u32::from(width));
+    for _ in 0..width {
         let overflow = remainder >> 127 != 0;
-        remainder = (remainder << 1) | ((low >> index) & 1);
+        remainder = (remainder << 1) | (quotient >> 127);
+        quotient <<= 1;
         if overflow || remainder >= d {
             remainder = remainder.wrapping_sub(d);
-            quotient |= 1 << index;
+            quotient |= 1;
         }
     }
     (quotient, remainder)
@@ -461,7 +481,7 @@ mod tests {
             shift(parse("1"), parse("1"), 1, ShiftType::RotateRight),
             parse("1")
         );
-        for width in [1, 7, 63, 64, 65, 100, 127, 128] {
+        for width in [1, 7, 31, 32, 33, 63, 64, 65, 100, 127, 128] {
             let max = Signal::width_mask(width);
             let x = bits(max - 1, width);
             let y = bits(max, width);

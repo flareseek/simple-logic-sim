@@ -49,6 +49,19 @@ await withBrowser(async (page, _version, origin) => {
   });
   assert.equal((await saved()).nodes.find(node => node.id === 'd').value, '1');
   assert(await redo.isEnabled() && await undo.isDisabled(), 'queued Undo follows the pending edit');
+  const finishRouteCount = await page.evaluateHandle(async () => {
+    const { CanvasLayout } = await import('/web/canvas-layout.ts');
+    const rebuild = CanvasLayout.prototype.rebuildLines;
+    let count = 0;
+    CanvasLayout.prototype.rebuildLines = function (...args) {
+      count++;
+      return rebuild.apply(this, args);
+    };
+    return () => {
+      CanvasLayout.prototype.rebuildLines = rebuild;
+      return count;
+    };
+  });
   await field('#component-value', '0');
   await signal('d', '0');
   await undo.click();
@@ -57,6 +70,8 @@ await withBrowser(async (page, _version, origin) => {
   await signal('d', '0');
   await signal('q', '1');
   await textIs('#edge-count', 'Edge 2');
+  assert.equal(await finishRouteCount.evaluate(finish => finish()), 0,
+    'editing, undoing, and redoing a live input reuse the existing wire routes');
 
   await field('#component-label', 'Data');
   await page.getByTitle('Inspect Data').waitFor();

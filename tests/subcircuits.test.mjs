@@ -146,15 +146,17 @@ test('part boundaries are transparent to clock waves, four-state bus values and 
 })
 
 test('raw JSON compiles with a parent tunnel and IDs and labels that resemble scoped names', () => {
-  const name = '@part:["box","raw"]'
-  const part = circuit('Private', [node('i', 'Input', 4), node('raw', 'NOT', 4), node('t', 'Tunnel', 4, { label: 'bus' }),
-    node('r', 'Tunnel', 4, { label: 'bus' }), node('o', 'Output', 4)], [wire('i', 'raw'), wire('raw', 't'), wire('r', 'o')])
-  const raw = circuit('Board', [node(name, 'Input', 4), node('root tunnel', 'Tunnel', 4, { label: '@part:["box","bus"]' }),
-    instance('box', 'part'), node('result', 'Output', 4)], [wire(name, 'box'), wire('box', 'result')], [{ id: 'part', circuit: part }])
+  const box = 'box"\n', gate = 'raw\\tail'
+  const name = '@part:' + JSON.stringify([box, gate])
+  const part = circuit('Private', [node('i', 'Input', 4), node(gate, 'NOT', 4), node('t', 'Tunnel', 4, { label: 'bus' }),
+    node('r', 'Tunnel', 4, { label: 'bus' }), node('o', 'Output', 4)], [wire('i', gate), wire(gate, 't'), wire('r', 'o')])
+  const raw = circuit('Board', [node(name, 'Input', 4), node('root tunnel', 'Tunnel', 4, { label: '@part:' + JSON.stringify([box, 'bus']) }),
+    instance(box, 'part'), node('result', 'Output', 4)], [wire(name, box), wire(box, 'result')], [{ id: 'part', circuit: part }])
   const flat = topology(raw)
   assert.equal(new Set(flat.nodes.map(n => n.id)).size, flat.nodes.length)
   const result = flat.wires.find(w => w.to.node === 'result').from
   const not = flat.nodes.find(n => n.kind === 'NOT')
+  assert.equal(not.id, '#' + name)
   assert.equal(result.node, not.id)
   assert.notEqual(flat.wires.find(w => w.to.node === 'root tunnel').from.node, not.id)
 })
