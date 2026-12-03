@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { withBrowser } from './browser-session.mjs';
+import { workbench } from './workbench.mjs';
 
 await withBrowser(async (page, _version, origin) => {
   const result = await page.evaluate(async () => {
@@ -329,7 +330,11 @@ await withBrowser(async (page, _version, origin) => {
   const textIs = (selector, text) => el(selector).getByText(text, {exact: true}).waitFor();
   page.setDefaultTimeout(5000);
   const wasmAsset = /\.wasm(?:\?.*)?$/;
-  await page.context().route(wasmAsset, route => route.abort('connectionfailed'));
+  const startup = Promise.withResolvers();
+  await page.context().route(wasmAsset, async route => {
+    await startup.promise;
+    await route.abort('connectionfailed');
+  });
   await page.addInitScript(() => {
     const NativeWorker = window.Worker;
     window.Worker = class extends NativeWorker {
@@ -337,8 +342,20 @@ await withBrowser(async (page, _version, origin) => {
     };
   });
   await page.goto(origin + '/?example=d-latch');
+  try {
+    await textIs('#project-title', 'D latch');
+    assert(await el('#empty').isHidden(), 'A populated example must not offer to place the first component');
+    const saved = await workbench(page).save();
+    assert.equal(saved.name, 'D latch', 'Save exports the visible example while the engine is still loading');
+    assert(saved.nodes.some(node => node.id === 'q'));
+  } finally {
+    startup.resolve();
+  }
   await el('#toast.error').waitFor();
   await textIs('#engine-status', 'Engine unavailable');
+  const savedExample = await workbench(page).save();
+  assert.equal(savedExample.name, 'D latch', 'Save keeps the requested example when the engine cannot start');
+  assert(savedExample.nodes.some(node => node.id === 'q'));
   assert(await el('#step').isDisabled());
   await page.context().unroute(wasmAsset);
   await page.getByRole('button', {name: 'Retry', exact: true}).click();

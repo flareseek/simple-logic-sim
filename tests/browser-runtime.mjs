@@ -144,6 +144,14 @@ await withBrowser(async (page, _version, origin) => {
     await page.keyboard.press(key);
   };
   await el('runtime-setup').click();
+  const firstKey = el('controller-key-0');
+  await firstKey.click();
+  await page.keyboard.press('Shift+Tab');
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'controller-keys-reset');
+  assert.equal(await firstKey.textContent(), 'X', 'tabbing backward cancels capture without rebinding Shift');
+  await bindKey(0, 'ShiftLeft');
+  assert.equal(await firstKey.textContent(), 'Left Shift', 'a standalone Shift press can still be assigned');
+  await el('controller-keys-reset').click();
   await bindKey(7, 'x'); // Move X from bit 0 and remove ArrowRight from bit 7.
   const startKey = el('controller-key-3');
   await startKey.focus();

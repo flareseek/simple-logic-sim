@@ -3,6 +3,14 @@ import { withBrowser } from './browser-session.mjs';
 import { readSavedCircuit, workbench } from './workbench.mjs';
 
 await withBrowser(async (page, _version, origin) => {
+  const initialPage = await page.context().browser().newPage({ javaScriptEnabled: false });
+  await initialPage.goto(origin + '/?example=d-latch');
+  assert(await initialPage.locator('#empty').isHidden(), 'Opening an example must not flash the empty board prompt');
+  const traceFill = await initialPage.locator('.empty-diagram .trace').first()
+    .evaluate(trace => getComputedStyle(trace).fill);
+  assert.equal(traceFill, 'none', 'The empty circuit wires must render unfilled before the editor starts');
+  await initialPage.close();
+
   const { uploadCircuit, save } = workbench(page);
   await page.goto(origin);
   await page.evaluate(() => document.fonts.ready);

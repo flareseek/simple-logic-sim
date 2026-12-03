@@ -529,7 +529,16 @@ await withBrowser(async (page, _version, origin) => {
   // Alternate spelling of the saved value and confirming the existing title leave the file clean.
   await el('#component-value').fill('0b' + bus.value); await el('#component-value').press('Enter');
   await el('#rename').click(); await el('#circuit-name').press('Enter');
-  await example('latch'); await textIs('#project-title', 'NAND latch');
+  await el('#examples').click();
+  await el('[data-example="latch"]').focus();
+  await page.keyboard.down('Enter');
+  await textIs('#project-title', 'NAND latch');
+  await page.keyboard.down('Enter'); // The same physical key repeats after selection returns focus.
+  await page.keyboard.up('Enter');
+  assert(await el('#example-menu').isHidden(), 'holding Enter on an example leaves the menu closed');
+  await page.keyboard.press('Enter');
+  assert(await el('#example-menu').isVisible(), 'pressing Enter again reopens Examples');
+  await page.keyboard.press('Escape');
   await signal('q', '1'); await signal('nq', '0');
   await tool('select'); await click(100, 128); // Release active-low Set.
   await signal('s', '1'); await signal('q', '1');

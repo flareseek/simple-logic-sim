@@ -22,6 +22,7 @@ export function controllerKeyHint(keys: KeyGroups) {
 export class ControllerKeyEditor {
   private keys: string[][] = []
   private recording?: number
+  private pendingShift?: string
   private buttons: HTMLButtonElement[] = []
   private controller = el<HTMLSelectElement>('controller-binding')
 
@@ -46,6 +47,9 @@ export class ControllerKeyEditor {
         if (this.recording === bit) this.stopRecording()
       }
       capture.onkeydown = event => this.keyDown(event, bit)
+      capture.onkeyup = event => {
+        if (this.recording === bit && event.code === this.pendingShift) this.assignKey(bit, event.code)
+      }
       const clear = document.createElement('button')
       clear.type = 'button'
       clear.className = 'controller-key-clear'
@@ -79,6 +83,7 @@ export class ControllerKeyEditor {
 
   private stopRecording() {
     this.recording = undefined
+    this.pendingShift = undefined
     this.render()
   }
 
@@ -108,7 +113,16 @@ export class ControllerKeyEditor {
       return
     }
     if (!isControllerKeyCode(event.code)) return
-    this.keys = this.keys.map((codes, index) => index === bit ? [event.code] : codes.filter(code => code !== event.code))
+    // Wait for release so Shift+Tab can leave the row with its mapping intact.
+    if (event.key === 'Shift') {
+      this.pendingShift ??= event.code
+      return
+    }
+    this.assignKey(bit, this.pendingShift ?? event.code)
+  }
+
+  private assignKey(bit: number, code: string) {
+    this.keys = this.keys.map((codes, index) => index === bit ? [code] : codes.filter(key => key !== code))
     this.stopRecording()
   }
 }

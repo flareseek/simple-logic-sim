@@ -50,6 +50,10 @@ export function bindFileControls(inspector: ComponentInspector, actions: FileAct
     if (open) examples.focus()
   }
   examples.onclick = () => showMenu(menu.hidden)
+  examples.onkeydown = event => {
+    // Selecting an example restores focus here while Enter can still be held.
+    if (event.key === 'Enter' && event.repeat) event.preventDefault()
+  }
   function dismissExamplesOutside(e: Event) {
     if (!(e.target as HTMLElement).closest('#example-menu,#examples')) showMenu(false)
   }

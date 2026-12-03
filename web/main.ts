@@ -1,4 +1,3 @@
-import './style.css'
 import { CircuitCanvas, type CanvasMenuTarget } from './canvas'
 import { closeCanvasMenu, openCanvasMenu, type MenuAction } from './context-menu'
 import { icon } from './icons'
@@ -34,7 +33,8 @@ document.querySelectorAll<HTMLElement>('[data-icon]').forEach((i) => {
   i.innerHTML = icon(i.dataset.icon!)
 })
 // File operations, history and the simulator use the whole board. Canvas tools edit the visible sheet.
-let board = emptyCircuit()
+const initialCircuit = prepareDocument(exampleDocument(new URLSearchParams(location.search).get('example')) ?? emptyCircuit())
+let board = initialCircuit.document
 let doc = board
 const tabs: SheetTabs = new SheetTabs(requestNavigation, () => inspector.captureEdits())
 let displayedTab = tabs.active
@@ -49,7 +49,7 @@ let pendingCopy: Promise<boolean> | undefined
 let tool: 'select' | 'wire' | 'pan' | Kind | DeviceTool = 'select'
 let selectedPart: PartDefinition | undefined
 let displayedParts: PartDefinition[] | undefined
-let boardSources = new Map<string, Endpoint>()
+let boardSources = initialCircuit.wireSources
 let wireSources = boardSources
 let engineValues: Record<string, string[]> = Object.create(null)
 let engineLoops: string[] = []
@@ -626,7 +626,7 @@ async function installBindings(next: CircuitDocument) {
   if (reply) applyResult(reply)
 }
 
-function installCircuit(document: CircuitDocument, mode: 'initial' | 'edit' | 'restart') {
+function installCircuit(document: CircuitDocument, mode: 'edit' | 'restart') {
   const wireSources = new Map<string, Endpoint>()
   return installPreparedCircuit({ document, wireSources, circuit: topology(document, wireSources) }, mode)
 }
@@ -770,8 +770,7 @@ function requestOpen(read: () => unknown) {
 
 function saveCircuit(drafts: Promise<boolean>[], part?: { path: SheetPath; id: string }) {
   const generation = commands.generation
-  void commands.enqueue(async () => {
-    if ((await Promise.all(drafts)).includes(false)) return
+  function download() {
     // An open may finish before this download, after earlier edits to the visible file.
     const circuit = generation.closed?.doc ?? board
     if (part) {
@@ -783,6 +782,11 @@ function saveCircuit(drafts: Promise<boolean>[], part?: { path: SheetPath; id: s
     downloadCircuit(circuit)
     if (generation === commands.generation) savedDocument = circuit
     notice('Circuit saved.')
+  }
+  // Starting the simulator leaves the initial document intact. Earlier edits and drafts still go first.
+  if (commands.pending === initialLoad && !drafts.length) download()
+  else void commands.enqueue(async () => {
+    if (!(await Promise.all(drafts)).includes(false)) download()
   })
 }
 
@@ -1095,7 +1099,6 @@ el('rotate').onclick = event => rotateSelection(event.shiftKey ? -90 : 90)
 updateEditControls()
 refreshPalette()
 playback.render()
-renderProperties()
-monitor.render(doc)
-const initialExample = exampleDocument(new URLSearchParams(location.search).get('example'))
-void commands.enqueue(() => initialExample ? openCircuit(initialExample) : installCircuit(doc, 'initial'))
+displayDocument(false)
+if (doc.nodes.length) view.fit()
+const initialLoad = commands.enqueue(() => installPreparedCircuit(initialCircuit, 'initial'))

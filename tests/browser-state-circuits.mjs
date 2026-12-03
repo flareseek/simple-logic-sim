@@ -95,6 +95,7 @@ await withBrowser(async (page, _version, origin) => {
     await check();
     await page.goto(origin + '/?example=' + id);
     await waitText(page.locator('#project-title'), design.name);
+    await waitText(page.locator('#engine-status'), 'Engine ready');
     await check();
     console.log(design.name + ': placed ' + design.nodes.length + ' components and wired ' +
       design.wires.length + ' connections. All monitor readings matched on the canvas build and the linked example.');
