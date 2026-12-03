@@ -4,7 +4,7 @@ import { CanvasLayout } from '../web/canvas-layout.ts'
 import { validateDocument } from '../web/model/document.ts'
 import { nesCircuit } from '../scripts/nes/board.mjs'
 
-test('the generated part sheets leave room for symbols, captions and pin readouts', () => {
+test('the main board and its part sheets leave room for symbols, captions and pin readouts', () => {
   function checkSheet(doc) {
     const layout = new CanvasLayout()
     layout.setDocument(doc, false)
@@ -17,5 +17,5 @@ test('the generated part sheets leave room for symbols, captions and pin readout
     }
     for (const part of doc.parts ?? []) checkSheet(part.circuit)
   }
-  for (const part of validateDocument(nesCircuit()).parts) checkSheet(part.circuit)
+  checkSheet(validateDocument(nesCircuit()))
 })

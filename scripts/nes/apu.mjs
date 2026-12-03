@@ -174,10 +174,18 @@ export function apuCircuit() {
     ch.input('data', data)
     return ch
   })
-  const volume = channels.map(c => b.resize(c.output('sample'), 6))
-  const sum = b.add(b.add(volume[0], volume[1]), b.add(volume[2], volume[3]))
-  // Unsigned 8-bit linear mix, four 4-bit channels (maximum sum is 60).
-  b.output('sample', b.concat(b.constant(2, 0), sum))
+  // SMB writes $4011 to vary the bias in the triangle/noise mixer.
+  const direct = storage(b, 'DMC-direct-DAC', b.slice(data, 0, 7), b.gate('AND', wr, addressIs(0x11)), clk)
+  const [p1, p2, tri, noiseLevel] = channels.map(c => c.output('sample'))
+  const pulseIndex = b.add(b.resize(p1, 5), b.resize(p2, 5))
+  const twice = s => b.resize(b.concat(b.constant(1, 0), s), 8)
+  const tndIndex = b.add(b.add(twice(tri), b.resize(tri, 8)), b.add(twice(noiseLevel), b.resize(direct, 8)))
+  // NESdev APU Mixer lookup approximation. The two DAC groups sum to 8-bit PCM.
+  const curve = (entries, gain, resistance) => Array.from({ length: entries }, (_, i) =>
+    i === 0 ? 0 : Math.round(255 * gain / (resistance / i + 100)))
+  const pulseLevel = table(b, 'pulse-mixer', pulseIndex, 8, curve(31, 95.52, 8128))
+  const tndLevel = table(b, 'triangle-noise-DAC-mixer', tndIndex, 8, curve(203, 163.67, 24329))
+  b.output('sample', b.add(pulseLevel, tndLevel))
   b.output('status', b.resize(b.concat(...channels.map(c => c.output('active'))), 8))
   const divider = b.reg('sample-divider', 7, clk)
   const sample = b.eq(divider, b.constant(7, 111))

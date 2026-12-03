@@ -13,7 +13,7 @@ export function nesCircuit() {
   const drivers = new Map(), sinks = new Map()
   function connect(side, node, pin, width, label, x, y) {
     const tunnel = b.node(b.fresh('net'), 'Tunnel', width, {
-      x: x + (side === 'in' ? -276 : 276), y, label, ...(side === 'in' && { rotation: 180 }),
+      x: x + (side === 'in' ? -324 : 420), y, label, ...(side === 'in' && { rotation: 180 }),
     })
     const port = b.pin(node, pin, width)
     if (side === 'in') {
@@ -48,26 +48,26 @@ export function nesCircuit() {
     connect('out', rom, 0, 8, data, x, y)
   }
   source('dot', 'Clock', 1, 'Master clock', 'DOT', 312, 60)
-  source('pad1', 'Input', 8, 'Controller 1', 'BUTTONS', 1056, 60)
-  chip('divider', timingCircuit(), 312, 216, { clk: 'DOT' }, { cpuTick: 'CPU TICK' })
-  chip('cpu', cpuCircuit(), 312, 516,
+  source('pad1', 'Input', 8, 'Controller 1', 'BUTTONS', 1272, 60)
+  chip('divider', timingCircuit(), 312, 276, { clk: 'DOT' }, { cpuTick: 'CPU TICK' })
+  chip('cpu', cpuCircuit(), 312, 588,
     { clk: 'DOT', stall: 'STALL', nmi: 'NMI', dataIn: 'CPU IN' },
     { addr: 'CPU ADDR', dataOut: 'CPU OUT', write: 'WRITE', sync: 'SYNC' })
-  chip('bus', busCircuit(), 1056, 516,
+  chip('bus', busCircuit(), 1272, 552,
     { clk: 'DOT', cpuTick: 'CPU TICK', cpuAddr: 'CPU ADDR', dataIn: 'CPU OUT', write: 'WRITE',
       buttons: 'BUTTONS', ppuData: 'PPU DATA', prgData: 'PRG DATA', apuStatus: 'APU STATUS' },
     { cpuData: 'CPU IN', stall: 'STALL', ppuReg: 'PPU REG', ppuRead: 'PPU RD', ppuWrite: 'PPU WR',
       dmaWrite: 'OAM PUT', dmaData: 'OAM DATA', prgAddr: 'PRG ADDR', apuReg: 'APU REG', apuWrite: 'APU WR',
       traceData: 'BUS DATA', readCycle: 'READ', cpuAccess: 'CPU ACCESS' })
-  chip('ppu', ppuCircuit(), 312, 1080,
+  chip('ppu', ppuCircuit(), 312, 1152,
     { clk: 'DOT', cpuTick: 'CPU TICK', reg: 'PPU REG', cpuRead: 'PPU RD', cpuWrite: 'PPU WR',
       dataIn: 'CPU OUT', chrData: 'CHR DATA', dmaWrite: 'OAM PUT', dmaData: 'OAM DATA' },
     { dataOut: 'PPU DATA', chrAddr: 'CHR ADDR', rgb: 'RGB', pixel: 'PIXEL', frame: 'FRAME', nmi: 'NMI' })
-  chip('apu', apuCircuit(), 1056, 1080,
+  chip('apu', apuCircuit(), 1272, 1152,
     { clk: 'DOT', cpuTick: 'CPU TICK', reg: 'APU REG', write: 'APU WR', data: 'CPU OUT' },
     { sample: 'PCM', status: 'APU STATUS', sampleClock: 'SAMPLE' })
-  socket('prg', 'PRG ROM', 15, 'PRG ADDR', 'PRG DATA', 312, 1404)
-  socket('chr', 'CHR ROM', 13, 'CHR ADDR', 'CHR DATA', 1056, 1404)
+  socket('prg', 'PRG ROM', 15, 'PRG ADDR', 'PRG DATA', 312, 1476)
+  socket('chr', 'CHR ROM', 13, 'CHR ADDR', 'CHR DATA', 1272, 1476)
   for (const [name, width] of sinks) {
     if (drivers.get(name)?.width !== width) throw Error('Missing or incompatible source for ' + name)
   }
