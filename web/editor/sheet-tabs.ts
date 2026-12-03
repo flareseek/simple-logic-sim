@@ -1,4 +1,4 @@
-import type { CanvasViewport } from '../canvas'
+import type { CanvasViewport, WireSelection } from '../canvas'
 import { icon } from '../icons'
 import { sameSheetPath, sheetNames, type CircuitDocument, type SheetPath } from '../model'
 import { el } from './dom'
@@ -6,6 +6,7 @@ import { el } from './dom'
 export interface SheetTab {
   path: SheetPath
   selection: ReadonlySet<string>
+  wire?: WireSelection
   viewport?: CanvasViewport
 }
 

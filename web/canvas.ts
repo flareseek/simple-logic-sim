@@ -1,5 +1,5 @@
 import type { Kind, Endpoint, Wire, WireSource, WireTarget, Point, CircuitDocument, Component } from './model'
-import { componentScale, defaultComponentProperties, isArithmetic, rebasePoint, samePin, sameWireEndpoints, MIN_SIZE_PERCENT, MAX_SIZE_PERCENT } from './model'
+import { componentScale, defaultComponentProperties, isArithmetic, partPorts, rebasePoint, samePin, sameWireEndpoints, MIN_SIZE_PERCENT, MAX_SIZE_PERCENT } from './model'
 import { isDeleteShortcut } from './editor/dom'
 import {
   GRID,
@@ -44,6 +44,8 @@ export type CanvasMenuTarget =
   | { kind: 'wire'; addProbe(): void; remove(): void }
   | { kind: 'grid'; point: Point; placeInput(): void }
 export type CanvasViewport = { scale: number; origin: Point }
+type WireContact = { node: string; side: Pin['side']; pin: number | string }
+export type WireSelection = { from: WireContact; to: WireContact }
 
 export interface CanvasCallbacks {
   openPart?(instanceId: string): void
@@ -212,20 +214,34 @@ export class CircuitCanvas {
     this.render()
   }
 
-  setCircuit(doc: CircuitDocument, preserveInteraction = false, wireSources?: ReadonlyMap<string, Endpoint>) {
-    const selected =
-      preserveInteraction && this.selectedWire !== null
-        ? this.layout.lines.find((line) => line.index === this.selectedWire)?.wire
-        : undefined
+  // Port IDs follow the same physical connection when a shared definition reorders its pins.
+  private contactPin(end: Endpoint, side: Pin['side']) {
+    return this.layout.items.get(end.node)?.node[partPorts]?.[side][end.pin]?.id ?? end.pin
+  }
+
+  getWireSelection(): WireSelection | undefined {
+    if (this.selectedWire === null) return
+    const wire = this.layout.lines.find(line => line.index === this.selectedWire)?.wire
+    if (!wire) return
+    const contact = (end: Endpoint, side: Pin['side']) => ({ node: end.node, side, pin: this.contactPin(end, side) })
+    return { from: contact(wire.from, wire.from.side ?? 'out'), to: contact(wire.to, wire.to.side ?? 'in') }
+  }
+
+  setCircuit(doc: CircuitDocument, preserveInteraction = false, wireSources?: ReadonlyMap<string, Endpoint>,
+    tabWire?: WireSelection) {
+    const selected = preserveInteraction ? this.getWireSelection() : tabWire
     this.layout.setDocument(doc, preserveInteraction, wireSources)
     this.selectedWire = null
+    if (selected) {
+      const matches = (saved: WireContact, end: Endpoint, side: Pin['side']) =>
+        saved.node === end.node && saved.side === side && saved.pin === this.contactPin(end, side)
+      const index = doc.wires.findIndex(({ from, to }) =>
+        matches(selected.from, from, from.side ?? 'out') && matches(selected.to, to, to.side ?? 'in'))
+      if (index >= 0) this.selectedWire = index
+    }
     if (preserveInteraction) {
       if ([...this.selection].some(id => !this.layout.items.has(id)))
         this.selection = new Set([...this.selection].filter(id => this.layout.items.has(id)))
-      if (selected) {
-        const index = doc.wires.findIndex(w => sameWireEndpoints(w, selected))
-        if (index >= 0) this.selectedWire = index
-      }
       const g = this.gesture
       if (g?.type === 'move') {
         if (g.nodes.some(node => !this.layout.items.has(node.id))) this.releaseGesture()

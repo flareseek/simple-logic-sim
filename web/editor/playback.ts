@@ -24,7 +24,7 @@ export class Playback {
   private running = false
   private timer?: number
   private runGeneration = 0
-  private circuitVersion = 0
+  private controlsVersion = 0
 
   constructor(
     private commands: DocumentCommands,
@@ -62,7 +62,7 @@ export class Playback {
   reset() {
     this.stop()
     this.edges = 0
-    this.circuitVersion++
+    this.controlsVersion++
   }
 
   accept(result: Result) {
@@ -148,6 +148,7 @@ export class Playback {
   }
 
   private stop() {
+    if (this.running) this.controlsVersion++
     this.running = false
     this.runGeneration++
     clearTimeout(this.timer)
@@ -230,6 +231,7 @@ export class Playback {
   private start() {
     if (this.running || this.error !== undefined || this.result?.status !== 'stable') return
     this.running = true
+    this.controlsVersion++
     this.nextFrame = performance.now()
     this.schedule(++this.runGeneration)
     this.render()
@@ -244,24 +246,24 @@ export class Playback {
   }
 
   bindControls(inspector: ComponentInspector) {
-    // A Worker reply can install another circuit between press and release.
-    // Keep keyboard focus, but let only a fresh activation clock the new file.
+    // Between press and release, a Worker reply can replace the circuit or turn
+    // Pause into Run at a breakpoint. A held control belongs to its original action.
     for (const button of [el('run'), el('step')]) {
       const presses: Partial<Record<'pointer' | 'Enter' | ' ', number>> = {}
-      button.addEventListener('pointerdown', () => { presses.pointer = this.circuitVersion })
+      button.addEventListener('pointerdown', () => { presses.pointer = this.controlsVersion })
       button.addEventListener('pointercancel', () => { delete presses.pointer })
       button.addEventListener('click', event => {
         if (!event.isTrusted || !event.detail) return
         const version = presses.pointer
         delete presses.pointer
-        if (version !== undefined && version !== this.circuitVersion) event.stopImmediatePropagation()
+        if (version !== undefined && version !== this.controlsVersion) event.stopImmediatePropagation()
       }, true)
       // Enter activates on keydown (including repeats), Space on keyup.
       const guardKey = (event: KeyboardEvent) => {
         if (event.key !== 'Enter' && event.key !== ' ') return
-        if (event.type === 'keydown' && !event.repeat) presses[event.key] = this.circuitVersion
+        if (event.type === 'keydown' && !event.repeat) presses[event.key] = this.controlsVersion
         const version = presses[event.key]
-        if (version !== undefined && version !== this.circuitVersion) event.preventDefault()
+        if (version !== undefined && version !== this.controlsVersion) event.preventDefault()
         if (event.type === 'keyup') delete presses[event.key]
       }
       button.addEventListener('keydown', guardKey)

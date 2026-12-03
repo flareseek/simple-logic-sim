@@ -306,6 +306,23 @@ await withBrowser(async (page, _version, origin) => {
   await el('run').click();
   await triggered();
   await edge(5);
+  // A trigger can stop the clock between pressing Pause and releasing the button.
+  await el('speed').selectOption('2');
+  const run = el('run');
+  for (const [gesture, stoppedEdge] of [['pointer', 7], ['Space', 9]]) {
+    await run.click();
+    await run.getByText('Pause', { exact: true }).waitFor();
+    if (gesture === 'pointer') {
+      const box = await run.boundingBox();
+      await page.mouse.move(box.x + box.width - 5, box.y + box.height / 2);
+      await page.mouse.down();
+    } else await page.keyboard.down('Space');
+    await edge(stoppedEdge);
+    await run.getByText('Run', { exact: true }).waitFor();
+    if (gesture === 'pointer') await page.mouse.up();
+    else await page.keyboard.up('Space');
+    assert.equal(await el('run-status').innerText(), 'Paused', 'releasing Pause after a trigger (' + gesture + ')');
+  }
   const armed = await save();
   assert.deepEqual(armed.runtime, { trigger: { signal: pin('CPU'), edge: 'rising' } });
   await open({ ...armed, name: 'Restored SYNC trigger' });

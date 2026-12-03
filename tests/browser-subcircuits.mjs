@@ -246,14 +246,68 @@ async function checkPartDeletion(page) {
   assert.deepEqual(await save(), after)
 }
 
+async function checkWireSelection(page) {
+  const { canvas, click, screenPoint, save, uploadCircuit } = workbench(page)
+  const ports = [], wires = []
+  for (const [i, y] of [96, 192, 288].entries()) {
+    ports.push(node('A' + i, 'Input', 120, y), node('Y' + i, 'Output', 456, y))
+    wires.push(wire('A' + i, 'Y' + i))
+  }
+  const part = circuit('Three wires', ports, wires)
+  const placed = { ...node('U1', 'Subcircuit', 216, 144), partId: 'part' }
+  const output = node('Q', 'Output', 576, 144)
+  const connection = { ...wire(placed.id, output.id), from: { node: placed.id, pin: 1 } }
+  const project = circuit('Wire selection', [placed, output], [connection], [{ id: 'part', circuit: part }])
+  const tab = name => page.getByRole('tab', { name, exact: true })
+  const selectWire = async (y, x = 288) => {
+    await click(x, y)
+    await page.locator('#toast').getByText('Wire selected. Press Delete to remove it.').waitFor()
+  }
+  await uploadCircuit(project, 'three-wires.logic.json')
+  await page.getByRole('button', { name: 'Edit ' + part.name }).click()
+  await selectWire(192)
+  await tab(project.name).click()
+  await page.mouse.dblclick(...await screenPoint(placed.x, placed.y))
+  await tab(placed.label).waitFor()
+  await selectWire(96)
+  await canvas.press('Delete')
+  assert.deepEqual((await save()).parts[0].circuit.wires, wires.slice(1))
+  await selectWire(192)
+  await tab(part.name).click()
+  await canvas.press('Delete')
+  assert.deepEqual((await save()).parts[0].circuit.wires, wires.slice(2), 'returning to a tab restores its wire after earlier wires were removed')
+  await tab(placed.label).click()
+  await canvas.press('Delete')
+  assert.deepEqual((await save()).parts[0].circuit.wires, wires.slice(2), 'a wire deleted in another tab no longer has a selection')
+
+  await tab(project.name).click()
+  await click(placed.x, placed.y)
+  const chooser = page.waitForEvent('filechooser')
+  await page.getByRole('button', { name: 'Update all instances' }).click()
+  const reordered = { ...part, nodes: [ports[2], ports[3], ports[0], ports[1], ...ports.slice(4)], wires: wires.slice(2) }
+  await (await chooser).setFiles(file(reordered))
+  assert.equal((await save()).wires[0].from.pin, 0)
+  await page.locator('#undo').click()
+  assert.deepEqual((await save()).wires, [connection])
+  await selectWire(144, 396)
+  await tab(part.name).click()
+  await page.locator('#redo').click()
+  assert.equal((await save()).wires[0].from.pin, 0)
+  await tab(project.name).click()
+  await canvas.press('Delete')
+  assert.deepEqual((await save()).wires, [], 'a saved wire follows its subcircuit port when the definition reorders its pins')
+}
+
 await withBrowser(async (page, _browser, origin) => {
   const { click, screenPoint, save, uploadCircuit } = workbench(page)
   await page.setViewportSize({ width: 1550, height: 940 })
   await page.goto(origin)
+  await page.locator('#engine-status').getByText('Engine ready', { exact: true }).waitFor()
   page.setDefaultTimeout(5000)
   await checkProjectParts(page)
   await checkPartDeletion(page)
   page.on('dialog', dialog => dialog.accept())
+  await checkWireSelection(page)
   await uploadCircuit(board, 'board.logic.json')
   await page.locator('#project-title').getByText(board.name, { exact: true }).waitFor()
   const counts = (nodes, wires) => page.locator('#counts').getByText(nodes + ' components · ' + wires + (wires === 1 ? ' wire' : ' wires'), { exact: true }).waitFor()

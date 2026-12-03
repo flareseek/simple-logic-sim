@@ -117,6 +117,7 @@ function navigate(path: SheetPath, close = false) {
   const previous = tabs.active
   previous.viewport = view.getViewport()
   previous.selection = commandSelection
+  previous.wire = view.getWireSelection()
   if (close) tabs.close(path, board)
   else tabs.activate(path, board)
   if (tabs.active === previous) return
@@ -723,7 +724,7 @@ function refreshPartLibrary() {
 function displayDocument(preserveInteraction: boolean) {
   refreshPartLibrary()
   updateDeviceButtons()
-  view.setCircuit(doc, preserveInteraction, wireSources)
+  view.setCircuit(doc, preserveInteraction, wireSources, tabs.active.wire)
   view.setSelection(selected)
   el('empty').hidden = !!doc.nodes.length || tool !== 'select'
   el('project-title').textContent = board.name
