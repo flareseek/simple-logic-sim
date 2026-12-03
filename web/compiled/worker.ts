@@ -52,7 +52,8 @@ self.onmessage = ({ data }: MessageEvent<PlayerRequest>) => {
     } else {
       controller = data.controller
       clockHz = data.clockHz
-      machine = compileNetlist(data.circuit, [], controller ? [controller] : [], { ...data.io, clockHz })
+      const { display, audio } = data.io
+      machine = compileNetlist(data.circuit, [], controller ? [controller] : [], { display, audio, clockHz })
       self.postMessage({ ready: true } satisfies PlayerReply)
       paused = false
       target = performance.now()

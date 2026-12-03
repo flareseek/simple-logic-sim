@@ -1,8 +1,11 @@
+import type { Transaction } from '../simulation.ts'
 import { operation, mask, type Expr } from './expressions.ts'
 
 export type Write = { data: Expr; enable: Expr } & ({ reg: number } | { memory: number; addr: Expr })
 type Display = { frame: Expr; strobe: Expr; pixel: Expr; width: number }
 type Speaker = { clock: Expr; sample: Expr; width: number; clockHz?: number }
+
+type Bus = { address: Expr; addressWidth: number; data: Expr; dataWidth: number; rw: Expr; strobe?: Expr; falling: boolean }
 
 class Block {
   lines: string[] = []
@@ -96,20 +99,22 @@ function emitUpdates(block: Block, group: Group) {
 }
 
 export function emitMachine(memories: (Uint8Array | Uint16Array | Uint32Array)[], regs: Uint32Array, inputs: number[],
-  writes: Write[], watched: Expr[], display?: Display, audio?: Speaker) {
+  writes: Write[], watched: Expr[], display?: Display, audio?: Speaker, bus?: Bus) {
   const declarations = [
     ...memories.map((_, i) => 'const m' + i + '=memory[' + i + ']'),
     ...inputs.map((_, i) => 'const i' + i + '=input[' + i + ']'),
     ...Array.from(regs, (_, i) => 'let r' + i + '=state[' + i + ']'),
   ]
   const readBlock = new Block()
-  const probes = watched.map(e => readBlock.value(e))
-  const getProbes = Function('memory','input','state',
+  const probes = watched.map(e => readBlock.value(e, 'high') + '>>>0')
+  const getProbes = Function('memory','input','state','high',
     [...declarations, ...readBlock.lines, 'return [' + probes.join(',') + ']'].join('\n')) as
-    (m: typeof memories, i: number[], s: Uint32Array) => number[]
+    (m: typeof memories, i: number[], s: Uint32Array, high: number) => number[]
 
   const capture = {
-    previousFrame: 0, previousStrobe: 0, previousSample: 0,
+    high: false, edges: 0, previousFrame: 0, previousStrobe: 0, previousSample: 0, previousBus: 0,
+    trace: bus && { edge: new Float64Array(256), address: new Uint32Array(256), data: new Uint32Array(256),
+      rw: new Uint8Array(256), next: 0, size: 0 },
     position: 0, scans: 0, dirty: false, held: 128, phase: 0,
     drawing: new Uint32Array(256 * 240), shown: new Uint32Array(256 * 240), pcm: [] as number[],
   }
@@ -148,14 +153,27 @@ export function emitMachine(memories: (Uint8Array | Uint16Array | Uint32Array)[]
       }
       block.lines.push('pa=' + strobe)
     }
+    if (bus) {
+      const strobe = bus.strobe && block.value(bus.strobe, phase)
+      if (!setup && (strobe || masterEdge)) {
+        const active = strobe ? (bus.falling ? '!(' + strobe + ')&&pb' : strobe + '&&!pb') : 'true'
+        const sample = new Block(block)
+        const address = sample.value(bus.address, phase), data = sample.value(bus.data, phase), rw = sample.value(bus.rw, phase)
+        block.lines.push('if(' + active + '){', ...sample.lines,
+          'const t=port.trace,j=t.next;t.edge[j]=edge;t.address[j]=' + address + ';t.data[j]=' + data + ';t.rw[j]=' + rw,
+          't.next=(j+1)&255;if(t.size<256)t.size++', '}')
+      }
+      if (strobe) block.lines.push('pb=' + strobe)
+    }
     return '{\n' + block.lines.join('\n') + '\n}'
   }
 
-  const baseline = 'let pf=port.previousFrame,ps=port.previousStrobe,pa=port.previousSample'
-  const saveBaseline = 'port.previousFrame=pf;port.previousStrobe=ps;port.previousSample=pa'
-  const sampleInput = Function('memory', 'input', 'state', 'port', 'sound',
-    [...declarations, baseline, observe('0', false, false), saveBaseline].join('\n')) as
-    (m: typeof memories, i: number[], s: Uint32Array, p: typeof capture, sound: boolean) => void
+  const baseline = 'let pf=port.previousFrame,ps=port.previousStrobe,pa=port.previousSample,pb=port.previousBus'
+  const saveBaseline = 'port.previousFrame=pf;port.previousStrobe=ps;port.previousSample=pa;port.previousBus=pb'
+  const sampleInput = Function('memory', 'input', 'state', 'port', 'sound', 'setup',
+    [...declarations, baseline, 'const high=Number(port.high),edge=port.edges',
+      'if(setup)' + observe('high', true) + 'else' + observe('high', false, false), saveBaseline].join('\n')) as
+    (m: typeof memories, i: number[], s: Uint32Array, p: typeof capture, sound: boolean, setup: boolean) => void
 
   const updates = new Block()
   const groups = organize(writes)
@@ -164,32 +182,85 @@ export function emitMachine(memories: (Uint8Array | Uint16Array | Uint32Array)[]
   const program = [
     '"use strict"', ...declarations,
     baseline,
-    'if(setup)' + observe('0', true),
-    'let advanced=0;const first=port.scans',
-    'while(advanced<cycles){',
+    'let high=port.high,edge=port.edges; const end=edge+count,first=port.scans',
+    'while(edge<end){if(!high){',
     ...writes.map(w => 'addr' in w ? 'let a' + w.memory + '=-1,d' + w.memory + '=0' : 'let q' + w.reg + '=r' + w.reg),
     ...updates.lines,
     ...writes.map(w => 'addr' in w ? 'if(a' + w.memory + '>=0)m' + w.memory + '[a' + w.memory + ']=d' + w.memory : 'r' + w.reg + '=q' + w.reg),
-    observe('1', false), observe('0', false),
-    'advanced++;if(stop&&first!==port.scans)break', '}',
+    // A player cycle ends in its starting phase. Workbench batches can stop on either edge.
+    '}', 'high=!high;edge++;const level=Number(high)', observe('level', false),
+    'if(stop&&first!==port.scans&&(halfEdges||high===port.high))break', '}',
     ...Array.from(regs, (_, i) => 'state[' + i + ']=r' + i),
-    saveBaseline,
-    'return advanced',
+    saveBaseline, 'const advanced=edge-port.edges;port.edges=edge;port.high=high;return advanced',
   ]
-  const run = Function('memory','input','state','port','cycles','setup','stop','sound',program.join('\n')) as
-    (m: typeof memories, i: number[], s: Uint32Array, p: typeof capture, n: number, init: boolean, stop: boolean, sound: boolean) => number
-  run(memories, inputs, regs, capture, 0, true, false, false)
+  const run = Function('memory','input','state','port','count','halfEdges','stop','sound',program.join('\n')) as
+    (m: typeof memories, i: number[], s: Uint32Array, p: typeof capture, n: number, halfEdges: boolean, stop: boolean, sound: boolean) => number
   let capturingAudio = false
+  sampleInput(memories, inputs, regs, capture, false, true)
+  function advance(edges: number, halfEdges: boolean, stop: boolean, sound: boolean) {
+    if (!Number.isSafeInteger(edges) || edges < 0 || !Number.isSafeInteger(capture.edges + edges))
+      throw Error('Edge count exceeds the supported range.')
+    capturingAudio = sound
+    return run(memories, inputs, regs, capture, edges, halfEdges, stop, sound)
+  }
+  const readAll = () => getProbes(memories, inputs, regs, Number(capture.high))
   return {
-    settle() { sampleInput(memories, inputs, regs, capture, capturingAudio) },
+    settle() { sampleInput(memories, inputs, regs, capture, capturingAudio, false) },
+    clock() { return { high: capture.high, edges: capture.edges } },
+    restoreClock(high: boolean, edges: number) {
+      capture.high = high
+      capture.edges = edges
+      capture.dirty = false
+      capture.position = 0
+      capture.scans = 0
+      capture.phase = 0
+      capture.pcm.length = 0
+      capture.held = 128
+      if (capture.trace) {
+        capture.trace.next = 0
+        capture.trace.size = 0
+      }
+      sampleInput(memories, inputs, regs, capture, false, true)
+    },
     step(cycles: number, stopOnFrame = false, sound = false) {
       if (!Number.isSafeInteger(cycles) || cycles < 0) throw Error('Cycle count must be a nonnegative integer.')
-      capturingAudio = sound
-      return run(memories, inputs, regs, capture, cycles, false, stopOnFrame, sound)
+      return advance(2 * cycles, false, stopOnFrame, sound) / 2
     },
+    stepEdges(edges: number, stopOnFrame = false, sound = false) {
+      return advance(edges, true, stopOnFrame, sound)
+    },
+    readAll,
     read(index: number) {
       if (!Number.isInteger(index) || index < 0 || index >= watched.length) throw Error('Unknown compiled probe.')
-      return getProbes(memories, inputs, regs)[index] >>> 0
+      return readAll()[index]
+    },
+    takeTrace(): Transaction[] {
+      const trace = capture.trace
+      if (!trace || !bus) return []
+      const rows = Array.from({length: trace.size}, (_, i) => {
+        const j = (trace.next - trace.size + i) & 255
+        return { edge: trace.edge[j], address: trace.address[j].toString(2).padStart(bus.addressWidth, '0'),
+          data: trace.data[j].toString(2).padStart(bus.dataWidth, '0'), rw: String(trace.rw[j]) }
+      })
+      trace.size = 0
+      return rows
+    },
+    partialRaster() { return capture.drawing.slice(0, capture.position) },
+    restorePartialRaster(prefix: Uint32Array) {
+      if (prefix.length > (display ? capture.drawing.length : 0) || prefix.some(rgb => rgb > 0xffffff))
+        throw Error('Invalid partial raster.')
+      capture.drawing.set(prefix)
+      capture.position = prefix.length
+    },
+    audioTimeline() { return Float64Array.from(audio ? [capture.held, capture.phase, audio.clockHz ?? 0] : []) },
+    restoreAudioTimeline(timeline: Float64Array) {
+      if (!audio && timeline.length === 0) return
+      const [held, phase, hz] = timeline
+      if (!audio || timeline.length !== 3 || !Number.isInteger(held) || held < 0 || held > 255
+          || !Number.isSafeInteger(hz) || hz < 0 || !Number.isSafeInteger(phase) || phase < 0 || phase >= Math.max(1, 2 * hz))
+        throw Error('Invalid audio timeline.')
+      capture.held = held
+      capture.phase = hz === (audio.clockHz ?? 0) ? phase : 0
     },
     frames() { return capture.scans },
     takeFrame() {

@@ -8,7 +8,15 @@ import { emitMachine, type Write } from './program.ts'
 
 type Node = EngineCircuit['nodes'][number]
 type Memory = Uint8Array | Uint16Array | Uint32Array
-export type PlayerBindings = Pick<RuntimeBindings, 'display' | 'audio'> & { clockHz?: number }
+export type PlayerBindings = Pick<RuntimeBindings, 'display' | 'audio' | 'bus'> & { clockHz?: number }
+
+export interface BinaryState {
+  high: boolean
+  edges: number
+  registers: Record<string, number>
+  ram: Record<string, Record<string, number>>
+  inputs: Record<string, number>
+}
 
 function binary(word: string | undefined) {
   if (!word || !/^[01]+$/.test(word)) throw Error('The compiled player requires known binary input and memory values.')
@@ -194,16 +202,74 @@ export function compileNetlist(circuit: EngineCircuit, watched: Endpoint[] = [],
     return n.kind === 'Bit Selector' ? n.outputBits ?? 1 : n.width
   }
   const audio = io.audio && { clock: resolve(io.audio.clock), sample: resolve(io.audio.sample), width: width(io.audio.sample), clockHz: io.clockHz }
-  const machine = emitMachine(memories, new Uint32Array(regIndex.size), values, writes, watched.map(resolve), bindings, audio)
+  const bus = io.bus && { address: resolve(io.bus.address), addressWidth: width(io.bus.address),
+    data: resolve(io.bus.data), dataWidth: width(io.bus.data), rw: resolve(io.bus.rw),
+    strobe: io.bus.strobe && resolve(io.bus.strobe), falling: io.bus.edge === 'falling' }
+  const registers = new Uint32Array(regIndex.size)
+  const machine = emitMachine(memories, registers, values, writes, watched.map(resolve), bindings, audio, bus)
+  const { clock: clockState, restoreClock, settle, ...execution } = machine
+  const inputNodes = circuit.nodes.filter(n => n.kind === 'Input')
+  const ram = circuit.nodes.filter(n => n.kind === 'RAM').map(n => ({
+    id: n.id, width: n.width, words: memories[memIndex.get(n.id)!],
+    initial: new Map(Object.entries(n.contents ?? {}).map(([key, word]) => [Number(key), binary(word)])),
+  }))
+  const inputValue = (n: Node) => live.has(n.id) ? values[live.get(n.id)!] : binary(n.value)
+  function checkIds(record: object, ids: Iterable<string>, size: number) {
+    if (!record || Object.keys(record).length !== size) throw Error('Binary state does not match the circuit.')
+    for (const id of ids) if (!Object.hasOwn(record, id)) throw Error('Binary state is missing ' + id + '.')
+  }
+  function checkValue(value: number, width: number) {
+    if (!Number.isInteger(value) || value < 0 || value > mask(width)) throw Error('Invalid binary state word.')
+  }
   return {
-    step: machine.step, read: machine.read, frames: machine.frames, takeFrame: machine.takeFrame, takeAudio: machine.takeAudio,
+    ...execution,
+    binaryState(): BinaryState {
+      const changes = ram.map(({ id, words, initial }) => {
+        const changed: Record<string, number> = {}
+        for (let addr = 0; addr < words.length; addr++) {
+          if (words[addr] !== (initial.get(addr) ?? 0)) changed[addr] = words[addr]
+        }
+        return [id, changed] as const
+      })
+      return { ...clockState(), registers: Object.fromEntries(Array.from(regIndex, ([id, index]) => [id, registers[index]])),
+        inputs: Object.fromEntries(inputNodes.map(n => [n.id, inputValue(n)])), ram: Object.fromEntries(changes) }
+    },
+    restoreBinaryState(state: BinaryState) {
+      if (typeof state.high !== 'boolean' || !Number.isSafeInteger(state.edges) || state.edges < 0)
+        throw Error('Invalid binary clock state.')
+      checkIds(state.registers, regIndex.keys(), regIndex.size)
+      checkIds(state.inputs, inputNodes.map(n => n.id), inputNodes.length)
+      checkIds(state.ram, ram.map(n => n.id), ram.length)
+      for (const id of regIndex.keys()) checkValue(state.registers[id], nodes.get(id)!.width)
+      for (const n of inputNodes) {
+        checkValue(state.inputs[n.id], n.width)
+        if (!live.has(n.id) && state.inputs[n.id] !== inputValue(n))
+          throw Error('A constant input changed. Recompile the circuit with its current inputs.')
+      }
+      for (const { id, width, words } of ram) {
+        for (const [key, value] of Object.entries(state.ram[id])) {
+          const addr = Number(key)
+          if (!Number.isInteger(addr) || String(addr) !== key || addr < 0 || addr >= words.length)
+            throw Error('Invalid binary RAM address.')
+          checkValue(value, width)
+        }
+      }
+      for (const [id, index] of regIndex) registers[index] = state.registers[id]
+      for (const [id, index] of live) values[index] = state.inputs[id]
+      for (const { id, initial, words } of ram) {
+        words.fill(0)
+        for (const [addr, value] of initial) words[addr] = value
+        for (const [addr, value] of Object.entries(state.ram[id])) words[Number(addr)] = value
+      }
+      restoreClock(state.high, state.edges)
+    },
     setInput(id: string, value: number) {
       const index = live.get(id), n = nodes.get(id)
       if (!n || index === undefined || !Number.isInteger(value) || value < 0 || value > mask(n.width))
         throw Error('Invalid compiled player input.')
       if (values[index] !== value) {
         values[index] = value
-        machine.settle()
+        settle()
       }
     },
     readMemory(id: string, address: number) {

@@ -112,3 +112,89 @@ test('a full width bit selector preserves unsigned arithmetic', () => {
   sim.setInput('s',1)
   assert.equal(sim.read(0),0)
 })
+
+test('half-edge runs transfer live inputs, registers and RAM overrides at either clock phase', () => {
+  const net = counter()
+  net.nodes.push({id:'ram',kind:'RAM',width:8,addressBits:8,contents:{0:'01010101'}},
+    {id:'write',kind:'Input',width:1,value:'1'})
+  net.wires.push(wire('counter','ram'),wire('counter','ram',1),wire('clock','ram',2),wire('write','ram',3))
+  const create = () => compileNetlist(net, [pin('clock'),pin('sum'),pin('previous'),pin('ram')], ['one'])
+  const original = create(), resumed = create()
+  original.setInput('one', 3)
+  original.stepEdges(3)
+  const state = original.binaryState()
+  assert.deepEqual(state, {high:true,edges:3,registers:{counter:6,previous:3},ram:{ram:{0:0,3:3}},inputs:{one:3,write:1}})
+  resumed.step(20)
+  resumed.restoreBinaryState(state)
+  for (const count of [0,1,32,3,5]) {
+    assert.equal(resumed.stepEdges(count), count)
+    original.stepEdges(count)
+    assert.deepEqual(resumed.binaryState(),original.binaryState())
+    assert.deepEqual(resumed.readAll(),original.readAll())
+    assert.equal(resumed.read(0),Number(resumed.binaryState().high))
+  }
+  const before = resumed.binaryState()
+  for (const bad of [{registers:{}},{ram:{ram:{256:4}}},{inputs:{one:1,write:0}},{edges:-1}]) {
+    assert.throws(() => resumed.restoreBinaryState({...state,...bad}))
+    assert.deepEqual(resumed.binaryState(),before)
+  }
+})
+
+test('bus trace records settled pins at absolute half-edges in a bounded ring', () => {
+  const net = counter()
+  const pins = {address:pin('counter'),data:pin('previous'),rw:pin('clock')}
+  const machine = compileNetlist(net,[],[],{bus:pins})
+  machine.stepEdges(100001)
+  const rows = machine.takeTrace()
+  assert.equal(rows.length,256)
+  for (const [index,row] of rows.entries()) {
+    const edge = 100001 - 255 + index, value = Math.ceil(edge/2)
+    assert.deepEqual(row,{edge,address:(value%256).toString(2).padStart(8,'0'),
+      data:((value-1)%256).toString(2).padStart(8,'0'),rw:String(edge%2)})
+  }
+  assert.deepEqual(machine.takeTrace(),[])
+  const falling = compileNetlist(net,[],[],{bus:{...pins,strobe:pin('clock'),edge:'falling'}})
+  falling.restoreBinaryState(machine.binaryState())
+  falling.stepEdges(3)
+  assert.deepEqual(falling.takeTrace().map(r=>r.edge),[100002,100004])
+})
+
+test('a resumed input-driven observer preserves its current strobe, partial pixels and audio timeline', () => {
+  const net = counter()
+  net.nodes.push({id:'frame',kind:'Input',width:1,value:'0'}, {id:'strobe',kind:'Input',width:1,value:'0'})
+  const io = {display:{strobe:pin('clock'),frame:pin('frame'),pixel:pin('counter')},
+    audio:{clock:pin('clock'),sample:pin('counter')}, clockHz:50000,
+    bus:{address:pin('counter'),data:pin('previous'),rw:pin('clock'),strobe:pin('strobe')}}
+  const create = () => compileNetlist(net,[],['frame','strobe'],io)
+  const source = create(), resumed = create()
+  source.stepEdges(3,false,true)
+  source.setInput('strobe',1)
+  assert.deepEqual(source.takeTrace(),[{edge:3,address:'00000010',data:'00000001',rw:'1'}])
+  assert.deepEqual([...source.partialRaster()],[0x010101,0x020202])
+  assert.deepEqual([...source.audioTimeline()],[2,44000,50000])
+  source.takeAudio()
+  resumed.restoreBinaryState(source.binaryState())
+  resumed.restorePartialRaster(source.partialRaster())
+  resumed.restoreAudioTimeline(source.audioTimeline())
+  for (const m of [source,resumed]) {
+    m.stepEdges(5,false,true)
+    m.setInput('strobe',0)
+    m.setInput('strobe',1)
+    m.setInput('frame',1)
+  }
+  assert.deepEqual(resumed.takeFrame(),source.takeFrame())
+  assert.deepEqual(resumed.takeAudio(),source.takeAudio())
+  assert.deepEqual(resumed.takeTrace(),source.takeTrace())
+})
+
+test('frame-limited edge runs stop at the publishing phase and continue from there', () => {
+  const net = counter()
+  net.nodes.push({id:'bits',kind:'Splitter',width:8})
+  net.wires.push(wire('counter','bits'))
+  const m = compileNetlist(net,[pin('clock'),pin('counter')],[],{
+    display:{strobe:pin('clock'),frame:pin('bits',3),pixel:pin('counter')}})
+  assert.equal(m.stepEdges(40,true),15)
+  assert.deepEqual(m.readAll(),[1,8])
+  m.stepEdges(1)
+  assert.deepEqual(m.readAll(),[0,8])
+})
