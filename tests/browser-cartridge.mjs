@@ -89,12 +89,28 @@ await withBrowser(async (page, _version, origin) => {
     if (!restart) {
       assert(await reset.isChecked(), 'a new cartridge import defaults to a fresh boot');
       await reset.uncheck();
+      const replacement = Buffer.from(nes);
+      replacement[528] = 0x19;
+      replacement[replacement.length - 1] = 0x67;
+      await file('broken.nes', replacement.subarray(0, 16));
+      await dialog.getByRole('alert').getByText(/truncated/i).waitFor();
+      assert(await importButton.isDisabled());
+      await file('replacement.nes', replacement);
+      await dialog.getByText(/vertical nametable mirroring/i).waitFor();
+      assert.equal(await reset.isChecked(), false, 'choosing a different file keeps the requested live import');
+      assert.equal(await dialog.getByLabel('PRG ROM').inputValue(), JSON.stringify(['Program']));
+      assert.equal(await dialog.getByLabel('CHR ROM').inputValue(), JSON.stringify(['Patterns']),
+        'a replacement cartridge with the same CHR type uses the selected socket');
     }
     await importButton.click();
     await dialog.waitFor({ state: 'hidden' });
     assert.equal(await page.locator('#edge-count').textContent(), restart ? 'Edge 0' : 'Edge 1',
       'cartridge insertion honors the reset selection before a display is connected');
     await signal('Boot byte', restart ? '00000000' : '01000010');
+    if (!restart) {
+      await signal('PRG data', '00011001');
+      await signal('CHR data', '01100111');
+    }
   }
   await save();
 
@@ -243,6 +259,14 @@ await withBrowser(async (page, _version, origin) => {
   const rootChr = JSON.stringify(['Patterns']);
   const targets = await dialog.getByLabel('CHR ROM').locator('option').evaluateAll(options => options.map(o => o.value));
   assert(targets.includes(rootChr), 'a nested PRG socket can import the CHR bank into a root ROM');
+  await dialog.getByLabel('CHR ROM').selectOption(rootChr);
+  await file('ram.nes', chrRam);
+  await dialog.getByText(/CHR RAM \(zero initial image\)/).waitFor();
+  assert.equal(await dialog.getByLabel('CHR RAM').inputValue(), '', 'a ROM socket cannot receive CHR RAM');
+  await chooseNested('CHR RAM', 'Patterns');
+  await file('split.nes', nes);
+  await dialog.getByText(/8 KiB CHR ROM/).waitFor();
+  assert.equal(await dialog.getByLabel('CHR ROM').inputValue(), '', 'a RAM socket cannot receive CHR ROM');
   assert.equal(await dialog.getByLabel('PRG ROM').inputValue(), JSON.stringify(['socket', 'memories', 'Program']));
   await dialog.getByLabel('CHR ROM').selectOption(rootChr);
   await importButton.click();

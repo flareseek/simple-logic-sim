@@ -30,6 +30,7 @@ export function openRomImporter(doc: CircuitDocument, selected: Component, owner
   const cancel = el<HTMLButtonElement>('cartridge-cancel')
   let image: RomImage | undefined
   let pending = false
+  let chrKind: 'ROM' | 'RAM' | undefined
   const memories = listRomTargets(doc)
   const preferred = [...ownerPath, selected.partId ?? selected.id]
   if (selected.kind === 'Subcircuit') {
@@ -71,18 +72,21 @@ export function openRomImporter(doc: CircuitDocument, selected: Component, owner
     error.hidden = true
     summary.textContent = next ? describe(next) : ''
     el('cartridge-reset-field').hidden = next?.kind !== 'nrom' || resetByDefault === undefined
-    reset.checked = resetByDefault ?? false
     el('cartridge-targets').hidden = !next
     el('cartridge-prg-label').textContent = next?.kind === 'nrom' ? 'PRG ROM' : 'Destination ROM'
     el('cartridge-chr-field').hidden = next?.kind !== 'nrom'
     if (next?.kind === 'nrom') {
       const kind = next.chr.length ? 'ROM' : 'RAM'
       el('cartridge-chr-label').textContent = `CHR ${kind}`
-      targets(chr, kind)
+      if (chrKind !== kind) {
+        targets(chr, kind)
+        chrKind = kind
+      }
     }
     apply.disabled = !next
   }
   file.value = ''
+  reset.checked = resetByDefault ?? false
   targets(prg, 'ROM', selected.kind === 'ROM' ? preferred : undefined)
   showImage()
   file.onchange = async () => {
