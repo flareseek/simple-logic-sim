@@ -180,6 +180,30 @@ impl Waves {
     }
 }
 
+/// Pre-encoded JSON object keys stay valid for the lifetime of one topology.
+struct ChangeKeys {
+    bytes: Vec<u8>,
+    offsets: Vec<usize>,
+}
+
+impl ChangeKeys {
+    fn new(circuit: &Circuit) -> Self {
+        let mut bytes = Vec::new();
+        let mut offsets = Vec::with_capacity(circuit.nodes.len() + 1);
+        for node in &circuit.nodes {
+            offsets.push(bytes.len());
+            serde_json::to_writer(&mut bytes, &node.id).unwrap();
+            bytes.extend_from_slice(b":[");
+        }
+        offsets.push(bytes.len());
+        Self { bytes, offsets }
+    }
+
+    fn get(&self, index: usize) -> &[u8] {
+        &self.bytes[self.offsets[index]..self.offsets[index + 1]]
+    }
+}
+
 pub(crate) struct Engine {
     circuit: Circuit,
     clock: Signal,
@@ -194,6 +218,7 @@ pub(crate) struct Engine {
     sampling: Sampling,
     dirty: Vec<bool>,
     changes: Vec<usize>,
+    change_keys: ChangeKeys,
     checkpoint: Option<Checkpoint>,
     loop_nodes: Vec<String>,
 }
@@ -247,6 +272,7 @@ impl Engine {
         }
         Self {
             levels: vec![Signal::X; circuit.owners.len()],
+            change_keys: ChangeKeys::new(&circuit),
             circuit,
             clock: Signal::ZERO,
             edge_count: 0,
@@ -648,8 +674,7 @@ impl Engine {
             if index != 0 {
                 bytes.push(b',');
             }
-            serde_json::to_writer(&mut bytes, &node.id).unwrap();
-            bytes.extend_from_slice(b":[");
+            bytes.extend_from_slice(self.change_keys.get(i));
             for pin in 0..node.output_count() {
                 if pin != 0 {
                     bytes.push(b',');

@@ -36,14 +36,18 @@ export class SignalMonitor {
   }
 
   update(changes: Record<string, string[]>) {
-    const ids = Object.keys(changes)
-    if (!ids.length) return false
-    for (const id of ids) {
+    let redraw = false
+    for (const id of Object.keys(changes)) {
       const pins = changes[id]
+      const previous = this.values[id]
+      // A clocked output can return to its displayed value between samples.
+      if (!redraw && previous?.length === pins.length && pins.every((pin, i) => pin === previous[i])) continue
+      redraw = true
       const output = this.rows.get(id)?.output
-      if (output && this.values[id]?.[0] !== pins[0]) output.textContent = pins[0]
+      if (output && previous?.[0] !== pins[0]) output.textContent = pins[0]
       this.values[id] = pins
     }
+    if (!redraw) return false
     const signal = el<HTMLOutputElement>('component-signal')
     const inspected = signal.dataset.node
     if (inspected && Object.hasOwn(changes, inspected)) signal.value = changes[inspected][Number(signal.dataset.pin)]

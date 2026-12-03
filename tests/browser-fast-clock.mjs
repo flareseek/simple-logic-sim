@@ -52,12 +52,31 @@ await withBrowser(async (page, _version, origin) => {
     observer.observe(counter, { childList: true, subtree: true })
     const start = performance.now()
     document.querySelector('#run').click()
+    const status = document.querySelector('#engine-status')
+    const readyText = status.firstChild
+    let stopReasonWrites = 0
+    const reason = new MutationObserver(records => { stopReasonWrites += records.length })
+    reason.observe(document.querySelector('#runtime-stop-reason'), { attributeFilter: ['hidden'] })
     await new Promise(resolve => setTimeout(resolve, 850))
     observer.disconnect()
-    return { first, rate: (edges() - initial) * 1000 / (performance.now() - start) }
+    reason.disconnect()
+    return { first, rate: (edges() - initial) * 1000 / (performance.now() - start),
+      sameStatus: status.firstChild === readyText, stopReasonWrites }
   })
 
   await page.goto(origin)
+  const repaints = await page.evaluate(async () => {
+    const { SignalMonitor } = await import('/web/editor/signals.ts')
+    const monitor = new SignalMonitor(() => {})
+    // A signal can toggle twice within one Worker batch and settle at the displayed level.
+    return [
+      monitor.update({ clk: ['0'], split: ['0', 'X'] }),
+      monitor.update({ clk: ['0'], split: ['0', 'X'] }),
+      monitor.update({ split: ['0', 'Z'] }),
+      monitor.update({ split: ['0', 'Z'] }),
+    ]
+  })
+  assert.deepEqual(repaints, [true, false, true, false], 'snapshots repaint only when a sampled pin changes')
   await open(board)
   await speed.selectOption('fast')
   await hz.waitFor({ state: 'visible' })
@@ -65,6 +84,8 @@ await withBrowser(async (page, _version, origin) => {
   await setClock('48')
   const low = await measureFromStart()
   assert(low.first > 0 && low.first < 12, 'the first Fast slice respects a low clock target')
+  assert(low.sameStatus, 'advancing a stable clock preserves the engine status text')
+  assert.equal(low.stopReasonWrites, 0, 'a running clock leaves the hidden stop reason alone')
   assert(low.rate > 72 && low.rate < 120, 'expected two master edges per 48 Hz cycle, got ' + low.rate)
   await setClock('1789773')
   await page.waitForFunction(() => Number(document.querySelector('#edge-count').textContent.slice(5)) > 20_000)

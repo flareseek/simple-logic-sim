@@ -145,7 +145,7 @@ export class RuntimePanel {
     if (result.stopReason) {
       reason.textContent = result.stopReason === 'breakpoint' ? 'Paused at bus breakpoint' : 'Paused at signal trigger'
       reason.hidden = false
-    } else if (result.edgesAdvanced) reason.hidden = true
+    } else if (result.edgesAdvanced && !reason.hidden) reason.hidden = true
   }
 
   setAudioEnabled(enabled: boolean) {

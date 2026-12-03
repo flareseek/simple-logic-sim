@@ -256,3 +256,17 @@ These measurements compare the editor with `c0c88fc` on an Apple M3 Pro running 
 The layout test used seven warm-up pairs and 25 measured pairs. Both versions produced the same component placements, wire paths, junctions and paint order. The sheet test used five warm-up pairs and 21 measured pairs and checked wire sources, projected values and signal updates.
 
 The wiring test used seven warm-up pairs and 21 measured pairs. Grouping the same wires by multiplexer gave opening times of 19.14 and 19.36 ms. An 8,192-gate NAND chain took 6.63 and 6.91 ms. Both versions returned the same compiled circuits or validation errors across 8,064 multiplexer, demultiplexer and decoder cases.
+
+## Live signal snapshots and playback controls
+
+These measurements compare against `db3ce9f` on an Apple M3 Pro. In Node 24.19.0, one input drove 8,191 probes with nested component IDs. After 30 warm-up pairs, 150 pairs alternated two release WASM builds and compared the snapshot JSON byte for byte.
+
+| Operation | Before | After |
+| --- | ---: | ---: |
+| Export 8,192 changed 1-bit signals | 0.500 ms | 0.174 ms |
+| Export 8,192 changed 8-bit signals | 0.564 ms | 0.242 ms |
+| Construct the 1-bit circuit from its netlist | 7.27 ms | 7.67 ms |
+
+The engine now encodes component IDs when it builds the topology. The construction timings are medians of 80 pairs after 20 warm-up pairs.
+
+In headless Chrome 149, updating the playback controls for 12,000 stable responses took 14.4 ms before and 3.4 ms after (medians of nine runs). On a clock driving 64 NOT gates, 80 two-edge samples produced 80 canvas redraws before and zero after. All 80 single-edge samples still repainted the changed signals.

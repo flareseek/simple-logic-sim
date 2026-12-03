@@ -19,6 +19,8 @@ export class Playback {
   private soundEnabled = false
   private soundVersion = 0
   private edges = 0
+  private displayedEdges?: number
+  private displayedStableRunning?: boolean
   private running = false
   private timer?: number
   private runGeneration = 0
@@ -97,8 +99,18 @@ export class Playback {
   }
 
   render() {
-    const oscillating = this.result?.status === 'oscillating'
+    if (this.displayedEdges !== this.edges) {
+      el('edge-count').textContent = 'Edge ' + this.edges
+      this.displayedEdges = this.edges
+    }
     const failed = this.error !== undefined
+    // Stable batches can advance the counter without changing any controls.
+    // Faults still refresh their descriptions, including renamed feedback gates.
+    if (!failed && this.result?.status === 'stable') {
+      if (this.displayedStableRunning === this.running) return
+      this.displayedStableRunning = this.running
+    } else this.displayedStableRunning = undefined
+    const oscillating = this.result?.status === 'oscillating'
     setMemoryEngineUnavailable(failed)
     const badge = el('run-status')
     badge.classList.toggle('fault', failed || oscillating)
@@ -129,7 +141,6 @@ export class Playback {
     if (!failed && oscillating) this.refreshOscillationDescription()
     else status.title = this.error ?? 'Rust simulation in a Web Worker'
     indicator.className = 'engine-indicator ' + (failed || oscillating ? 'fault' : this.result ? 'ready' : '')
-    el('edge-count').textContent = 'Edge ' + this.edges
   }
 
   get fastRunning() {

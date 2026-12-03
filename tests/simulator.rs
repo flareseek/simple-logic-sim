@@ -733,6 +733,26 @@ fn changing_extension_fill_preserves_a_latch_behind_a_canceled_return_only() {
 }
 
 #[test]
+fn change_snapshots_use_each_edited_node_id_as_a_json_key() {
+    let nested = r#"@part:["cpu","register"]"#;
+    let renamed = "probe\\bus\n전압";
+    let mut run = Run::new(vec![input(nested, "1"), input("old", "0")], vec![]);
+    run.settle(10);
+    assert_eq!(run.value(nested), "1");
+
+    let edited = json!({"nodes": [input(renamed, "Z"), input(nested, "1")], "wires": []});
+    let mut sim = run.sim.edited(&edited.to_string()).unwrap();
+    sim.advance(10);
+    let snapshot: Value = serde_json::from_str(&sim.take_changes()).unwrap();
+    assert_eq!(snapshot, json!({(renamed): ["Z"], (nested): ["1"]}));
+
+    sim.set_input(nested, "0").unwrap();
+    sim.advance(10);
+    let snapshot: Value = serde_json::from_str(&sim.take_changes()).unwrap();
+    assert_eq!(snapshot, json!({(nested): ["0"]}));
+}
+
+#[test]
 fn led_pixels_observe_the_driving_bit_in_the_same_wave() {
     let nodes = vec![
         input("source", "0"),
