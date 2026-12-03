@@ -11,6 +11,7 @@ import controlledBufferBus from '../examples/controlled-buffer-bus.logic.json';
 
 export function exampleDocument(id: string | null | undefined) {
   switch (id) {
+    case 'nes': return import('../examples/nes.logic.json?raw').then(file => JSON.parse(file.default));
     case 'gated-sr': return gatedSr;
     case 'd-latch': return dLatch;
     case 'd-flip-flop': return dFlipFlop;

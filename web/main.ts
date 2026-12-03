@@ -36,7 +36,7 @@ document.querySelectorAll<HTMLElement>('[data-icon]').forEach((i) => {
 })
 // File operations, history and the simulator use the whole board. Canvas tools edit the visible sheet.
 const autosave = new CircuitAutosave(el('autosave-status'))
-const example = exampleDocument(new URLSearchParams(location.search).get('example'))
+const example = await exampleDocument(new URLSearchParams(location.search).get('example'))
 const restored = example ? undefined : await autosave.restore()
 const initialCircuit = restored?.circuit ?? prepareDocument(example ?? emptyCircuit())
 let board = initialCircuit.document
