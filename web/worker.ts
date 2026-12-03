@@ -2,6 +2,7 @@ import init, { Simulator } from './pkg/logic_engine'
 import { AUDIO_SAMPLE_RATE, fastClockBatch, MAX_FAST_EDGES } from './clock'
 import { MAX_STEP_EDGES, type Request, type WorkerResult } from './simulation'
 import { checkClockHz } from './model/validation'
+import { ToolbarCircuit } from './compiled/toolbar'
 
 type Progress = Pick<WorkerResult, 'evaluated' | 'edgesAdvanced' | 'loopNodes' | 'stopReason'> & {
   status: 'running' | 'stable' | 'oscillating'
@@ -9,7 +10,8 @@ type Progress = Pick<WorkerResult, 'evaluated' | 'edgesAdvanced' | 'loopNodes' |
   audioReady: boolean
 }
 let engine: Simulator | undefined
-let observers: { display?: unknown; bus?: unknown; audio?: unknown } = {}
+let observers: Extract<Request, { op: 'observe' }>['observers'] = {}
+let toolbar: ToolbarCircuit | undefined
 let streamedFastAudio = false
 let resampleClock = 0
 const yieldWorker = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
@@ -55,6 +57,19 @@ async function execute(sim: Simulator, edges: number, frameBoundary: boolean, au
     stopReason: progress.stopReason, evaluated, edgesAdvanced, computeMs }
 }
 
+function executeCompiled(machine: NonNullable<ToolbarCircuit['machine']>, edges: number, sound: boolean) {
+  const start = performance.now()
+  let edgesAdvanced = 0
+  // An unoptimized generated circuit or a very high target must still leave
+  // regular opportunities for Pause and controller events on the worker queue.
+  while (edgesAdvanced < edges) {
+    edgesAdvanced += machine.stepEdges(Math.min(edges - edgesAdvanced, 16_384), false, sound)
+    if (performance.now() - start >= SLICE_MS) break
+  }
+  return { status: 'stable' as const, loopNodes: [], stopReason: undefined,
+    evaluated: 0, edgesAdvanced, computeMs: performance.now() - start }
+}
+
 async function handle(request: Request): Promise<WorkerResult> {
   const fast = request.op === 'fast'
   const clockHz = fast ? request.clockHz : undefined
@@ -75,6 +90,9 @@ async function handle(request: Request): Promise<WorkerResult> {
   try {
     const start = performance.now()
     const replacing = request.op === 'load' || request.op === 'edit'
+    const liveInput = request.op === 'input' && toolbar?.trySetInput(request.node, request.value)
+    if (engine && toolbar?.machine && !liveInput && request.op !== 'sync' && !(fast && toolbar.atFrequency(clockHz)))
+      resampleClock = toolbar.release(engine) ?? 0
     if (request.op === 'load') {
       candidate = new Simulator(request.circuitJson)
       if (request.liveInput) candidate.set_input(request.liveInput.node, request.liveInput.value)
@@ -91,13 +109,18 @@ async function handle(request: Request): Promise<WorkerResult> {
       // Rust validates the candidate bindings before replacing the capture.
       sim.configure_observers(JSON.stringify(request.observers))
       observers = request.observers
+      toolbar?.invalidate()
+      toolbar?.clearTrace()
       resampleClock = 0
       nextTraceAt = 0
     }
-    if (request.op === 'input') {
+    if (request.op === 'input' && !liveInput) {
       if (Array.isArray(request.node)) sim.set_inputs(request.node, request.value)
       else sim.set_input(request.node, request.value)
+      toolbar?.invalidate()
     }
+    if (fast) toolbar?.start(sim, observers, clockHz)
+    const machine = toolbar?.machine
     const prepareMs = performance.now() - start
     let capture: AudioCapture
     if ((fast || request.op === 'step') && request.sound && observers.audio) {
@@ -105,13 +128,14 @@ async function handle(request: Request): Promise<WorkerResult> {
       else capture = fast ? 'fast' : 'timed'
     }
     const hz = capture === 'resampled' ? clockHz! : 0
-    if (!replacing && request.op !== 'input' && hz !== resampleClock) {
+    if (!machine && !replacing && request.op !== 'input' && hz !== resampleClock) {
       sim.set_audio_clock_hz(hz)
       resampleClock = hz
     }
     // Fast plays each strobe once. Discard strobes accumulated before starting its stream.
-    if (capture === 'fast' && !streamedFastAudio) sim.take_audio()
-    const result = await execute(sim, edges, fast && clockHz === undefined && !!observers.display, capture)
+    if (!machine && capture === 'fast' && !streamedFastAudio) sim.take_audio()
+    const result = machine ? executeCompiled(machine, edges, !!capture)
+      : await execute(sim, edges, fast && clockHz === undefined && !!observers.display, capture)
     if (request.op !== 'input') streamedFastAudio = capture === 'fast'
     const finish = performance.now()
     if (replacing && candidate) {
@@ -128,7 +152,8 @@ async function handle(request: Request): Promise<WorkerResult> {
       !result.stopReason && result.status === 'stable'
     const parity = (edgeParitySinceSnapshot + result.edgesAdvanced) % 2
     const publishSignals = !quiet || (liveSnapshot && parity !== 0)
-    const changesJson = publishSignals ? sim.take_changes() : '{}'
+    const changesJson = publishSignals ? (machine ? toolbar!.changes() : sim.take_changes()) : '{}'
+    if (replacing) toolbar = new ToolbarCircuit(request.circuitJson, changesJson, request.liveInput)
     edgeParitySinceSnapshot = publishSignals ? 0 : parity
     if (liveSnapshot) {
       // A frame boundary or work limit can end the batch on the displayed phase.
@@ -139,13 +164,14 @@ async function handle(request: Request): Promise<WorkerResult> {
       nextSignalsAt = 0
       sampleNextEdge = false
     }
-    const frame = observers.display ? sim.take_frame() : undefined
-    const audio = capture === 'fast' ? sim.take_audio() : capture ? sim.take_edge_audio() : undefined
-    // Rust continuously records into a 256-transaction ring, including during
+    const frame = observers.display ? (machine ? machine.takeFrameRgba() : sim.take_frame()) : undefined
+    const audio = machine ? (capture ? machine.takeAudio() : undefined)
+      : capture === 'fast' ? sim.take_audio() : capture ? sim.take_edge_audio() : undefined
+    // Both engines continuously record into a 256-transaction ring, including during
     // quiet slices. Sample it at 10 Hz while running. Step, Pause and
     // breakpoint hits always drain the latest samples immediately.
     const traceDue = !quiet || finish >= nextTraceAt
-    const trace = observers.bus && traceDue ? JSON.parse(sim.take_trace()) : undefined
+    const trace = observers.bus && traceDue ? toolbar!.takeTrace(sim) : undefined
     if (observers.bus && traceDue) nextTraceAt = quiet ? finish + TRACE_INTERVAL_MS : 0
     return {
       ...result, id: request.id, changesJson, edgeAdvanced: result.edgesAdvanced > 0,

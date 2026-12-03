@@ -268,6 +268,19 @@ export function emitMachine(memories: (Uint8Array | Uint16Array | Uint32Array)[]
       capture.dirty = false
       return capture.shown.slice()
     },
+    takeFrameRgba() {
+      if (!capture.dirty) return
+      capture.dirty = false
+      const bytes = new Uint8Array(4 * capture.shown.length)
+      for (let i = 0; i < capture.shown.length; i++) {
+        const color = capture.shown[i], offset = 4 * i
+        bytes[offset] = color >>> 16
+        bytes[offset + 1] = color >>> 8
+        bytes[offset + 2] = color
+        bytes[offset + 3] = 255
+      }
+      return bytes
+    },
     takeAudio() {
       const samples = Uint8Array.from(capture.pcm)
       capture.pcm.length = 0

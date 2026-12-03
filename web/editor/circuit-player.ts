@@ -114,14 +114,7 @@ export function openCircuitPlayer(board: CircuitDocument) {
       }
       if (data.audio?.length && sound && !paused) audio.play(data.audio)
       if (data.frame) {
-        const rgb = data.frame
-        for (let i = 0; i < rgb.length; i++) {
-          const color = rgb[i], j = i * 4
-          image.data[j] = color >>> 16
-          image.data[j + 1] = (color >>> 8) & 255
-          image.data[j + 2] = color & 255
-          image.data[j + 3] = 255
-        }
+        image.data.set(data.frame)
         ctx.putImageData(image, 0, 0)
         frames = data.frames!
         refresh()

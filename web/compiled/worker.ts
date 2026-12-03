@@ -4,7 +4,7 @@ import type { EngineCircuit } from '../model/topology'
 export type PlayerRequest =
   | { op: 'open'; circuit: EngineCircuit; io: PlayerBindings; controller?: string; clockHz?: number }
   | { op: 'input'; mask: number } | { op: 'sound'; enabled: boolean } | { op: 'pause'; paused: boolean }
-export type PlayerReply = { ready?: boolean; frame?: Uint32Array; frames?: number; audio?: Uint8Array; error?: string }
+export type PlayerReply = { ready?: boolean; frame?: Uint8Array; frames?: number; audio?: Uint8Array; error?: string }
 
 let machine: ReturnType<typeof compileNetlist>, controller: string | undefined, clockHz: number | undefined
 let timer: ReturnType<typeof setTimeout>, paused = true, sound = false, target = 0, batch = 2048
@@ -17,13 +17,13 @@ function run() {
   if (paused) return
   try {
     const start = performance.now()
-    let cycles = 0, frame: Uint32Array | undefined
+    let cycles = 0, frame: Uint8Array | undefined
     // Each bounded chunk releases the event loop for changes to the controller
     // or pause button, even if there is no frame sync in the current wiring.
     const limit = clockHz ? Math.ceil(clockHz / 120) : 250_000
     do {
       cycles += machine.step(Math.min(batch, limit - cycles), true, sound)
-      frame = machine.takeFrame()
+      frame = machine.takeFrameRgba()
     } while (!frame && cycles < limit && performance.now() - start < 8)
     const now = performance.now()
     batch = Math.max(8, Math.min(8192, Math.round(cycles * 2 / Math.max(0.05, now - start))))

@@ -139,7 +139,7 @@ export class Playback {
         ? 'Engine ready'
         : 'Starting engine'
     if (!failed && oscillating) this.refreshOscillationDescription()
-    else status.title = this.error ?? 'Rust simulation in a Web Worker'
+    else status.title = this.error ?? 'Circuit simulation in a Web Worker'
     indicator.className = 'engine-indicator ' + (failed || oscillating ? 'fault' : this.result ? 'ready' : '')
   }
 

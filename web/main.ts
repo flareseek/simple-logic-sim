@@ -85,6 +85,7 @@ const fastClock = bindFastClockControl(() => board.clockHz, hz => {
     installClock(next)
   }, 'clock')
 }, notice, updateEditControls, () => commands.pendingChanges > 0)
+fastClock.openBoard(!!board.runtime?.display)
 let controllerBits = '00000000'
 const runtime = new RuntimePanel(() => board, bindings => commands.edit(async () => {
   const checked = readRuntime(bindings, nodesById(board.nodes))
@@ -687,7 +688,7 @@ async function installPreparedCircuit(
     if (fileControls.renameDialog.open) fileControls.renameDialog.close('cancel')
   } else tabs.reconcile(checked)
   board = checked
-  if (mode === 'open') fastClock.refresh(true)
+  if (mode === 'open') fastClock.openBoard(!!board.runtime?.display)
   const switched = previousTab !== tabs.active || mode === 'open'
   if (switched) enterSheet()
   else doc = sheetAt(board, tabs.active.path)!

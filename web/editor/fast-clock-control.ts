@@ -1,4 +1,5 @@
 import { checkClockHz, MAX_CLOCK_HZ } from '../model/validation'
+import { isHighRateClock } from '../clock'
 import { el, isImeKey } from './dom'
 
 export function bindFastClockControl(
@@ -12,10 +13,13 @@ export function bindFastClockControl(
   const speed = el<HTMLSelectElement>('speed')
   const liveOption = el('fast-live-option'), live = el<HTMLInputElement>('fast-live-signals')
   const preference = 'logicbench.fastLiveSignals'
+  let livePreference: boolean | undefined
   try {
-    live.checked = localStorage.getItem(preference) === 'true'
+    const saved = localStorage.getItem(preference)
+    if (saved !== null) livePreference = saved === 'true'
   } catch { /* The checkbox also works for this session without storage. */ }
   live.addEventListener('change', () => {
+    livePreference = live.checked
     try { localStorage.setItem(preference, String(live.checked)) } catch { /* Storage is optional. */ }
   })
   input.max = String(MAX_CLOCK_HZ)
@@ -76,8 +80,17 @@ export function bindFastClockControl(
   const showForSpeed = () => {
     control.hidden = liveOption.hidden = speed.value !== 'fast'
   }
-  speed.addEventListener('change', showForSpeed)
-  showForSpeed()
-  refresh(true)
-  return { refresh, commitDraft, hasDraft }
+  let manualSpeed = speed.value
+  speed.addEventListener('change', () => {
+    manualSpeed = speed.value
+    showForSpeed()
+  })
+  function openBoard(hasDisplay: boolean) {
+    const clockedDisplay = hasDisplay && isHighRateClock(read())
+    speed.value = clockedDisplay ? 'fast' : manualSpeed
+    live.checked = livePreference ?? clockedDisplay
+    showForSpeed()
+    refresh(true)
+  }
+  return { openBoard, refresh, commitDraft, hasDraft }
 }
