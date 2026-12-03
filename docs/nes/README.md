@@ -8,7 +8,7 @@
 2. `node --version`으로 Node.js 22.18 이상을, `rustup --version`과 `cargo --version`으로 rustup 및 안정판 Rust 설치를 확인한다. 처음에는 `npm ci`, 이어서 `npm run dev`를 실행한다. 처음 실행 시 Rust의 WebAssembly 빌드 도구를 준비하므로 잠시 기다린다.
 3. 터미널에 표시된 **Local** 주소를 브라우저에서 연다. **Examples → NES · NROM**을 누른다. 같은 주소 뒤에 `?example=nes`를 붙여도 된다. **F**를 누르면 회로 전체가 보인다.
 4. **Select**(V)로 보드 **왼쪽 아래의 PRG ROM** 몸체를 클릭한다. 오른쪽 속성 패널에서 **Import ROM image**를 누르고 위의 `.nes` 파일을 선택한다. 좁은 창에서는 먼저 오른쪽 Inspector를 연다.
-5. 대화상자에 **Mapper 0 (NROM)**, **32 KiB PRG ROM**, **8 KiB CHR ROM**, **vertical**이 표시되는지 확인한다. **PRG ROM** 칸에서 최상위 `PRG ROM · 8 data bits · 15 address bits`, **CHR ROM** 칸에서 `CHR ROM · 8 data bits · 13 address bits`를 선택하고 **Import**를 누른다.
+5. 대화상자에 **Mapper 0 (NROM)**, **32 KiB PRG ROM**, **8 KiB CHR ROM**, **vertical**이 표시되는지 확인한다. **PRG ROM** 칸에서 최상위 `PRG ROM · 8 data bits · 15 address bits`, **CHR ROM** 칸에서 `CHR ROM · 8 data bits · 13 address bits`를 선택한다. **Reset and pause at Edge 0**을 켜고 **Import**를 누른다. 빈 소켓으로 미리 **Step**을 눌렀더라도 CPU가 새 카트리지의 시작 주소를 읽을 수 있다.
 6. 상단의 **Run**을 누르고 오른쪽 **Inspector → Runtime I/O** 화면을 본다. NES 예제를 열면 속도는 **Fast**, **Clock (Hz)**는 `5369318`로 설정된다. CPU가 화면을 준비하면 `SUPER MARIO BROS.` 타이틀과 `1 PLAYER GAME`이 보인다. 이 화면을 한 번 클릭하고 **Enter**를 잠시 눌렀다 뗀다. 검은 `WORLD 1-1` 안내가 지나면 첫 번째 언덕과 마리오가 보인다.
 7. **→**로 걸어가면서 **X**를 눌러 점프한다. **Z**는 B(달리기), **Shift**는 Select다. **Runtime I/O → Enable sound**를 누르면 소리가 켜진다. 게임 키를 다시 쓰려면 화면을 클릭한다.
 8. **Live signals**가 켜져 있으면 게임 중에 CPU 부품 안의 주소 핀과 신호 모니터 값도 바뀐다. 위쪽 **Pause**로 게임을 멈추고 **Step**으로 클록을 한 에지 진행해 본다. **Run**을 다시 누르면 같은 위치에서 이어진다. 별도의 게임을 처음부터 실행하고 싶을 때는 화면 아래 **Play from reset**을 쓴다. [실행 모드와 조작](player.md)
@@ -20,10 +20,11 @@
 먼저 게임 없이 CPU와 PPU가 시간을 나누는 회로를 만들어 본다. **Clock**은 0과 1을 교대로 낸다. 0→1을 상승 에지라고 부른다. **Register**는 상승 에지에서 D 입력을 저장하고 다음 에지까지 Q 출력에 유지한다. NES에서는 화면의 점 세 개를 처리할 때 CPU가 한 번 일한다.
 
 1. **New**로 빈 보드를 연다. **Clock**, **Register**, **Adder**, **Comparator**, **Multiplexer**, **Output**을 하나씩 놓는다. 부품을 놓은 뒤 **Select**로 선택해 속성을 바꾼다. Register에 `phase`라는 Label을 준다. Register, Adder, Comparator, Multiplexer의 **Data Bits**를 2로, Multiplexer의 **Select Bits**를 1로 둔다.
-2. **Input** 세 개를 놓고 Data Bits를 각각 2로 한다. 세 Input의 Value에 각각 `00`(0), `01`(1), `10`(2)을 입력한다. 핀의 채워진 사각형을 두 번 차례로 클릭하면 두 핀을 잇는다. 한 출력을 여러 입력에 연결할 수 있다.
-3. Register의 Q와 상수 1을 Adder의 A, B에 연결한다. 그 결과는 `phase + 1`이다. Q와 상수 2를 Comparator의 두 입력에 연결한다. 비교기의 오른쪽 가운데 등호 핀이 `phase = 2`일 때만 1이 된다.
-4. MUX의 입력 0에 합을, 입력 1에 상수 0을, 아래 선택 핀에 등호 출력을 연결한다. MUX 출력을 Register의 D에 돌려 넣는다. Clock을 Register의 CLK에 연결한다. 이 부품의 EN은 선이 없으면 1, CLR은 선이 없으면 0이다.
-5. 등호 출력을 1비트 Output에도 연결하고 Label을 `cpuTick`으로 한다. **Step** 여섯 번을 천천히 누르며 아래 표와 대조한다. Step 4에서 5로 넘어가는 상승 에지가 CPU가 버스를 사용하는 순간이다.
+2. **Switch** 하나를 놓고 **Off (0)**에 둔다. **ROM** 세 개를 놓아 각각 **Data Bits = 2**, **Address Bits = 1**로 설정하고 Label을 `상수 0`, `상수 1`, `상수 2`로 정한다. **Wire**(W)로 Switch의 출력을 세 ROM의 주소 입력에 연결한다. 이제 세 ROM 모두 주소 0을 읽는다.
+3. 상수 0 ROM은 비워 둔다. 상수 1 ROM을 선택해 **Edit contents**에 `00: 01`을 입력하고 **Apply**를 누른다. 같은 방법으로 상수 2 ROM에는 `00: 02`를 넣는다. 이렇게 만들면 나중에 분주기를 다른 보드에 꽂아도 세 상수가 부품 내부에서 공급된다.
+4. Register의 Q와 상수 1을 Adder의 A, B에 연결한다. 그 결과는 `phase + 1`이다. Q와 상수 2를 Comparator의 두 입력에 연결한다. 비교기의 오른쪽 가운데 등호 핀이 `phase = 2`일 때만 1이 된다.
+5. MUX의 입력 0에 합을, 입력 1에 상수 0을, 아래 선택 핀에 등호 출력을 연결한다. MUX 출력을 Register의 D에 돌려 넣는다. Clock을 Register의 CLK에 연결한다. 이 부품의 EN은 선이 없으면 1, CLR은 선이 없으면 0이다.
+6. 등호 출력을 1비트 Output에도 연결하고 Label을 `cpuTick`으로 한다. **Step** 여섯 번을 천천히 누르며 아래 표와 대조한다. Step 4에서 5로 넘어가는 상승 에지가 CPU가 버스를 사용하는 순간이다.
 
 | 누른 Step 횟수 | CLK | phase | cpuTick |
 | --- | --- | --- | --- |
@@ -35,7 +36,12 @@
 | 5 | 1 | 00 | 0 |
 | 6 | 0 | 00 | 0 |
 
-비교용 파일은 아래 명령으로 만든 뒤 **Open**한다. 단독 실습판은 CLK를 Clock 부품으로 준비한다. 메인 보드에 꽂는 부품판에서는 CLK가 외부 입력 핀이 된다.
+**직접 만든 분주기를 메인 보드에 가져가기**
+
+1. **Select**(V)로 실습에 쓴 **Clock**을 선택하고 **Delete**를 누른다. 그 자리에 1비트 **Input**을 놓고 Label을 `clk`로 바꾼다. 이 Input의 출력을 Register의 CLK에 잇는다. 이제 메인 보드의 클록이 이 핀을 통해 분주기를 구동한다.
+2. 상단 회로 이름을 `My divider`로 바꾸고 **Save**를 누른다. 내려받은 `.logic.json` 파일을 보관한다. 4절에서 이 파일을 **Import subcircuit**으로 가져오면 왼쪽에 `clk`, 오른쪽에 `cpuTick`이 하나씩 있어야 한다.
+
+위 표와 대조할 독립 실습판이 필요하면 다음 명령으로 생성해 **Open**한다.
 
 ```sh
 mkdir -p /tmp/nes-lab
@@ -74,7 +80,7 @@ CPU가 `$8000`을 읽으면 주소 디코더가 PRG ROM의 바이트를 선택�
 
 ## 4. 부품을 메인 보드에 연결하기
 
-1. 다음 명령으로 외부 CLK 입력이 있는 부품 다섯 개를 만든다. **New**로 빈 보드를 열고 **Import subcircuit**으로 각 파일을 하나씩 골라 배치한다. 부품을 더블클릭하면 그 안의 작은 회로를 볼 수 있다. 메인 탭으로 돌아와 다음 부품을 놓는다.
+1. **New**로 빈 보드를 열고 **Import subcircuit**으로 2절에서 저장한 `My divider` 파일을 골라 배치한다. 아래 표의 `timing`이 이 부품이다. CPU·버스·PPU·APU도 직접 만든 부품 파일을 같은 방식으로 배치한다. 비교용 부품이 필요하면 아래 명령으로 만든 파일을 사용한다.
 
    ```sh
    for part in timing cpu bus ppu apu; do
@@ -105,7 +111,8 @@ CPU가 `$8000`을 읽으면 주소 디코더가 PRG ROM의 바이트를 선택�
 4. 메인 보드의 **Runtime I/O → Configure**를 연다. **Pixel display**에 PPU의 `rgb`, `pixel`, `frame`을 각각 Pixel, Pixel strobe, Frame sync로 지정한다. Controller에는 8비트 Input을 지정한다. Speaker에는 APU의 `sample`과 `sampleClock`을 지정하고 **Apply**한다.
 5. 버스를 관찰하려면 Configure에서 **Bus trace**도 켠다. Address에 `cpu.addr`, Data에 `bus.traceData`, Read/write에 `bus.readCycle`, Strobe에 `bus.cpuAccess`를 지정한다. 상승 에지를 선택한다. 완성 예제에서는 이미 연결되어 있다.
 6. 손으로 조립한 보드에서는 속도 메뉴의 **Fast**를 선택하고 **Clock (Hz)**에 `5369318`을 입력한 뒤 Enter를 누른다. 이 값은 화면 재생과 오디오 샘플링의 기준이 되는 초당 전체 클록 주기 수다.
-7. 전체 보드를 같은 순서대로 자동 조립하려면 아래 한 줄을 실행한다. 결과를 **Open**해서 직접 조립한 것과 대조한다. 터미널에는 서브회로를 펼친 부품 수가 나온다. 1절의 가져오기와 실행 순서를 따른다. [메인 보드 배치와 전체 결선](../../scripts/nes/board.mjs)
+7. 1절의 4~7단계대로 직접 조립한 보드에 카트리지를 넣고 실행한다. PRG와 CHR을 서로 다른 시트에 배치했다면 PRG가 있는 시트에서 가져오기를 열고 각 소켓의 경로를 고른다.
+8. 전체 보드를 같은 순서대로 자동 조립하려면 아래 한 줄을 실행한다. 결과를 **Open**해서 직접 조립한 것과 대조한다. 터미널에는 서브회로를 펼친 부품 수가 나온다. [메인 보드 배치와 전체 결선](../../scripts/nes/board.mjs)
 
 ```sh
 node scripts/nes/build.mjs nes /tmp/nes-lab/nes.logic.json
