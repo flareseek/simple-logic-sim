@@ -102,7 +102,7 @@ export class CircuitCanvas {
   private ctx: CanvasRenderingContext2D
   private callbacks: CanvasCallbacks
   private readonly layout = new CanvasLayout()
-  private tapPreview: { pos: Point; placement: Placement } | null = null
+  private tapPreview: { pos: Point; selectedWire: number | null; placement: Placement } | null = null
   private autoWire: { from: Pin; to: Pin; start: Point; axis?: Draft['axis']; path: Point[] } | null = null
   private visibleNodes: Placed[] = []
   private visibleLines: Line[] = []
@@ -1066,7 +1066,8 @@ export class CircuitCanvas {
     const first = this.placementTemplates?.[0]
     if (first?.kind === kind)
       return { node: { ...first, x: snap(pos.x), y: snap(pos.y) } }
-    if (this.tapPreview?.placement.node.kind === kind && same(pos, this.tapPreview.pos))
+    if (this.tapPreview?.placement.node.kind === kind && this.tapPreview.selectedWire === this.selectedWire &&
+        same(pos, this.tapPreview.pos))
       return this.tapPreview.placement
     const node: Component = {
       id: '', kind, label: kind === 'Tunnel' ? '' : kind, ...defaultComponentProperties(kind),
@@ -1075,7 +1076,7 @@ export class CircuitCanvas {
     if (kind !== 'Probe' && kind !== 'Tunnel') return { node }
     const draft = this.tapSource(pos)
     const placement = draft ? this.tapPlacement(draft, kind) : { node }
-    this.tapPreview = { pos, placement }
+    this.tapPreview = { pos, selectedWire: this.selectedWire, placement }
     return placement
   }
 

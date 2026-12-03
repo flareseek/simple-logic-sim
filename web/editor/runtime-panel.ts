@@ -157,13 +157,19 @@ export class RuntimePanel {
   }
 
   private renderTrace() {
-    this.traceDirty = false
     const body = el<HTMLTableSectionElement>('bus-trace')
     const scroll = body.closest('.trace-scroll')!
     // Once the table fills, its row count stays fixed. Update existing text
     // in place without detaching rows or measuring the layout each refresh.
-    const grows = body.rows.length < this.transactions.length
-    const follow = grows && scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 3
+    let follow = false
+    if (body.rows.length < this.transactions.length) {
+      const height = scroll.clientHeight
+      // A breakpoint in a closed drawer has no scroll geometry. Leave the
+      // trace dirty so reopening it can follow the latest transaction.
+      if (!height) return
+      follow = scroll.scrollHeight - scroll.scrollTop - height < 3
+    }
+    this.traceDirty = false
     const formatted = new Map<string, string>()
     const word = (bits: string) => {
       const cached = formatted.get(bits)

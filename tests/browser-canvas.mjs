@@ -727,13 +727,18 @@ await withBrowser(async (page, _version, origin) => {
   }
 
   // Highlighting the vertical wire brings it to the front at the unmarked crossing.
-  await resetWires([a, u, v, ...across(245)], [trunk, fork, crossWire])
-  await page.evaluate(() => view.setTool('select'))
-  await click(245, 96)
-  await probeTool()
-  await click(245, 132)
-  assert.deepEqual((await latest('place')).tap?.from, crossWire.from,
-    'probing a highlighted wire at a crossing follows that wire')
+  for (const kind of ['Probe', 'Tunnel']) {
+    await resetWires([a, u, v, ...across(245)], [trunk, fork, crossWire])
+    await page.evaluate(kind => view.setTool(kind), kind)
+    await page.mouse.move(245, 132)
+    await page.evaluate(() => view.setTool('select'))
+    await click(245, 96)
+    await page.mouse.move(245, 132)
+    await page.evaluate(kind => view.setTool(kind), kind)
+    await click(245, 132)
+    assert.deepEqual((await latest('place')).tap?.from, crossWire.from,
+      kind + ' follows the newly highlighted wire when revisiting a crossing')
+  }
   await resetWires([busSource, busSink, probeNode], [trunk])
   await click(sourceX, 132)
   await page.mouse.move(270, 240)

@@ -51,7 +51,28 @@ await withBrowser(async (page, _version, origin) => {
     } finally { sim.close(); }
   });
   assert.deepEqual(frames, [122880, 131072]);
+  // A breakpoint can fill the entire trace while the compact inspector is closed.
+  await page.locator('#runtime-setup').click();
+  await page.locator('#break-enabled').check();
+  await page.locator('#break-address').fill('0x0302');
+  await page.locator('#runtime-apply').click();
+  await page.locator('#runtime-dialog').waitFor({ state: 'hidden' });
+  await page.setViewportSize({ width: 800, height: 640 });
   await page.locator('#speed').selectOption('fast');
+  await page.locator('#run').click();
+  await page.waitForFunction(() => !document.getElementById('runtime-stop-reason').hidden);
+  await page.locator('#show-inspector').click();
+  const trace = page.locator('.trace-scroll');
+  await trace.scrollIntoViewIfNeeded();
+  await trace.locator('tbody tr:last-child').getByText('0x0302', { exact: true }).waitFor();
+  assert(await trace.evaluate(view => view.scrollHeight - view.scrollTop - view.clientHeight < 3),
+    'opening the trace after a breakpoint shows the transaction that stopped the simulation');
+
+  await page.setViewportSize({ width: 1024, height: 640 });
+  await page.locator('#runtime-setup').click();
+  await page.locator('#break-enabled').uncheck();
+  await page.locator('#runtime-apply').click();
+  await page.locator('#runtime-dialog').waitFor({ state: 'hidden' });
   await page.locator('#run').click();
   const displayed = reversed => page.waitForFunction(reversed => {
     const canvas = document.getElementById('runtime-display');
