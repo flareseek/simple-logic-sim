@@ -25,31 +25,86 @@ await withBrowser(async (page, version, origin) => {
   await page.locator('#cartridge-chr').selectOption('["chr"]')
   await page.locator('#cartridge-apply').click()
   await page.locator('#cartridge-dialog').waitFor({state: 'hidden'})
-  await page.getByRole('button', {name: 'Play from reset'}).click()
+  assert.equal(await page.locator('#speed').inputValue(), 'fast', 'use the NES board clock on a fresh profile')
+  assert.equal(await page.locator('#fast-clock-hz').inputValue(), '5369318')
+  const live = page.locator('#fast-live-signals')
+  assert(await live.isChecked(), 'live pins are visible on the first run')
+  const cpu = example.nodes.find(n => n.id === 'cpu')
+  await workbench(page).click(cpu.x, cpu.y)
+  await page.getByRole('button', {name: 'Edit subcircuit', exact: true}).click()
+  const address = page.getByTitle('Inspect addr', {exact: true}).locator('code')
+  await address.waitFor({state: 'attached'})
 
-  const screen = page.locator('#player-screen')
-  await screen.focus()
+  const screen = page.locator('#runtime-display')
+  const run = page.locator('#run')
+  await run.click()
+  await page.locator('#edge-count').getByText(/^Edge [1-9]/).waitFor()
+  const first = await address.textContent()
+  assert.match(first, /^[01]{16}$/)
+  await page.waitForFunction(first => {
+    const value = document.querySelector('[title="Inspect addr"] code')?.textContent
+    return /^[01]{16}$/.test(value) && value !== first
+  }, first)
+  await screen.click()
   // Check rendered RGB regions: title lettering, WORLD 1-1 intro, then
   // the cloud in the first playfield. Ignore blinking coin and timer digits.
   async function picture(rect, expected) {
     await page.waitForFunction(({rect, expected}) => {
-      const data = document.querySelector('#player-screen').getContext('2d').getImageData(...rect).data
+      const data = document.querySelector('#runtime-display').getContext('2d').getImageData(...rect).data
       let hash = 0x811c9dc5
       for (let i = 0; i < data.length; i++) if ((i & 3) !== 3) hash = Math.imul(hash ^ data[i], 0x01000193)
       return (hash >>> 0) === expected
-    }, {rect, expected}, { timeout: 180000, polling: 30 })
+    }, {rect, expected}, { timeout: 60000, polling: 30 })
   }
   await picture([40,32,176,88], 0x5439c9e1)
   await page.keyboard.down('Enter')
   await picture([80,80,112,32], 0x6e5b21ef)
   await page.keyboard.up('Enter')
   await picture([132,46,32,28], 0xeb75bd90)
+
+  await run.click()
+  await page.locator('#run-status').getByText('Paused', {exact: true}).waitFor()
+  // Sheet navigation is queued behind Pause's final signal synchronization.
+  await page.getByRole('tab', {name: 'NES · NROM', exact: true}).click()
+  const clock = page.getByTitle('Inspect Master clock', {exact: true}).locator('code')
+  await clock.waitFor({state: 'attached'})
+  await page.locator('#runtime-bus .trace-scroll').scrollIntoViewIfNeeded()
+  await page.locator('#bus-trace tr').last().waitFor({state: 'attached'})
+  const rows = await page.locator('#bus-trace tr').evaluateAll(rows =>
+    rows.map(row => [...row.cells].map(cell => cell.textContent)))
+  assert(rows.length > 1 && rows.length <= 256)
+  const pausedEdge = Number((await page.locator('#edge-count').textContent()).slice(5))
+  let lastEdge = 0
+  for (const [edge, address, data, rw] of rows) {
+    assert(Number(edge) > lastEdge && Number(edge) <= pausedEdge)
+    assert.match(address, /^0x[0-9A-F]{4}$/)
+    assert.match(data, /^0x[0-9A-F]{2}$/)
+    assert.match(rw, /^[RW]$/)
+    lastEdge = Number(edge)
+  }
+  assert(pausedEdge - lastEdge < 1000, 'the trace contains current CPU transactions')
+  assert.equal(await clock.textContent(), String(pausedEdge % 2))
+  await page.locator('#step').click()
+  await page.locator('#edge-count').getByText('Edge ' + (pausedEdge + 1), {exact: true}).waitFor()
+  assert.equal(await clock.textContent(), String((pausedEdge + 1) % 2))
+
+  await page.evaluate(() => {
+    const start = AudioBufferSourceNode.prototype.start
+    AudioBufferSourceNode.prototype.start = function (...args) {
+      const samples = this.buffer?.getChannelData(0)
+      if (samples?.some(sample => sample !== samples[0])) window.heardGameAudio = true
+      return start.apply(this, args)
+    }
+  })
+  await page.locator('#audio-toggle').click()
+  await run.click()
+  await screen.click()
   // The cap's red pixels are initially near x=48 and y=194 on the ground.
   // Both controls must reach the serial port for Mario to cross this window in the air.
   await page.keyboard.down('ArrowRight')
   await page.keyboard.down('x')
   await page.waitForFunction(() => {
-    const data = document.querySelector('#player-screen').getContext('2d').getImageData(60, 90, 50, 80).data
+    const data = document.querySelector('#runtime-display').getContext('2d').getImageData(60, 90, 50, 80).data
     for (let i = 0; i < data.length; i += 4) {
       if (data[i] === 199 && data[i+1] === 46 && data[i+2] === 0) return true
     }
@@ -57,8 +112,12 @@ await withBrowser(async (page, version, origin) => {
   }, undefined, { timeout: 30000, polling: 20 })
   await page.keyboard.up('x')
   await page.keyboard.up('ArrowRight')
-  await page.locator('#player-pause').click()
-  const frame = await page.locator('#player-status').innerText()
-  assert.match(frame, /Paused.*Frame [1-9]/)
-  console.log('Chromium ' + version + ' verified ROM import, title, Start, World 1-1, rightward jump and pause (' + frame + ').')
+  await page.waitForFunction(() => window.heardGameAudio)
+  await run.click()
+  await live.uncheck()
+  await page.goto(origin + '/?example=nes')
+  await page.locator('#project-title').getByText('NES · NROM', {exact: true}).waitFor()
+  assert.equal(await page.locator('#speed').inputValue(), 'fast')
+  assert.equal(await live.isChecked(), false, 'a saved preference to hide live pins survives reopening the board')
+  console.log('Chromium ' + version + ' verified the Runtime I/O title, World 1-1, live CPU pins and bus trace, and a rightward jump with audio after Pause, Step and Run.')
 })
