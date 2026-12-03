@@ -12,7 +12,7 @@ await withBrowser(async (page, _version, origin) => {
   const pin = (node, pin=0) => ({node,pin})
   function wire(from,to,input=0) { wires.push({from:pin(from),to:pin(to,input),points:[]}) }
   part('dot','Clock',1)
-  part('pad','Input',8,{value:'00000000'})
+  part('pad','Input',8,{value:'11111111'})
   part('one','Input',2,{value:'01'})
   part('sum','Adder',2)
   part('counter','Register',2)
@@ -28,8 +28,21 @@ await withBrowser(async (page, _version, origin) => {
   }}
   await page.goto(origin)
   await workbench(page).uploadCircuit(doc,'pixel-loop.logic.json')
-  await page.locator('#player-open').click()
+  const open = page.locator('#player-open')
+  await open.waitFor()
+  await page.locator('#controller-input').focus()
+  await page.keyboard.down('x')
+  await page.locator('#controller-byte').getByText('00000001').waitFor()
+  await open.focus()
+  assert.equal(await page.locator('#controller-byte').textContent(), '00000000',
+    'focusing Play from reset leaves the editor controller released')
+  await page.keyboard.up('x')
+  await page.keyboard.press('Enter')
+  await page.locator('#circuit-player').waitFor({ timeout: 3000 })
   await page.locator('#player-status').filter({hasText:/Running · Frame [1-9]/}).waitFor()
+  const initialPixel = await page.locator('#player-screen').evaluate(canvas =>
+    canvas.getContext('2d').getImageData(0,0,1,1).data[0])
+  assert.equal(initialPixel, 0, 'the player boots with all buttons released')
   await page.keyboard.down('ArrowRight')
   const firstPixel = value => page.waitForFunction(value =>
     document.querySelector('#player-screen').getContext('2d').getImageData(0,0,1,1).data[0] === value, value)
@@ -67,6 +80,8 @@ await withBrowser(async (page, _version, origin) => {
   await page.keyboard.press('Escape')
   await page.locator('#circuit-player').waitFor({state:'hidden'})
   assert.equal(await page.locator('#edge-count').textContent(),'Edge 0')
+  const saved = await workbench(page).save()
+  assert.equal(saved.nodes.find(n => n.id === 'pad').value, '11111111')
   await page.locator('#step').click()
   await page.locator('#edge-count').filter({hasText:'Edge 1'}).waitFor()
   // Replacing the clock wire with a derived clock stays supported by the

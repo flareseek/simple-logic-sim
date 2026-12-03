@@ -12,6 +12,12 @@ import type { PlayerReply, PlayerRequest } from '../compiled/worker'
 export function openCircuitPlayer(board: CircuitDocument) {
   if (!board.runtime?.display) throw Error('Connect a pixel display before opening the player.')
   const sources = new Map(), circuit = topology(board, sources)
+  const controller = board.runtime.controller
+  // Start the independent session with released buttons, including its first clock edge.
+  if (controller) {
+    const input = circuit.nodes.find(node => node.id === controller)
+    if (input) input.value = '00000000'
+  }
   const dialog = el<HTMLDialogElement>('circuit-player')
   const canvas = el<HTMLCanvasElement>('player-screen')
   const ctx = canvas.getContext('2d')!
@@ -43,7 +49,7 @@ export function openCircuitPlayer(board: CircuitDocument) {
     pause.disabled = speaker.disabled = true
   }
   function poll() {
-    if (ready && board.runtime?.controller && document.activeElement === canvas && document.hasFocus()) {
+    if (ready && controller && document.activeElement === canvas && document.hasFocus()) {
       let next = 0
       try { next = gamepadMask(navigator.getGamepads()) } catch { /* Keyboard remains available. */ }
       for (const [bit, codes] of keys.entries()) if (codes.some(code => held.has(code))) next |= 1 << bit
@@ -53,7 +59,7 @@ export function openCircuitPlayer(board: CircuitDocument) {
     pollId = requestAnimationFrame(poll)
   }
   function key(event: KeyboardEvent, down: boolean) {
-    if (!board.runtime?.controller || !keys.some(codes => codes.includes(event.code))) return
+    if (!controller || !keys.some(codes => codes.includes(event.code))) return
     event.preventDefault()
     if (down) held.add(event.code)
     else held.delete(event.code)
@@ -98,7 +104,7 @@ export function openCircuitPlayer(board: CircuitDocument) {
   speaker.textContent = 'Enable sound'
   pause.textContent = 'Pause'
   pause.disabled = speaker.disabled = true
-  help.textContent = board.runtime.controller ? controllerKeyHint(keys) : ''
+  help.textContent = controller ? controllerKeyHint(keys) : ''
   el('player-title').textContent = board.name
   status.textContent = 'Compiling circuit…'
   dialog.showModal()
@@ -122,6 +128,6 @@ export function openCircuitPlayer(board: CircuitDocument) {
       }
     }
     send({ op: 'open', circuit, io: observerBindings(board.runtime, sources),
-      controller: board.runtime.controller, clockHz: board.clockHz })
+      controller, clockHz: board.clockHz })
   } catch (error) { fail(error instanceof Error ? error.message : String(error)) }
 }

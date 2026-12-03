@@ -70,13 +70,17 @@ export class RuntimePanel {
         event.stopPropagation()
     }
     const surface = el('runtime-surface')
+    const controllerButton = el('controller-input')
+    const acceptsController = (target: EventTarget | null) => target === this.canvas || target === controllerButton
     const checkFocus = () => {
-      if (surface.contains(document.activeElement) && document.hasFocus() && !document.hidden) this.startController()
+      if (acceptsController(document.activeElement) && document.hasFocus() && !document.hidden) this.startController()
       else this.releaseController()
     }
-    surface.addEventListener('focusin', () => this.startController())
+    surface.addEventListener('focusin', event => {
+      if (acceptsController(event.target)) this.startController()
+    })
     surface.addEventListener('focusout', event => {
-      if (!(event.relatedTarget instanceof Node) || !surface.contains(event.relatedTarget)) this.releaseController()
+      if (!acceptsController(event.relatedTarget)) this.releaseController()
     })
     surface.onkeydown = event => this.key(event, true)
     surface.onkeyup = event => this.key(event, false)
