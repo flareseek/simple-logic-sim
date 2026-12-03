@@ -34,6 +34,8 @@ await withBrowser(async (page, _version, origin) => {
   for (let i = 528; i < nes.length; i++) nes[i] = (i * 17) & 255;
   nes[528] = 0x42;
   nes[nes.length - 1] = 0x8f;
+  await page.locator('#step').click();
+  await page.locator('#edge-count').getByText('Edge 1', { exact: true }).waitFor();
   await begin();
   await file('fixture.nes', nes);
   await dialog.getByText(/vertical nametable mirroring/i).waitFor();
@@ -46,6 +48,7 @@ await withBrowser(async (page, _version, origin) => {
   await dialog.getByLabel('CHR ROM').selectOption(JSON.stringify(['Patterns']));
   await importButton.click();
   await dialog.waitFor({ state: 'hidden' });
+  assert.equal(await page.locator('#edge-count').textContent(), 'Edge 1', 'programming a memory test fixture keeps its clock state');
   await signal('PRG data', '01000010');
   await signal('CHR data', '10001111');
   await page.locator('#undo').click();
@@ -56,11 +59,17 @@ await withBrowser(async (page, _version, origin) => {
   await signal('CHR data', '10001111');
   const saved = await save();
   assert.deepEqual(saved.wires, fixture.wires);
-  await uploadCircuit({ ...saved, name: 'Restored socket' }, 'restored.logic.json');
+  const strobe = { node: 'Pixel clock', pin: 0 };
+  await uploadCircuit({ ...saved, name: 'Restored socket',
+    nodes: [...saved.nodes, node(strobe.node, 'Clock', 96, 420, 1)],
+    runtime: { display: { pixel: { node: 'Program', pin: 0 }, strobe, frame: strobe } },
+  }, 'restored.logic.json');
   await page.locator('#project-title').getByText('Restored socket').waitFor();
   await signal('PRG data', '01000010');
   await signal('CHR data', '10001111');
 
+  await page.locator('#step').click();
+  await page.locator('#edge-count').getByText('Edge 1', { exact: true }).waitFor();
   await begin();
   await file('broken.nes', nes.subarray(0, -1));
   await dialog.getByRole('alert').getByText(/truncated/i).waitFor();
@@ -68,6 +77,7 @@ await withBrowser(async (page, _version, origin) => {
   await file('raw.bin', Buffer.from([0x80, 0x2a]));
   await importButton.click();
   await dialog.waitFor({ state: 'hidden' });
+  assert.equal(await page.locator('#edge-count').textContent(), 'Edge 1', 'raw memory imports keep the current edge even on a display board');
   await signal('PRG data', '00000000');
   await signal('CHR data', '10001111');
   assert.deepEqual((await save()).nodes.find(n => n.id === 'Program').contents, { 0: '10000000', 1: '00101010' });

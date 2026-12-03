@@ -209,9 +209,9 @@ const inspector = new ComponentInspector({
       const target = doc.nodes.find(node => node.id === id)
       if (!target || (target.kind !== 'ROM' && target.kind !== 'Subcircuit') || !selected.has(id)) return
       const original = doc
-      openRomImporter(original, target, next => editSheet(async () => {
+      openRomImporter(original, target, !unplaced && !!board.runtime?.display, (next, restart) => editSheet(async () => {
         if (doc !== original) throw Error('The circuit changed. Reopen the importer to choose the current targets.')
-        await loadTopology(next)
+        await loadTopology(next, restart ? 'restart' : 'edit')
       }, 'topology'))
     })
   },
@@ -668,7 +668,7 @@ async function installPreparedCircuit(
       ...(controller && { liveInput: { node: controller, value: liveValue } }) })
   } catch (error) {
     if (!playback.result && mode === 'open') pendingOpen = checked
-    if (!playback.result || mode === 'restart') playback.unavailable(error)
+    if (!playback.result || (mode === 'restart' && playback.error !== undefined)) playback.unavailable(error)
     throw error
   }
   pendingOpen = undefined

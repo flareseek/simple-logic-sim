@@ -17,7 +17,8 @@ function describe(image: RomImage) {
     (image.battery ? ' The header requests battery-backed memory. Supply PRG RAM separately.' : '')
 }
 
-export function openRomImporter(doc: CircuitDocument, selected: Component, commit: (next: CircuitDocument) => Promise<boolean>) {
+export function openRomImporter(doc: CircuitDocument, selected: Component, hasDisplay: boolean,
+  commit: (next: CircuitDocument, restart: boolean) => Promise<boolean>) {
   const form = cartridgeDialog.querySelector('form')!
   const file = el<HTMLInputElement>('cartridge-file')
   const prg = el<HTMLSelectElement>('cartridge-prg')
@@ -62,10 +63,12 @@ export function openRomImporter(doc: CircuitDocument, selected: Component, commi
     for (const control of [file, prg, chr, cancel, apply]) control.disabled = value
     apply.textContent = value ? 'Importing…' : 'Import'
   }
+  const resetsConsole = () => hasDisplay && image?.kind === 'nrom'
   function showImage(next?: RomImage) {
     image = next
     error.hidden = true
     summary.textContent = next ? describe(next) : ''
+    if (resetsConsole()) summary.textContent += ' Importing this cartridge resets the circuit and pauses at Edge 0. Press Run to boot.'
     el('cartridge-targets').hidden = !next
     el('cartridge-prg-label').textContent = next?.kind === 'nrom' ? 'PRG ROM' : 'Destination ROM'
     el('cartridge-chr-field').hidden = next?.kind !== 'nrom'
@@ -109,7 +112,7 @@ export function openRomImporter(doc: CircuitDocument, selected: Component, commi
       const next = importRomImage(doc, image, paths.get(prg.value) ?? [], paths.get(chr.value))
       error.hidden = true
       setPending(true)
-      if (await commit(next)) cartridgeDialog.close()
+      if (await commit(next, resetsConsole())) cartridgeDialog.close()
       else throw Error('Could not apply the import to the circuit. Check the engine status and try again.')
     } catch (cause) {
       report(cause)
