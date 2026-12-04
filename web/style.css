@@ -1104,28 +1104,29 @@ dialog h2 {
   opacity: 0.45;
 }
 #project-list button {
-  justify-content: space-between;
+  justify-content: flex-start;
   padding: 9px 12px;
   border-radius: 5px;
   text-align: start;
   overflow-wrap: anywhere;
 }
-#project-list button:hover,
+#project-list [data-project-id]:not([aria-current]):hover {
+  background: #f3f4f1;
+}
 #project-list [aria-current='true'] {
   background: #edf4eb;
 }
 #project-list [data-delete-project] {
+  justify-content: center;
+  padding: 9px;
   color: #833d26;
 }
 #project-list [data-delete-project]:hover {
   background: #f8ede8;
 }
-#project-list small,
 #projects-status {
   color: var(--muted);
   font-size: 12px;
-}
-#projects-status {
   margin-top: 14px;
 }
 .dialog-actions {

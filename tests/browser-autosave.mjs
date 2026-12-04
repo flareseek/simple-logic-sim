@@ -94,6 +94,10 @@ await withBrowser(async (page, _version, origin) => {
   await remove(secondId, true);
   await title(page, 'Remaining');
   assert.equal(await current.getAttribute('data-project-id'), remainingId);
+  assert.equal(await current.innerText(), 'Remaining');
+  const deleteRemaining = picker.getByRole('button', { name: 'Delete Remaining', exact: true });
+  assert.equal(await deleteRemaining.innerText(), '');
+  assert(await deleteRemaining.locator('svg').isVisible(), 'the delete button shows its icon');
   await workbench(other).switchProject('Remaining');
   const afterSwitch = await workbench(other).openProjects();
   assert.equal(await afterSwitch.count(), 1, 'leaving a project deleted by another tab must not resave it');

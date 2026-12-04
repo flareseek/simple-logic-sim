@@ -1,3 +1,4 @@
+import { icon } from '../icons'
 import { el } from './dom'
 import type { ComponentInspector } from './inspector'
 
@@ -75,18 +76,12 @@ export function bindProjectPicker(
       copies.set(name, copy)
       label.textContent = caption
       button.append(label)
-      if (id === activeId) {
-        button.setAttribute('aria-current', 'true')
-        const current = document.createElement('small')
-        current.textContent = 'Current'
-        current.setAttribute('aria-hidden', 'true')
-        button.append(current)
-      }
+      if (id === activeId) button.setAttribute('aria-current', 'true')
       if (id === focused?.projectId) restoreFocus = button
       const deleteButton = document.createElement('button')
       deleteButton.type = 'button'
       deleteButton.dataset.deleteProject = id
-      deleteButton.textContent = 'Delete'
+      deleteButton.innerHTML = icon('trash', 16)
       deleteButton.setAttribute('aria-label', 'Delete ' + caption)
       deleteButton.onclick = () => deleteProject(id, caption, index, deleteButton)
       if (id === focused?.deleteProject) restoreFocus = deleteButton
