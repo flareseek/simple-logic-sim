@@ -594,6 +594,33 @@ fn binary_handoff_rejects_unknown_unsettled_and_malformed_state_without_partial_
 }
 
 #[test]
+fn binary_handoff_checks_unaddressed_live_writes_and_edited_images() {
+    let mut circuit = json!({
+        "nodes":[
+            {"id":"addr","kind":"Input","width":1,"value":"0"},
+            {"id":"we","kind":"Input","width":1,"value":"1"},
+            {"id":"clk","kind":"Clock","width":1},
+            {"id":"ram","kind":"RAM","width":1,"addressBits":1}
+        ],
+        "wires":[wire("addr", 0, "ram", 0), wire("clk", 0, "ram", 2), wire("we", 0, "ram", 3)]
+    });
+    let mut sim = Simulator::new(&circuit.to_string()).unwrap();
+    run(&mut sim, 1, 100); // Write the disconnected data input (X) to address zero.
+    sim.set_input("addr", "1").unwrap();
+    run(&mut sim, 0, 100);
+    assert_eq!(values(&mut sim)["ram"], json!(["0"]));
+    assert!(sim.binary_state().is_err());
+
+    circuit["nodes"][0]["value"] = json!("1");
+    for (image, binary) in [("1", true), ("X", false), ("0", true)] {
+        circuit["nodes"][3]["contents"] = json!({"0":image});
+        sim = sim.edited(&circuit.to_string()).unwrap();
+        run(&mut sim, 0, 100);
+        assert_eq!(sim.binary_state().is_ok(), binary);
+    }
+}
+
+#[test]
 fn observer_handoff_preserves_partial_rgb_frame_and_audio_phase() {
     let create = || {
         simulator(

@@ -15,7 +15,7 @@ import { checkWires, parseWire } from './wiring.ts'
 
 function readComponent(raw: unknown, existingNodes: ReadonlyMap<string, Component>, parts: Map<string, PartDefinition>,
   previous?: Component): Component {
-  if (previous && raw === previous && previous.kind !== 'Subcircuit' && !existingNodes.has(previous.id)) {
+  if (previous && previous.kind !== 'Subcircuit' && !existingNodes.has(previous.id)) {
     // Probes acquire their width during wire validation. An instance must
     // resolve its ports against this revision's library, even if it did not move.
     return previous.kind === 'Probe' ? { ...previous } : previous
@@ -128,6 +128,21 @@ function readComponent(raw: unknown, existingNodes: ReadonlyMap<string, Componen
   return node
 }
 
+// A deletion keeps the prefix in place and shifts the suffix by the number
+// removed. Index by identity only when records between disjoint removals need it.
+function retainedRecords<T>(previous: T[] | undefined, length: number) {
+  if (!previous) return
+  const removed = previous.length - length
+  let retained: Set<unknown> | undefined
+  return (raw: unknown, index: number): raw is T => {
+    if (index < previous.length && previous[index] === raw) return true
+    if (removed <= 0) return false
+    if (previous[index + removed] === raw) return true
+    retained ??= new Set(previous)
+    return retained.has(raw)
+  }
+}
+
 function readDocument(data: unknown, depth = 0, disconnectPorts = false, previous?: CircuitDocument) {
   checkPartDepth(depth)
   if (!isRecord(data) || data.version !== 1)
@@ -151,13 +166,14 @@ function readDocument(data: unknown, depth = 0, disconnectPorts = false, previou
     }
   }
   const nodes = new Map<string, Component>()
+  const knownNode = retainedRecords(previous?.nodes, data.nodes.length)
   for (const raw of data.nodes) {
-    const node = readComponent(raw, nodes, parts, previous?.nodes[nodes.size])
+    const node = readComponent(raw, nodes, parts, knownNode?.(raw, nodes.size) ? raw : undefined)
     nodes.set(node.id, node)
   }
+  const knownWire = retainedRecords(previous?.wires, data.wires.length)
   const wires = previous && data.wires === previous.wires ? previous.wires : data.wires.map((raw, i) => {
-    const known = previous?.wires[i]
-    if (known && raw === known) return known
+    if (knownWire?.(raw, i)) return raw
     if (!isRecord(raw) || !Array.isArray(raw.points)) throw Error('A wire is missing its route.')
     return parseWire(raw.from, raw.to, raw.points)
   })

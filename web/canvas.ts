@@ -230,7 +230,7 @@ export class CircuitCanvas {
   setCircuit(doc: CircuitDocument, preserveInteraction = false, wireSources?: ReadonlyMap<string, Endpoint>,
     tabWire?: WireSelection) {
     const selected = preserveInteraction ? this.getWireSelection() : tabWire
-    this.layout.setDocument(doc, preserveInteraction, wireSources)
+    const changed = this.layout.setDocument(doc, preserveInteraction, wireSources)
     this.selectedWire = null
     if (selected) {
       const matches = (saved: WireContact, end: Endpoint, side: Pin['side']) =>
@@ -275,7 +275,8 @@ export class CircuitCanvas {
       this.draft = null
       this.hover = null
     }
-    this.rebuildLines()
+    // A live draft compares its old trunk with the rebuilt path; keep that snapshot intact.
+    this.rebuildLines(this.draft || this.gesture ? undefined : changed)
     if (this.draft) {
       const { start, path, tappedLine } = this.draft
       const pin = this.layout.getPin(start, start.side)

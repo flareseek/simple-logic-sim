@@ -75,6 +75,23 @@ test('preparing a wire edit reuses validated routes and checks them against the 
   assert.throws(() => prepareDocumentEdit({ ...board, nodes: board.nodes.slice(1) }, board), /missing component/i)
 })
 
+test('group deletion reuses surviving ROM images and bends across gaps', () => {
+  const rom = { ...component('rom', 'ROM', 8), addressBits: 2, contents: { 1: '10100101' } }
+  const outputs = ['a', 'b', 'c', 'd'].map(id => component(id, 'Output', 8))
+  const board = validateDocument({ ...circuit(), nodes: [outputs[0], rom, ...outputs.slice(1)],
+    wires: outputs.map(({ id }, i) => ({ from: endpoint('rom'), to: endpoint(id), points: [{ x: i, y: i }] })) })
+  const removed = new Set(['a', 'c'])
+  const next = { ...board, nodes: board.nodes.filter(n => !removed.has(n.id)),
+    wires: board.wires.filter(w => !removed.has(w.to.node)) }
+  const edit = prepareDocumentEdit(next, board)
+  assert.deepEqual(edit, prepareDocument(next, true))
+  assert.equal(edit.document.nodes[0].contents, board.nodes[1].contents)
+  assert.equal(edit.document.wires[0], board.wires[1])
+  assert.equal(edit.document.wires[1], board.wires[3])
+  const replaced = { ...next.wires[0], points: [{ x: NaN, y: 0 }] }
+  assert.throws(() => prepareDocumentEdit({ ...next, wires: [replaced] }, board), /coordinates/i)
+})
+
 test('bus input retains unknown bits and the unsigned 32nd bit', () => {
   assert.equal(normalizeValue('0x80000000', 32), '1'.padEnd(32, '0'))
   assert.equal(normalizeValue('0b1x0', 4), '01X0')

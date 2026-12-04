@@ -43,6 +43,7 @@ enum Words {
     Single(Signal),
     Array {
         initial: HashMap<u32, Signal>,
+        initial_is_binary: bool,
         // Live writes are shared with an edited candidate until either changes them.
         overrides: Arc<HashMap<u32, Signal>>,
     },
@@ -72,6 +73,7 @@ impl Storage {
                     .filter(|ImageText(bits)| *bits != zeros)
                     .count();
                 let mut initial = HashMap::with_capacity(nonzero.min(1 << address_bits));
+                let mut initial_is_binary = true;
                 for (ImageText(key), ImageText(bits)) in contents {
                     let address = key
                         .parse::<u32>()
@@ -86,11 +88,13 @@ impl Storage {
                         return Err("Stored words use digits 0, 1 and X".into());
                     }
                     if word != zero {
+                        initial_is_binary &= word.known == zero.known;
                         initial.insert(address, word);
                     }
                 }
                 Words::Array {
                     initial,
+                    initial_is_binary,
                     overrides: Arc::default(),
                 }
             }
@@ -107,14 +111,22 @@ impl Storage {
         match (&mut self.words, &previous.words) {
             (Words::Single(q), Words::Single(old)) => *q = *old,
             (
-                Words::Array { initial, overrides },
+                Words::Array {
+                    initial, overrides, ..
+                },
                 Words::Array {
                     initial: old,
                     overrides: writes,
+                    ..
                 },
             ) => {
                 *overrides = Arc::clone(writes);
-                if initial != old && writes.keys().any(|a| initial.get(a) != old.get(a)) {
+                // Compare only addresses with live writes. For a small initial image
+                // and many writes, comparing the images can rule them all out at once.
+                if writes.len() > initial.len() && initial == old {
+                    return;
+                }
+                if writes.keys().any(|a| initial.get(a) != old.get(a)) {
                     Arc::make_mut(overrides).retain(|a, _| initial.get(a) == old.get(a));
                 }
             }
@@ -123,27 +135,29 @@ impl Storage {
     }
 
     pub(crate) fn binary_overrides(&self, width: u8) -> Option<BTreeMap<u32, u32>> {
-        let Words::Array { initial, overrides } = &self.words else {
+        let Words::Array {
+            initial_is_binary,
+            overrides,
+            ..
+        } = &self.words
+        else {
             unreachable!()
         };
-        let mask = Signal::width_mask(width);
-        if initial
-            .values()
-            .chain(overrides.values())
-            .any(|s| s.known != mask)
-        {
+        if !initial_is_binary {
             return None;
         }
-        Some(
-            overrides
-                .iter()
-                .map(|(&address, value)| (address, value.bits as u32))
-                .collect(),
-        )
+        let mask = Signal::width_mask(width);
+        overrides
+            .iter()
+            .map(|(&address, value)| (value.known == mask).then_some((address, value.bits as u32)))
+            .collect()
     }
 
     pub(crate) fn replace_binary_overrides(&mut self, words: &BTreeMap<u32, u32>, width: u8) {
-        let Words::Array { initial, overrides } = &mut self.words else {
+        let Words::Array {
+            initial, overrides, ..
+        } = &mut self.words
+        else {
             unreachable!()
         };
         let zero = Signal::zero(width);
@@ -163,7 +177,9 @@ impl Storage {
     pub(crate) fn word(&self, address: u32, width: u8) -> Signal {
         match &self.words {
             Words::Single(q) => *q,
-            Words::Array { initial, overrides } => overrides
+            Words::Array {
+                initial, overrides, ..
+            } => overrides
                 .get(&address)
                 .or_else(|| initial.get(&address))
                 .copied()
@@ -176,7 +192,9 @@ impl Storage {
         if let Some((address, value)) = change.write {
             match &mut self.words {
                 Words::Single(q) => *q = value,
-                Words::Array { initial, overrides } => {
+                Words::Array {
+                    initial, overrides, ..
+                } => {
                     let overrides = Arc::make_mut(overrides);
                     if value
                         == initial

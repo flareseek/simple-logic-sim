@@ -143,13 +143,18 @@ export class CanvasLayout {
   private dragIndex?: { id: string; index: WireBodyIndex }
   private fixedWidthProbes: Set<string> | null = null
 
-  // Place the document first. The controller can reapply an active drag before rebuilding wire paths.
+  // Place nodes before the controller reapplies a drag. Return the affected IDs
+  // when existing line records still describe this document's connections.
   setDocument(doc: CircuitDocument, preserveInteraction: boolean, wireSources?: ReadonlyMap<string, Endpoint>) {
     // Layout edits replace the nodes array and retain wire sources. Reuse placements
     // when the existing map already has the new document's paint order.
-    const previous = this.doc.nodes
-    const reusePlacements = preserveInteraction && !wireSources && doc.nodes !== previous &&
-      doc.nodes.length === this.items.size && doc.nodes.every((node, i) => node.id === previous[i]?.id)
+    const previous = this.doc
+    const reusePlacements = preserveInteraction && !wireSources && doc.nodes !== previous.nodes &&
+      doc.nodes.length === this.items.size && doc.nodes.every((node, i) => node.id === previous.nodes[i]?.id)
+    // A move can copy the wire array while sharing all the wires and their bends.
+    let changed = reusePlacements && this.lines.length === doc.wires.length &&
+      (doc.wires === previous.wires || this.lines.every(line => line.wire === doc.wires[line.index]))
+      ? new Set<string>() : undefined
     this.doc = doc
     this.dragIndex = undefined
     if (wireSources) this.wireSources = wireSources
@@ -157,8 +162,16 @@ export class CanvasLayout {
     this.fixedWidthProbes = null
     if (!reusePlacements) this.items.clear()
     for (const node of doc.nodes) {
-      if (!reusePlacements || this.items.get(node.id)?.node !== node) this.placeNode(node)
+      const prior = reusePlacements ? this.items.get(node.id) : undefined
+      if (prior?.node === node) continue
+      const placed = this.placeNode(node)
+      if (changed && prior) {
+        if (prior.node.kind !== node.kind || prior.inputCount !== placed.inputCount || prior.pins.length !== placed.pins.length)
+          changed = undefined
+        else changed.add(node.id)
+      }
     }
+    return changed
   }
 
   bounds(): Bounds {
@@ -184,10 +197,12 @@ export class CanvasLayout {
     }
     const outputs = this.wireSources.size ? nodePins.slice(inputCount) : []
     const outputSignals = outputs.map(pin => this.netSource(pin))
-    this.items.set(node.id, {
+    const placed = {
       node, pins: nodePins, inputCount, bounds,
       outputSignals: outputSignals.some((signal, i) => !samePin(signal, outputs[i])) ? outputSignals : undefined,
-    })
+    }
+    this.items.set(node.id, placed)
+    return placed
   }
 
   getPin(p: Endpoint, side: Pin['side']) {

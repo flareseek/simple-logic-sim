@@ -73,6 +73,35 @@ test('replacing a layout revision restores previewed pins, paint order and signa
   assert.deepEqual(layout.items.get('b').outputSignals, [source])
 })
 
+test('layout edits reuse unaffected wires and refresh changed routes and pin counts', () => {
+  const nodes = Array.from({ length: 4 }, (_, i) => ({
+    id: String(i), kind: 'AND', label: 'Gate', width: 1, x: i % 2 * 300, y: Math.floor(i / 2) * 240,
+  }))
+  const wire = (i, pin) => ({ from: { node: String(i), pin: 0 }, to: { node: String(i + 1), pin }, points: [] })
+  const wires = [wire(0, 0), wire(2, 0)]
+  const doc = { version: 1, name: '', nodes, wires }
+  const layout = new CanvasLayout()
+  layout.setDocument(doc, false)
+  layout.rebuildLines()
+  const untouched = layout.lines[0].path
+  const moved = { ...doc, nodes: [...nodes.slice(0, 3), { ...nodes[3], y: 276 }], wires: wires.slice() }
+  const refresh = next => {
+    layout.rebuildLines(layout.setDocument(next, true))
+    const full = new CanvasLayout()
+    full.setDocument(next, false)
+    full.rebuildLines()
+    assert.deepEqual(layout.traces, full.traces)
+    assert.deepEqual(layout.junctions, full.junctions)
+  }
+  refresh(moved)
+  assert.equal(layout.lines[0].path, untouched)
+  const rerouted = { ...moved, nodes: moved.nodes.slice(), wires: [wires[0], { ...wires[1], points: [point(120, 180)] }] }
+  refresh(rerouted)
+  // The destination loses both input pins; its wire is skipped by a complete rebuild.
+  refresh({ ...rerouted, nodes: [...moved.nodes.slice(0, 3), { ...moved.nodes[3], kind: 'Input', value: '0' }] })
+  assert.equal(layout.lines.length, 1)
+})
+
 test('canvas endpoint lookup stays on the requested side when pin counts change', () => {
   const layout = new CanvasLayout()
   for (const kind of ['Multiplexer', 'Decoder', 'Input', 'Output', 'Tunnel']) {
