@@ -33,6 +33,7 @@ export class RuntimePanel {
   private dialogPins: RuntimePin[] = []
   private initialFields = ''
   private transactions: NonNullable<Result['trace']> = []
+  private traceRows: Text[][] = []
   private traceVisible = false
   private traceDirty = false
 
@@ -141,6 +142,7 @@ export class RuntimePanel {
 
   private clearTrace() {
     this.transactions = []
+    this.traceRows = []
     this.traceDirty = false
     el('bus-trace').replaceChildren()
     el('runtime-stop-reason').hidden = true
@@ -152,7 +154,7 @@ export class RuntimePanel {
     // Once the table fills, its row count stays fixed. Update existing text
     // in place without detaching rows or measuring the layout each refresh.
     let follow = false
-    if (body.rows.length < this.transactions.length) {
+    if (this.traceRows.length < this.transactions.length) {
       const height = scroll.clientHeight
       // A breakpoint in a closed drawer has no scroll geometry. Leave the
       // trace dirty so reopening it can follow the latest transaction.
@@ -169,12 +171,16 @@ export class RuntimePanel {
       return value
     }
     for (const [i, row] of this.transactions.entries()) {
-      const tr = body.rows[i] ?? body.insertRow()
       const values = [String(row.edge), word(row.address), word(row.data),
         row.rw === '1' ? 'R' : row.rw === '0' ? 'W' : row.rw]
-      for (const [column, value] of values.entries()) {
-        const cell = tr.cells[column] ?? tr.insertCell()
-        if (cell.textContent !== value) cell.textContent = value
+      const cells = this.traceRows[i]
+      if (!cells) {
+        const tr = body.insertRow()
+        this.traceRows.push(values.map(value => tr.insertCell().appendChild(document.createTextNode(value))))
+        continue
+      }
+      for (let column = 0; column < cells.length; column++) {
+        if (cells[column].data !== values[column]) cells[column].data = values[column]
       }
     }
     if (follow) scroll.scrollTop = scroll.scrollHeight
