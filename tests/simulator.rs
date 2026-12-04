@@ -3481,6 +3481,22 @@ fn editing_a_high_derived_clock_preserves_q_until_a_real_edge() {
 }
 
 #[test]
+fn memory_image_decodes_escaped_addresses_and_words() {
+    let source = r#"{
+        "nodes":[{"id":"addr","kind":"Input","width":1,"value":"1"},
+                 {"id":"rom","kind":"ROM","width":4,"addressBits":1,
+                  "contents":{"1":"0000","\u0031":"10\u00581"}}],
+        "wires":[{"from":{"node":"addr","pin":0},"to":{"node":"rom","pin":0}}]
+    }"#;
+    let mut run = Run {
+        sim: Simulator::new(source).unwrap(),
+        signals: HashMap::new(),
+    };
+    run.settle(1);
+    assert_eq!(run.value("rom"), "10X1");
+}
+
+#[test]
 fn memory_schema_validates_canonical_sparse_images_and_pin_shapes() {
     let parse = |nodes: Vec<Value>, wires: Vec<Value>| {
         Simulator::new(&json!({"nodes":nodes,"wires":wires}).to_string())

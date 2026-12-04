@@ -19,7 +19,11 @@ export interface BinaryState {
   inputs: Record<string, number>
 }
 
+const binaryBytes = new Map(Array.from({ length: 256 }, (_, byte) => [byte.toString(2).padStart(8, '0'), byte]))
+
 function binary(word: string | undefined) {
+  const byte = word?.length === 8 ? binaryBytes.get(word) : undefined
+  if (byte !== undefined) return byte
   if (!word || !/^[01]+$/.test(word)) throw Error('The compiled player requires known binary input and memory values.')
   return Number.parseInt(word, 2)
 }
@@ -47,7 +51,8 @@ export function compileNetlist(circuit: EngineCircuit, watched: Endpoint[] = [],
     memoryBytes += size * ArrayType.BYTES_PER_ELEMENT
     if (memoryBytes > 96 * 1024 ** 2) throw Error('Memory images exceed the compiled player capacity.')
     const image = new ArrayType(size)
-    for (const [addr, word] of Object.entries(n.contents ?? {})) image[Number(addr)] = binary(word)
+    const contents = n.contents ?? {}
+    for (const addr of Object.keys(contents)) image[Number(addr)] = binary(contents[addr])
     memIndex.set(n.id, memories.push(image) - 1)
   }
 

@@ -7,7 +7,7 @@ mod latch;
 mod node;
 
 use crate::arithmetic::{NumericType, ShiftType};
-use crate::memory::{FlipFlopType, Storage};
+use crate::memory::{FlipFlopType, MemoryImage, Storage};
 use crate::signal::Signal;
 use latch::Latches;
 use node::TransistorType;
@@ -194,14 +194,15 @@ impl Circuit {
 
 #[derive(Deserialize)]
 struct CircuitSpec<'a> {
-    nodes: Vec<NodeSpec>,
+    #[serde(borrow)]
+    nodes: Vec<NodeSpec<'a>>,
     #[serde(borrow)]
     wires: Vec<Wire<'a>>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct NodeSpec {
+struct NodeSpec<'a> {
     id: String,
     kind: Kind,
     width: u8,
@@ -227,8 +228,8 @@ struct NodeSpec {
     flip_flop_type: Option<FlipFlopType>,
     #[serde(default, deserialize_with = "present")]
     address_bits: Option<u8>,
-    #[serde(default, deserialize_with = "present")]
-    contents: Option<HashMap<String, String>>,
+    #[serde(borrow, default, deserialize_with = "present")]
+    contents: Option<MemoryImage<'a>>,
 }
 
 // Missing settings take their defaults; an explicit null is invalid.
@@ -253,7 +254,7 @@ struct Wire<'a> {
     to: Pin<'a>,
 }
 
-impl NodeSpec {
+impl NodeSpec<'_> {
     fn into_node(self, first_output: usize) -> Result<(Node, usize), String> {
         if !(1..=Signal::MAX_WIDTH).contains(&self.width)
             || (matches!(

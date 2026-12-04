@@ -4,9 +4,17 @@ use crate::circuit::{Kind, Node};
 use crate::signal::Signal;
 use serde::Deserialize;
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, HashMap},
     sync::Arc,
 };
+
+// Ordinary JSON addresses and words borrow the circuit buffer until storage is
+// initialized. Escaped strings still deserialize to their decoded contents.
+#[derive(Deserialize, PartialEq, Eq, Hash)]
+pub(crate) struct ImageText<'a>(#[serde(borrow)] Cow<'a, str>);
+
+pub(crate) type MemoryImage<'a> = HashMap<ImageText<'a>, ImageText<'a>>;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(variant_identifier, rename_all = "lowercase")]
@@ -50,18 +58,28 @@ impl Storage {
         kind: Kind,
         width: u8,
         address_bits: u8,
-        contents: Option<HashMap<String, String>>,
+        contents: Option<MemoryImage<'_>>,
     ) -> Result<Option<Box<Self>>, String> {
         let zero = Signal::zero(width);
         let words = match kind {
             Kind::FlipFlop | Kind::Register => Words::Single(zero),
             Kind::Ram | Kind::Rom => {
-                let mut initial = HashMap::new();
-                for (key, bits) in contents.into_iter().flatten() {
+                let contents = contents.unwrap_or_default();
+                let zeros = "0".repeat(usize::from(width));
+                // Allocate the sparse image once, even for files that spell out zeroes.
+                let nonzero = contents
+                    .values()
+                    .filter(|ImageText(bits)| *bits != zeros)
+                    .count();
+                let mut initial = HashMap::with_capacity(nonzero.min(1 << address_bits));
+                for (ImageText(key), ImageText(bits)) in contents {
                     let address = key
                         .parse::<u32>()
                         .ok()
-                        .filter(|&n| n < (1u32 << address_bits) && n.to_string() == key)
+                        .filter(|&n| {
+                            n < (1u32 << address_bits)
+                                && matches!(key.as_bytes(), [b'0'] | [b'1'..=b'9', ..])
+                        })
                         .ok_or_else(|| format!("Invalid memory address '{key}'"))?;
                     let word = Signal::parse(&bits, width)?;
                     if word.floating_bits() != 0 {
