@@ -1,6 +1,6 @@
 # 2A03의 CPU 만들기
 
-CPU는 클록이 올라갈 때마다 버스에서 한 바이트를 받아 레지스터에 넣거나, 바이트 하나를 메모리에 쓴다. 이 장에서 만들 회로는 전원을 켠 뒤 시작 주소를 읽고, `LDA #$2A`로 수를 하나 저장하고, `STA $10`으로 그 수를 메모리에 쓰는 데까지 손으로 돌려 볼 수 있다. `$`는 16진수 표기다. 예를 들어 `$2A`는 10진수 42다.
+CPU는 클록에 맞춰 메모리에서 명령을 읽고, 그 명령에 따라 레지스터나 메모리의 값을 바꾼다. 처음에는 명령 두 개로 42를 RAM에 쓰는 CPU를 만든다. 그다음 마리오가 화면 준비를 기다리는 반복문을 실행하고, 마지막에 전체 명령과 인터럽트를 구현한다. `$`는 16진수 표기다. 예를 들어 `$2A`는 10진수 42다.
 
 ## 1. 레지스터 한 개로 클록 실험하기
 
@@ -14,7 +14,7 @@ CPU는 클록이 올라갈 때마다 버스에서 한 바이트를 받아 레지
 
 ## 2. 주소와 데이터에 핀 배정하기
 
-CPU를 하나의 서브회로로 만들 때 **Input**과 **Output**에 아래의 폭과 이름을 준다. 같은 표 안의 방향별 순서가 완성 부품의 위에서 아래 핀 순서다.
+CPU를 하나의 서브회로로 만들 때 **Input**과 **Output**에 아래의 폭과 이름을 준다. 각 방향에서 놓은 순서가 서브회로 몸체의 위에서 아래 핀 순서가 된다. 실습 후 Clock을 Input으로 교체하면 `clk`가 마지막 입력이 될 수 있으므로 부모 보드에서는 Label을 보고 연결한다.
 
 | 방향 | 이름 | 폭 | 연결할 신호 |
 |---|---|---:|---|
@@ -29,73 +29,241 @@ CPU를 하나의 서브회로로 만들 때 **Input**과 **Output**에 아래의
 
 `clk`에 보내는 매 상승 에지가 CPU와 주변 회로에 함께 도착한다. 완성 NES에서는 CPU가 세 도트마다 한 번 동작하도록 나머지 두 도트에서 `stall`을 올린다. DMA가 메모리를 읽는 동안에도 같은 핀으로 CPU를 기다리게 한다.
 
-## 3. 덧셈과 상태 비트 연결하기
+## 3. 두 명령을 실행하는 CPU 배선하기
 
-1. 8비트 Register A의 Q와 8비트 dataIn을 **Adder**의 A, B에 연결한다. Adder의 폭을 8로 설정한다. 1비트 Register C의 Q를 캐리 입력에 연결한다.
-2. 8비트 결과를 A의 D로 돌려 보낸다. Adder의 1비트 캐리 출력을 C의 D에 연결한다. A와 C의 EN을 덧셈을 실행할 때만 1로 올리면 같은 클록에서 새 값이 저장된다.
-3. 결과를 8비트 **Splitter**에 연결한다. 7번 출력은 새 N(음수)이다. **Comparator**로 결과와 `$00`을 비교한다. 같음 출력이 새 Z(제로)다.
-4. 예를 들어 A가 `$FF`, 피연산자가 `$01`, C가 0이면 새 A는 `$00`, 새 C와 Z는 1이다. A가 `$7F`일 때 같은 덧셈을 하면 새 A가 `$80`이고 V(부호 있는 오버플로)가 1이다.
-5. 같은 A 앞에 **Multiplexer**를 놓고 Adder 결과, AND 결과, OR 결과, 읽은 바이트를 다른 채널에 연결한다. 명령에 따라 선택 입력을 바꾸면 같은 Register가 여러 명령에 쓰인다. 완성 회로의 **8-bit arithmetic and logic**을 열고 `alu select`로 들어가는 선을 따라가면 각 연산을 볼 수 있다.
+빈 보드에서 리셋 벡터를 읽고 `LDA #값`으로 A에 한 바이트를 저장한 다음 `STA $주소`로 RAM에 쓰는 CPU를 만든다. 명령은 같아도 숫자와 주소를 바꿔 실행할 수 있어야 한다. 회로 이름을 `My CPU`로 정한다. 2절 표대로 핀을 놓되 혼자 Step을 눌러 시험하는 동안에는 `clk` 자리에 **Clock**을 놓고 Label을 `clk`로 한다. 초기 입력값은 모두 0이다. 이 단계에서 `nmi`는 다음 실습을 위한 입력이다.
 
-## 4. PC에서 오퍼랜드까지 주소 만들기
+프로그램의 첫 네 바이트를 종이에 `A9 2A 85 10`이라고 써 보자. CPU가 명령을 읽는 주기를 **fetch**라고 하고, 그때 읽은 바이트를 **opcode**라고 한다. 첫 opcode인 `A9`는 “다음 바이트를 A에 넣어라”이므로 A에 `2A`가 들어간다. 다음 opcode `85`는 “다음 바이트가 가리키는 제로 페이지 주소에 A를 써라”이므로 RAM의 `$0010`에 `2A`가 남는다. 제로 페이지는 주소의 위쪽 바이트가 0인 `$0000~$00FF`다. 리셋 벡터는 CPU가 맨 처음 어느 주소에서 fetch할지 알려 주는 두 바이트다.
 
-1. 16비트 PC의 출력과 상수 1을 Adder에 연결한다. 결과 `PC + 1`을 PC 입력 앞의 Multiplexer에 연결한다. CPU가 명령이나 피연산자 한 바이트를 소비할 때 이 채널을 선택한다.
-2. `$AD $34 $12`는 `LDA $1234`다. 첫 바이트는 명령, 다음 두 바이트는 주소의 낮은 쪽과 높은 쪽이다. 낮은 바이트 `$34`를 8비트 `Operand low` Register에 보관한다.
-3. 낮은 바이트와 다음에 읽은 높은 바이트를 각각 Splitter에 넣는다. 16비트 Joiner의 0–7번에 낮은 쪽, 8–15번에 높은 쪽을 잇는다. 이때 Joiner의 출력은 `$1234`다. 이 값을 `Effective address` Register에 넣고 주소 버스로 내보낸다.
-4. `$BD $34 $12`처럼 X를 더하는 명령은 X를 16비트로 **Zero** 확장한 뒤 `$1234 + X`를 만든다. 제로 페이지 인덱싱은 8비트 Adder로 먼저 더하고 나서 16비트로 확장한다. 제로 페이지에서 `$FF + 1`은 `$0000`으로 돌아간다.
-5. **PC and addressing modes**에서 `PC`, `Absolute address`, `Effective address`, `address select` 순서로 부품을 찾는다. 마지막 Multiplexer가 PC, 계산한 주소, 스택 주소, 인터럽트 벡터 중 하나를 버스로 연결한다.
+### 레지스터와 주소선
 
-## 5. 제어 ROM으로 실행 순서 정하기
+1. **Register** 네 개를 놓는다. Label과 Data Bits는 `state` 5, `PC` 16, `L` 8, `A` 8이다. 모두 CLK를 `clk`에 잇고 CLR은 비워 둔다. **NOT** 하나로 `run = NOT stall`을 만든다. 각 레지스터는 자신의 EN이 1인 상승 에지에서 D를 저장한다.
+2. 상수가 필요할 때는 **ROM**의 Address Bits를 1, Data Bits를 원하는 폭으로 정하고 주소에 Off인 **Switch**를 연결한다. **Edit contents**에서 주소 0만 채운다. 예를 들어 16비트 상수 1은 `0: 0001`이다. 같은 상수 출력은 여러 곳에서 써도 된다.
+3. 16비트 **Adder**의 A에 PC.Q, B에 상수 1을 연결한다. 캐리 입력은 기본 0이다. 합 출력을 `pcPlusOne`이라 부른다. L.Q와 dataIn을 각각 8비트 **Splitter**로 나눈 뒤 16비트 **Joiner**의 핀 0–7에는 L의 비트 0–7, 핀 8–15에는 dataIn의 비트 0–7을 순서대로 연결한다. 이 출력 `word`는 낮은 바이트를 먼저 받는 6502 주소다.
+4. **Decoder**의 Select Bits를 5로 두고 입력에 state.Q를 연결한다. 아래의 `r0`, `r1` 등은 이 디코더의 0번, 1번 등 **십진수 출력 핀**이다. 예를 들어 state가 5이면 r5만 1이다. `OR(r1,r2,r3,r4)`는 1비트 **OR** 게이트의 입력 수를 4로 늘려 만든다.
+5. 아래 표대로 연결한다. `MUX(선택, 입력0, 입력1)`의 선택 핀은 아래쪽에 있다. 기본값은 Select Bits 1이며 MUX의 Data Bits는 입력 데이터와 맞춘다. 각 `AND`와 `OR`는 별도 1비트 게이트다.
 
-어떤 클록에 PC를 증가시키고 어떤 클록에 A를 쓸지 결정하는 한 줄을 *마이크로명령*이라고 한다. `Microinstruction address` Register의 출력이 각 제어 ROM의 주소다. ROM의 한 행은 미리 정한 Multiplexer 채널, 쓰기 제어, 다음 행 주소를 출력한다.
+| 목적지 | 연결할 출력 |
+|---|---|
+| PC.D | 16비트 MUX(r1, pcPlusOne, word) |
+| PC.EN | run AND OR(r1,r2,r3,r4) |
+| L.D / L.EN | dataIn / run AND OR(r0,r4) |
+| A.D / A.EN | dataIn / run AND r3 |
+| state.EN | run |
+| dataOut / write / sync | A.Q / run AND r5 / run AND r2 |
 
-1. 전원을 켜면 Register는 0이다. 0번 행은 `$FFFC`를 주소 버스에 보내고 그 위치의 바이트를 `Operand low`에 저장한다. 다음 행은 `$FFFD`를 읽어 높은 바이트와 합치고 PC를 채운다.
-2. 1번 행은 새 명령을 읽는 행이다. PC를 주소 버스에 연결하고 `sync`를 올린다. 메모리에서 오는 8비트를 **Opcode entry** ROM의 주소 핀에 연결한다. 예를 들어 `$A9`가 들어오면 ROM은 `LDA #값`을 수행할 행 번호를 내보낸다.
-3. `LDA #값`의 실행 행은 dataIn을 ALU의 통과 채널로 보내고 A와 N, Z를 갱신한다. PC를 한 칸 올리고 다음 행을 1로 정하면 또 다른 명령을 읽게 된다.
-4. `STA $10`은 두 행을 더 사용한다. 먼저 PC에서 읽은 `$10`을 낮은 주소 Register에 보관한다. 그다음 행에서 `addr=$0010`, `dataOut=A`, `write=1`을 함께 내보낸다. 이때 RAM의 클록이 올라가야 쓰기가 끝난다.
-5. **Microcode control store**를 열면 같은 주소에 물린 ROM마다 무엇을 선택하는지 이름으로 구분할 수 있다. 예를 들어 `pc control`은 PC의 입력, `write control`은 버스에 보낼 값을 정한다. 전체 명령표와 실행 행은 생성기의 `opcodeRows`와 `controlStore()`에 있다. [제어표 생성 코드](../../scripts/nes/cpu-microcode.mjs) · [레지스터와 ALU 배선](../../scripts/nes/cpu.mjs)
+주소 출력에는 Data Bits 16, Select Bits 2인 MUX를 쓴다. 입력 0은 PC.Q, 1은 상수 `$FFFC`, 2는 `$FFFD`, 3은 L.Q를 **Bit Extender**의 Zero로 8→16비트 확장한 값이다. 2비트 Joiner의 0번 핀에 `OR(r0,r5)`, 1번 핀에 `OR(r1,r5)`를 연결한다. Joiner 출력이 MUX의 선택 입력이고 MUX 출력이 `addr`다. 예를 들어 r5에서는 선택값이 이진수 11이 되어 `$00xx`를 버스에 내보낸다.
 
-## 6. 완성된 CPU에 직접 바이트 공급하기
+### 다음 상태를 고르는 두 ROM
 
-저장소 루트에서 실행한다. 생성기는 위 부품들과 배선을 편집기에서 읽을 수 있는 회로 파일로 쓴다. 단독 실습 파일에서는 `clk` 입력을 **Clock**으로 바꿔 주므로 보드에서 바로 Step을 누를 수 있다.
+`next` ROM은 **Address Bits 5, Data Bits 5**로 만들고 주소에 state.Q를 연결한다. **Edit contents**에 첫 블록 전체를 넣는다. `entry inverted` ROM은 **Address Bits 8, Data Bits 5**로 만들고 주소에 dataIn을 연결한다. 그 내용은 둘째 블록이다. 편집기의 주소와 데이터는 여기서 모두 16진수다.
 
-```sh
-node scripts/nes/build.mjs cpu cpu.logic.json
-npm run dev
+**next**
+
+```text
+00: 01
+01: 02
+03: 02
+04: 05
+05: 02
+1F: 1F
 ```
 
-1. 터미널의 로컬 주소를 열고 **Open**에서 `cpu.logic.json`을 선택한다. `nmi`와 `stall`은 0으로 둔다. 보드에 ROM을 연결하기 전이므로, 여기서는 사용자가 `dataIn` 값을 바꾸어 메모리 역할을 한다.
-2. 신호 목록이나 캔버스에서 `addr` 출력을 찾는다. 초기값은 `1111111111111100`(`$FFFC`)이다. `dataIn`은 8비트 Input이다. 선택 후 속성 패널에서 표의 값을 입력하고 확정한다.
-3. 표를 위에서 아래로 한 줄씩 실행한다. 첫째 줄은 **Step 1회**, 이후 각 줄은 **Step 2회**다. 둘째 줄부터 클록을 한 번 내리고 다시 올려야 다음 바이트를 읽는다.
+**entry inverted**
 
-| 현재 addr | dataIn에 쓸 값 | Step 후 확인할 신호 |
-|---|---|---|
-| `$FFFC` | `0x00` | `addr=$FFFD`, 시작 주소의 하위 바이트를 보관 |
-| `$FFFD` | `0x80` | `addr=$8000`, `sync=1` |
-| `$8000` | `0xA9` | `addr=$8001`, `sync=0` |
-| `$8001` | `0x2A` | `addr=$8002`, `sync=1`, A에 `$2A` |
-| `$8002` | `0x85` | `addr=$8003`, 제로 페이지 목적지를 기다림 |
-| `$8003` | `0x10` | `addr=$0010`, `dataOut=$2A`, `write=1` |
-| `$0010` | `0x00` | 쓰기를 마쳐 `addr=$8004`, `sync=1` |
+```text
+85: 1B
+A9: 1C
+```
 
-주소가 계속 같으면 먼저 `stall`과 클록 위상을 확인한다. `$0080`에서 명령을 읽기 시작했다면 리셋 벡터 두 바이트의 공급 순서를 확인한다. 실제 카트리지를 연결하면 PRG ROM과 CPU 버스가 이 표의 `dataIn`을 각 주소에 맞게 공급한다.
+한 개의 5비트 **NOT**에 entry inverted의 출력을 연결한다. 저장하지 않은 opcode가 들어오면 빈 ROM 행이 `00000`을 내고, NOT을 지나 `11111`(정지 행 31)이 된다. `$A9`는 반대로 `11100 → 00011`이어서 행 3으로 간다. 5비트 MUX의 입력 0에 next 출력, 1에 NOT 출력, 선택에 r2를 연결한다. MUX 출력을 **state.D**에 잇는다.
 
-## 7. 인터럽트로 화면 갱신 루틴 호출하기
+| 행(십진수) | 상승 에지 직전 버스 | 에지에서 저장되는 내용 | 다음 행 |
+|---|---|---|---|
+| 0 | 리셋 벡터 하위 주소 $FFFC | L ← dataIn | 1 |
+| 1 | 리셋 벡터 상위 주소 $FFFD | PC ← word | 2 |
+| 2 | PC, sync=1 | PC ← PC+1 | opcode가 고른 행 |
+| 3 | PC에 있는 즉시값 | A ← dataIn, PC ← PC+1 | 2 |
+| 4 | PC에 있는 제로 페이지 주소 | L ← dataIn, PC ← PC+1 | 5 |
+| 5 | 주소 $00LL, dataOut=A, write=1 | 외부 RAM이 A를 저장 | 2 |
+| 31 | 쓰기·fetch 모두 0 | 현재 상태 유지 | 31 |
 
-1. NMI 입력과 직전 NMI 값을 비교한다. 지금 1이고 직전 값이 0이면 `NMI pending`을 세운다. 이 Register는 CPU가 DMA를 기다리는 중에도 요청을 기억한다.
-2. CPU가 다음 명령을 읽을 시점에 요청이 있으면 현재 PC와 상태를 `$0100 + S`에서 시작하는 스택에 차례로 쓴다. S는 한 바이트를 쓸 때마다 1씩 감소한다.
-3. `$FFFA`와 `$FFFB`에서 처리 루틴의 시작 주소를 읽어 PC를 바꾼다. 처리 루틴의 마지막 명령 `RTI`는 스택에서 상태와 PC를 복원한다. 같은 NMI 입력이 계속 높아도 새 요청은 다음 상승 에지에서 생긴다.
-4. 아래 검사를 실행한다. 중단된 쓰기 재개, NMI 한 번 처리, 제로 페이지 경계, 스택 복귀와 BRK를 CPU 핀에서 검사한다.
+### 손으로 리셋부터 저장까지 돌리기
+
+`stall=0`에서 초기 addr는 `1111111111111100`(`$FFFC`)이다. 행마다 **현재** addr를 확인하고 8비트 dataIn의 Inspector에 값을 입력한다. 첫째 줄은 **Step 한 번**, 이후 각 줄은 **Step 두 번**이다. 아래의 변화는 그 줄의 상승 에지가 끝난 뒤 보이는 값이다.
+
+| 현재 addr | 입력할 dataIn | 에지 뒤 addr | 에지 뒤 확인 |
+|---|---|---|---|
+| $FFFC | `0x00` | $FFFD | L=$00 |
+| $FFFD | `0x80` | $8000 | sync=1 |
+| $8000 | `0xA9` | $8001 | sync=0 |
+| $8001 | `0x2A` | $8002 | sync=1, A=$2A |
+| $8002 | `0x85` | $8003 | sync=0 |
+| $8003 | `0x10` | $0010 | dataOut=$2A, write=1 |
+| $0010 | `0x00` | $8004 | sync=1, write=0 |
+
+**Save**로 학생 파일을 저장한다. 아래 검사는 다른 리셋 주소 `$9245`로 시작하고 쓰기 직전에 stall을 한 주기 넣는다. `$0010`에 `$2A`가 한 번만 쓰여야 한다. 독립 보드의 Clock과 서브회로의 Input 클록 양쪽을 검사할 수 있다.
 
 ```sh
 npm run wasm
-node tests/nes-cpu.mjs
+node tests/nes-cpu.mjs --circuit "/경로/My CPU.logic.json" --stage minimal
 ```
 
-출력의 `CPU bus, stalled NMI, RMW, stack, BRK and interrupt return passed`를 확인한다. 별도로 참조용 `nestest.nes`와 `nestest.log`를 가지고 있다면 다음 명령으로 첫 5,003개 명령 경계의 PC, A, X, Y, P, S, 클록 수를 비교할 수 있다. [참조 ROM과 실행 기록](https://github.com/christopherpow/nes-test-roms/tree/master/other)
+여기서 잠시 [첫 ROM의 1절](first-rom.md#1-cpu와-버스로-ram-한-칸에-42-쓰기)로 가서 같은 동작을 내 버스와 실제 RAM으로 확인한다. 단독 실습판에서 부품을 꺼낼 때는 Clock을 1비트 Input `clk`로 바꿔 모든 기존 CLK 핀에 다시 잇고 별도 파일로 저장한다. RAM의 `$0010`에서 42를 읽었으면 이 장 4절로 돌아온다. 배선이 다를 때는 `node scripts/nes/recipe.mjs cpu-minimal /`로 부품과 핀을 대조한다.
+
+## 4. 마리오가 화면을 기다리는 데까지 확장하기
+
+대상 카트리지는 리셋 후 `$8000`에서 시작한다. 처음 두 번의 수직 귀선 기간(vblank)을 기다린 다음 RAM을 초기화한다. 먼저 그 앞부분의 명령을 위 CPU에 추가한다. PPU를 연결하기 전에는 `$2002`에서 사람이 상태 바이트를 공급할 수 있다.
+
+| PC | 명령 | 핀이나 레지스터에서 확인할 결과 |
+|---|---|---|
+| $8000, $8001 | SEI, CLD | 인터럽트 마스크 I=1, 십진 모드 비트 D=0 |
+| $8002, $8004 | LDA #$10, STA $2000 | $2000에 $10 쓰기 |
+| $8007, $8009 | LDX #$FF, TXS | X=$FF, S=$FF |
+| $800A, $800D | LDA $2002, BPL $800A | 읽은 값의 bit 7이 0이면 같은 주소를 다시 읽음 |
+| $800F, $8012 | LDA $2002, BPL $800F | 다음 vblank까지 다시 기다림. bit 7이 1이면 $8014에서 다음 명령을 읽음 |
+
+`BPL`에서 쓸 주소는 **변위 바이트를 읽은 다음 주소 + 부호 있는 변위**다. 예를 들어 첫 분기의 오퍼랜드 `$FB`는 −5다. `$800F + (−5) = $800A`가 된다. 이를 0 확장하면 엉뚱한 페이지로 간다.
+
+### 명령을 위한 상태와 배선
+
+`My CPU` 파일을 열고 이름을 `My boot CPU`로 바꾼다. 기존 5비트 state와 두 ROM을 계속 쓴다. 다음 두 블록을 각각 **기존 내용에 추가**한다. 행 번호가 입력된 ROM 창에서는 16진수를 쓴다. 핀 설명에서는 r10이 디코더의 십진수 10번이다.
+
+**entry inverted에 추가**
+
+```text
+10: 0F
+78: 19
+8D: 15
+9A: 16
+A2: 17
+AD: 12
+D8: 18
+```
+
+**next에 추가**
+
+```text
+06: 02
+07: 02
+08: 02
+09: 02
+0A: 0B
+0B: 0C
+0C: 02
+0D: 0E
+0E: 0F
+0F: 02
+12: 02
+```
+
+1. 8비트 Register `X`와 `S`, 1비트 Register `N`, `Z`, `I`, `D`, 16비트 Register `EA`, 1비트 Register `cross`를 놓고 CLK를 모두 clk에 연결한다. CLR은 기본 0이다. 아래 표의 EN 조건에 각각 **run을 AND**한다. 기존 Register도 표대로 EN을 바꾼다. 쌍으로 쓴 행은 해당 디코더 출력을 OR하여 만든다.
+2. N.D는 dataIn의 bit 7, Z.D는 8비트 Comparator로 검사한 `dataIn = 0`이다. LDA/LDX는 결과가 0인지와 최상위 비트를 동시에 갱신한다. I.D는 1, D.D는 0이다.
+3. EA.D에 기존 word를 연결한다. 지금까지의 addr MUX 뒤에 16비트 MUX를 하나 더 둔다. 선택은 `OR(r12,r15)`, 입력 0은 기존 주소, 입력 1은 EA.Q다. 이 출력을 addr에 연결한다. write는 `run AND OR(r5,r12)`로 바꾼다. dataOut은 계속 A다.
+4. dataIn을 **Bit Extender**의 Sign으로 8→16비트 확장하고, 이를 pcPlusOne에 16비트 Adder로 더해 `target`을 만든다. pcPlusOne과 target의 상위 8비트(각 Splitter 비트 8–15)를 각각 8비트 Joiner에 모아 Comparator에 연결한다. 같음의 NOT이 cross.D다.
+5. 기존 PC.D 앞에 16비트 MUX를 하나 더 둔다. 선택은 `r16 AND NOT N.Q`, 입력 0은 기존 PC 입력, 1은 target이다. state.D 앞에는 5비트 MUX 두 개를 순서대로 둔다. 첫째는 r16일 때 `MUX(N.Q, 상수 17, 상수 2)`를 선택하고, 둘째는 r17일 때 `MUX(cross.Q, 상수 2, 상수 18)`을 선택한다. 둘 다 입력 0은 그 직전의 state.D 배선이다. 상수 17·18은 십진수이며 5비트 ROM에 넣을 데이터는 각각 `11`, `12`다.
+
+| Register | D | run과 AND할 EN 조건 |
+|---|---|---|
+| state | 위에서 만든 두 MUX의 마지막 출력 | 1 |
+| PC | 분기 MUX 출력 | r1,r2,r3,r4,r8,r10,r11,r13,r14,r16 중 하나 |
+| L / A | 둘 다 dataIn | L은 r0,r4,r10,r13, A는 r3,r15 |
+| X / S | X는 dataIn, S는 MUX(r0, X.Q, 8비트 상수 $FD) | X는 r8, S는 r0,r9 |
+| N / Z | bit 7 / 0과 같음 | 둘 다 r3,r8,r15 |
+| I / D | 1 / 0 | I는 r0,r6, D는 r7 |
+| EA / cross | word / 페이지가 다름 | EA는 r11,r14, cross는 r16 |
+
+r10→r11→r12는 절대 주소의 하위·상위 바이트를 차례로 받아 EA를 만든 뒤 A를 쓰는 경로다. r13→r14→r15는 같은 방법으로 EA를 만든 뒤 dataIn을 A에 넣는 경로다. r16에서 N=1이면 다음 fetch로 간다. N=0이면 r17을 한 주기 거치고 페이지까지 넘었으면 r18을 한 주기 더 거친다. 이 차이는 PPU와 동시에 동작할 때 CPU가 어느 도트에서 버스에 접근하는지 결정한다.
+
+```sh
+node tests/nes-cpu.mjs --circuit "/경로/My boot CPU.logic.json" --stage boot
+```
+
+검사 프로그램은 `$80F2`에서 시작해 `$2000`에 `$24`를 쓴다. 분기 직전 세 번의 `$2002` 읽기에 `$00, $00, $80`을 공급한다. 첫 두 번은 `$8101`에서 이전 페이지의 `$80FC`로 돌아간다. 마지막에는 루프를 벗어나 `$0030`에 `$80`을 쓴다. 분기 방향과 주기 수를 모두 검사한다. X, S, I, D를 직접 보려면 Register를 선택해 Inspector의 출력값을 본다. 비교용 배선은 `node scripts/nes/recipe.mjs cpu-boot /`에 있다.
+
+이제 같은 CPU에 **자기가 준비한 게임의 PRG**를 연결해 위 표의 부팅 구간을 실행한다. 마지막 인자는 본인 파일의 경로다. 검사기가 PPU의 `$2002` 읽기에 두 번씩 `$00 → $80`을 돌려줘서 각 대기 루프를 한 번씩 되돌아가게 한다.
+
+```sh
+node tests/nes-cpu.mjs --circuit "/경로/My boot CPU.logic.json" --stage boot --rom "/경로/Super Mario Bros. (World).nes"
+```
+
+게임은 `$2000`에 `$10`을 쓰고, `$800A → $800D → $800A`와 `$800F → $8012 → $800F`를 지난다. 네 번째 상태 읽기 뒤 `sync=1, addr=$8014`에서 검사가 끝난다. 여기서 읽는 다음 명령은 `LDY #$FE`다. 이제 Y와 나머지 공식 명령을 추가할 차례다.
+
+## 5. 공식 opcode 151개를 갖춘 CPU 만들기
+
+초기 대기를 벗어난 마리오는 인덱스를 더한 RAM 주소를 읽고, 서브루틴을 호출하고, 화면 갱신 중에 스택에서 돌아온다. 작은 CPU를 따로 저장하고 전체 CPU는 새 시트에서 시작한다. 지금까지 한 시트에서 하던 **데이터 계산, 주소 계산, 다음 상태 선택**을 세 부품으로 나눈다. `LDA`나 `STA`의 동작은 앞에서 만든 CPU와 같고, 여러 opcode가 같은 상태 행을 공유할 수 있도록 행 번호와 제어 출력을 새로 정한다.
+
+6502의 공식 명령 이름은 56가지다. 같은 `LDA`도 숫자를 바로 읽으면 `$A9`, 두 바이트짜리 주소에서 읽으면 `$AD`다. 주소를 지정하는 방법까지 구분한 첫 바이트가 총 151가지다. 한 opcode를 실행하는 데에는 여러 클록이 걸린다. 그중 **한 클록에 어느 주소를 내보내고 어느 레지스터를 바꿀지** 정하는 것이 마이크로명령 한 행이다. 앞에서 r5 하나로 주소·write·다음 상태를 함께 결정했던 일을 이제 여러 제어 ROM이 같은 행을 읽으며 나누어 맡는다.
+
+### 시트와 제어 ROM 채우기
+
+저장소 루트에서 다음 명령을 실행한다. `recipe.mjs cpu`는 시트 경로 목록을 보여 준다. 뒤의 명령들은 **부품, Inspector 설정, 출력 핀 → 입력 핀**과 제어 ROM 한 개의 초기값을 텍스트 파일에 저장한다.
+
+```sh
+mkdir -p /tmp/nes-lab
+node scripts/nes/recipe.mjs cpu
+node scripts/nes/recipe.mjs cpu /alu > /tmp/nes-lab/alu.txt
+node scripts/nes/recipe.mjs cpu /address > /tmp/nes-lab/address.txt
+node scripts/nes/recipe.mjs cpu /control > /tmp/nes-lab/control.txt
+node scripts/nes/recipe.mjs cpu / > /tmp/nes-lab/cpu.txt
+node scripts/nes/recipe.mjs cpu /control n2 > /tmp/nes-lab/opcode-entry.txt
+```
+
+1. **ALU**부터 만든다. **New**로 `8-bit arithmetic and logic` 시트를 만들고 `alu.txt`에 따라 입출력을 놓는다. 첫 8비트 MUX의 선택은 `lhs`다. 채널 0에 data, 1에 A, 2에 X, 3에 Y, 4에 S를 잇는다. 이 출력과 data를 쓰는 Adder에서 합·캐리를 꺼내고, 나머지 논리·시프트 채널은 표대로 `alu select` MUX에 잇는다. `result`에서 bit 7을 빼내면 negative, 0과 비교하면 zero다. **Save**하고 아래 표 첫 줄을 확인한다.
+2. **주소 회로**는 새 `PC and addressing modes` 시트에 만든다. 앞에서 만든 PC, L과 16비트 word 배선을 `address.txt`에서 찾는다. `lo`는 L에 저장할 값을, `ea`는 유효 주소 레지스터에 저장할 값을, `address`는 밖으로 보낼 주소를 고른다. 예를 들어 `$12FF + X`에서 X=1이면 16비트 합은 `$1300`이고, 하위 8비트 Adder의 캐리 `XC=1`이 추가 읽기 주기를 요청한다. 각 MUX의 채널·폭을 표대로 배선하고 **Save**한다.
+3. **제어 ROM**은 새 `Microcode control store` 시트에 만든다. 먼저 `control.txt`의 n2(Opcode entry)와 n3(Sequential address)만 놓고 두 입력과 두 출력을 잇는다. n2에 입력할 `A9: 0F1`은 “즉시 LDA를 읽으면 다음 행은 $0F1”, n3에 입력할 `0F1: 001`은 “그 행이 끝나면 fetch 행 1”이라는 뜻이다. 직접 입력하고 opcode를 `0xA9`, state를 `0x0F1`로 바꿔 `dispatch=$0F1, next=$001`을 확인한다.
+4. 나머지 제어 ROM을 놓고 모든 ROM의 **Edit contents**를 전체 초기값으로 채운다. n2에는 `opcode-entry.txt`를 열어 그 내용을 붙여 넣는다. 다른 ROM은 마지막 명령의 경로와 ID를 해당 시트·부품 것으로 바꿔 같은 방식으로 출력한다. n2는 **주소 8비트·데이터 9비트**, n3부터는 모두 **주소 9비트**이고 각 데이터 폭은 제어할 MUX에 맞춘다. 시트를 **Save**한다. 생략된 행의 값은 0이다.
+
+같은 state를 모든 제어 ROM이 동시에 읽는다. 실제로 `$0F1`에서 `dest control=1`(A), `pc control=1`(증가), N·Z는 ALU 결과를 고른다. `$85`(STA)의 진입 행 `$0C5`는 L을 받은 뒤 `$0C4`로 간다. 그 행에서만 A를 버스에 쓴다. 전체 353개 행 중 리셋은 0과 8, fetch는 1, 정지는 9다. 각 필드의 값 0, 1, 2 등이 고르는 채널은 생성기의 `fields` 순서다. [제어 필드와 배선](../../scripts/nes/cpu.mjs) · [명령별 제어 행](../../scripts/nes/cpu-microcode.mjs)
+
+각 하위 시트를 완성할 때마다 **부품 파일을 단독으로 열어** 아래 값을 시험한다. 표에 없는 입력은 0으로 둔다. 세 실험은 입력을 바꾸는 즉시 출력이 정해지므로 Step을 누를 필요가 없다.
+
+| 시트 | 바꿀 입력 | 출력에서 읽을 값 |
+|---|---|---|
+| `/alu` 연산 회로 | `lhs=001`(A 선택), `alu=0100`(덧셈), `A=0x7F`, `data=0x01` | `result=0x80, negative=1, overflow=1, carry=0`. A만 `0xFF`로 바꾸면 `result=0x00, zero=1, carry=1, overflow=0` |
+| `/address` 주소 회로 | `S=0xFF`, `address=0101`(스택의 현재 위치) | `addr=$01FF`. 주소 선택을 `0110`(스택의 다음 위치)으로 바꾸면 하위 8비트가 0으로 돌아가 `addr=$0100` |
+| `/control` 제어 ROM | `state=0x001`(fetch), `opcode=0xA9` | `fetch=1, dispatch=$0F1`. 이제 `state=0x0F1`을 입력하면 `dest=1, pc=1, next=1`. A에 데이터를 저장하고 다음 fetch로 돌아가는 행이다. |
+
+**저장한 각 시트**를 다음처럼 검사한다. 주소 회로 검사는 L에 `$FF`를 저장한 후 data에 `$12`, X에 1을 주고 실제로 클록을 보낸다. 캐리 `XC=1`, 보정 전 주소 `$1200`, 보정 후 `$1300`이 순서대로 맞아야 한다. 제어 회로 검사는 위 두 opcode의 모든 실행 행에서 실제 저장·쓰기 신호를 확인한다.
+
+```sh
+node tests/nes-cpu.mjs --stage alu --circuit "/경로/My ALU.logic.json"
+node tests/nes-cpu.mjs --stage address --circuit "/경로/My address.logic.json"
+node tests/nes-cpu.mjs --stage control --circuit "/경로/My control.logic.json"
+```
+
+### 세 부품으로 다시 LDA와 STA 실행하기
+
+1. 새 CPU 시트에 2절 표대로 Input·Output을 놓고 **Import subcircuit**으로 세 파일을 배치한다. `cpu.txt`의 각 서브회로 연결은 핀 Label로 찾는다. `stall`을 반전한 `run`을 만들고, 제어 주소를 저장하는 **9비트 Register**의 EN에 잇는다. Q를 제어 회로의 state에, dataIn을 opcode에 준다.
+2. ALU의 A·X·Y·S 입력은 각각의 레지스터 Q, data 입력은 dataIn을 받는다. ALU의 result를 A·X·Y의 D로 나눈 뒤 `dest = 1, 2, 3`을 각각 검사해 run과 AND한 결과를 해당 EN에 준다. 주소 회로의 addr가 CPU의 addr이고, 제어 회로의 write 값이 1이면 데이터 MUX가 A를 골라 dataOut으로 보낸다. 나머지 상태·플래그·쓰기 선택은 `cpu.txt`의 결선표를 따른다.
+3. 다음 상태는 먼저 분기 조건으로 `next`와 `alternate` 중 하나를 고른다. fetch에서는 opcode가 고른 `dispatch`를 사용하고, 대기 중인 NMI가 있으면 대신 행 7을 사용한다. 이 결과를 제어 주소 Register의 D에 잇는다. NMI의 두 Register 결선은 아래에 있다.
+4. 이 CPU를 저장하고 3절의 42 쓰기를 다시 실행한다. 9비트 제어 주소 Register를 선택해 상승 에지마다 Q를 읽으면 `000 → 008 → 001 → 0F1 → 001 → 0C5 → 0C4 → 001`(16진수)이다. `0C4`에서 `addr=$0010, dataOut=$2A, write=1`가 되어야 한다. 행이 맞고 A가 0이면 ALU의 `lhs=0`(data)과 A.EN을 확인한다. A가 42인데 주소가 0이면 앞 행 `0C5`의 `lo=1`과 L의 CLK를 확인한다. `--stage minimal`과 `--stage boot`도 이 CPU 파일에 그대로 쓸 수 있다.
+
+### 명령 계열마다 배선 점검하기
+
+| 명령·주소 방식 | 데이터가 지나는 곳 | 검산 예 |
+|---|---|---|
+| LDA, LDX, LDY, 전송 / STA, STX, STY | ALU의 통과 출력 → 선택한 Register. 저장은 Register → write MUX | LDA #$80 뒤 N=1, Z=0. STA는 플래그를 유지 |
+| ADC, SBC, CMP / AND, ORA, EOR, BIT | ADC는 A+B+C, SBC는 A+NOT B+C, 비교는 캐리 입력 1. AND·OR·XOR는 ALU의 각 채널 | $7F+1에서 V=1, $FF+1에서 C=Z=1. BIT의 V,N은 메모리 bit 6,7 |
+| ASL, LSR, ROL, ROR, INC, DEC | 시프트는 Splitter·Joiner로, 회전은 빈자리에 C를 넣는다. 메모리 연산은 읽은 원본을 저장한 뒤 원본과 결과를 차례대로 씀 | INC $0200에서 $42를 읽으면 연속 쓰기 값은 $42, $43 |
+| 제로 페이지, 절대, 인덱스, 간접 | L과 다음 바이트를 합치고 X 또는 Y를 더한다. 제로 페이지 덧셈과 포인터의 다음 바이트 계산은 폭 8에서 먼저 수행 | $FF에 1을 더한 제로 페이지 주소는 $00. LDA $12FF,X에서 X=1이면 $1300을 읽는 데 추가 주기 |
+| 분기와 JMP / JSR, RTS | 상대 분기는 4절의 target, JMP는 직접 주소 또는 포인터. JSR은 PC 상·하위 바이트를 스택에 쓰고 RTS가 이를 읽어 1을 더함 | 스택 주소는 $0100+S. 한 바이트 push 뒤 S 감소, pull은 S+1에서 읽음 |
+| NMI, BRK, RTI / 상태 플래그 | 상태 P의 bit 7부터 N,V,1,B,D,I,Z,C. NMI에서는 B=0, BRK/PHP에서는 B=1. RTI는 P, PC 하위·상위 순서로 복원 | NMI는 $FFFA·$FFFB, BRK는 $FFFE·$FFFF 벡터 사용 |
+
+NMI는 화면 회로에서 언제든 올라올 수 있다. 공통 clk로 `past ← nmi`를 저장하고 `rise = nmi AND NOT past`를 만든다. `pending.D = rise OR (pending.Q AND NOT(fetch AND run))`를 매 도트 갱신한다. CPU가 다음 fetch를 수행할 때 pending이 1이면 PC 증가를 멈추고 opcode 대신 NMI 행 7을 선택한다. DMA가 CPU를 세워 둔 동안 들어온 NMI도 이렇게 한 번 처리한다. 이 보드는 외부 NMI, BRK와 2A03의 이진 ADC/SBC를 구현한다. 리셋 벡터는 두 주기에 읽고 미정의 opcode는 다음 리셋까지 정지 행에 머문다.
+
+## 6. 직접 만든 전체 CPU 검사하기
+
+```sh
+node tests/nes-cpu.mjs --circuit "/경로/My full CPU.logic.json" --stage full
+```
+
+검사기는 **최상위 공개 핀의 Label과 폭**으로 회로를 찾아 리셋, stall, NMI, 스택, BRK, RTI를 시험한다. 이어서 공식 opcode 151개를 각각 플래그가 서로 반대인 두 초기 상태에서 실행한다. 명령 시작 주기와 주소, 쓰기 주기·주소·데이터를 기준 CPU와 대조하고, 상태 P와 A·X·Y·S도 스택과 메모리에 쓰게 해서 외부 핀에서 결과를 본다. 마지막 줄은 `All 151 official encodings matched the reference fetches, write cycles and register dumps`다. 주소·데이터 불일치는 메시지에 나온 opcode와 읽기/쓰기 단계를 위 표에서 찾는다.
+
+검사를 통과한 뒤 내부 Clock을 사용했다면 **1비트 Input**으로 교체하고 `clk`로 이름을 붙인다. 기존 clk가 가던 모든 CLK 핀에 이 Input을 연결한다. 서브회로 몸체의 핀은 Input을 놓은 순서에 따르므로 Inspector에서 이름을 보고 결선한다. **Save**한 뒤 메인 보드에 가져간다. 메인 보드에서는 CPU가 세 도트마다 한 주기를 쓰고 DMA 동안 멈추도록 bus.stall을 cpu.stall에 연결한다. [메인 보드 결선](README.md#4-부품을-메인-보드에-연결하기)
+
+기준 CPU와 두 실습 회로는 `node tests/nes-cpu.mjs`로 점검한다. 참조용 `nestest.nes`와 `nestest.log`를 가지고 있다면 아래 명령으로 기준 CPU의 첫 5,003개 명령 경계에서 PC, A, X, Y, P, S와 주기 수를 독립 실행 기록과 대조할 수 있다. [참조 ROM과 기록](https://github.com/christopherpow/nes-test-roms/tree/master/other)
 
 ```sh
 node tests/nes-cpu.mjs /path/to/nestest.nes /path/to/nestest.log
 ```
-
-이 회로는 공식 6502 인코딩 151개, 2A03의 이진수 ADC/SBC, NMI와 BRK를 구현한다. 리셋은 벡터 두 바이트를 읽는 두 주기로 단축했다. 이 보드의 외부 인터럽트 입력은 NMI 한 개이며, 미정의 opcode를 만나면 마이크로명령 주소가 정지 행에 머문다. [6502 명령표와 주소 지정 방식](https://www.masswerk.at/6502/6502_instruction_set.html)

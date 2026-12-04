@@ -1,14 +1,8 @@
 // Rebuild the example or open one construction stage as an independent board.
 import { writeFile } from 'node:fs/promises'
 import { prepareDocument } from '../../web/model/document.ts'
-import { busCircuit, controllerCircuit, dmaCircuit, timingCircuit } from './bus.mjs'
-import { apuCircuit } from './apu.mjs'
-import { cpuCircuit } from './cpu.mjs'
-import { ppuCircuit } from './ppu.mjs'
-import { nesCircuit } from './board.mjs'
+import { stages } from './stages.mjs'
 
-const stages = { timing: timingCircuit, pad: controllerCircuit, dma: dmaCircuit,
-  bus: busCircuit, cpu: cpuCircuit, ppu: ppuCircuit, apu: apuCircuit, nes: nesCircuit }
 const args = process.argv.slice(2)
 const part = args[0] === '--part'
 if (part) args.shift()

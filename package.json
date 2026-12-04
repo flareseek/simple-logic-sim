@@ -13,7 +13,7 @@
     "test": "cargo test && npm run test:model && npm run wasm && npm run test:nes:chips && npm run test:browser",
     "bench:runtime": "npm run wasm && node bench/runtime.mjs",
     "bench": "npm run wasm && node bench/run.mjs",
-    "test:nes:chips": "node tests/nes-cpu.mjs && node tests/nes-ppu.mjs",
+    "test:nes:chips": "node tests/nes-bus.mjs && node tests/nes-cpu.mjs && node tests/nes-ppu.mjs && node tests/nes-apu.mjs",
     "test:nes": "npm run wasm && node --test tests/nes-board.test.mjs tests/nes-layout.test.mjs tests/compiled-netlist.test.mjs && npm run test:nes:chips",
     "test:nes:cartridge": "npm run wasm && node tests/browser-nes-cartridge.mjs"
   },

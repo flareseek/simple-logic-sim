@@ -4,11 +4,15 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { apuCircuit } from '../scripts/nes/apu.mjs'
 import { nesCircuit } from '../scripts/nes/board.mjs'
-import { controllerCircuit, dmaCircuit } from '../scripts/nes/bus.mjs'
+import { busCircuit, controllerCircuit, dmaCircuit, instance } from '../scripts/nes/bus.mjs'
+import { cpuLabCircuit } from '../scripts/nes/cpu-lab.mjs'
+import { Sheet } from '../scripts/nes/sheet.mjs'
 import { compileNetlist } from '../web/compiled/netlist.ts'
-import { importRomImage, readRomImage } from '../web/model/cartridge.ts'
+import { readRomImage } from '../web/model/cartridge.ts'
+import { checkWorkshopBoard, workshopRom } from '../scripts/nes/workshop.mjs'
 import { prepareDocument } from '../web/model/document.ts'
-import { observerBindings } from '../web/model/runtime.ts'
+import { partPorts } from '../web/model/components.ts'
+import { terminalKey } from '../web/model/wiring.ts'
 
 function fixture(doc) {
   const inputs = doc.nodes.filter(n => n.kind === 'Input' && n.id !== 'clk').map(n => n.id)
@@ -24,6 +28,49 @@ function fixture(doc) {
 test('the committed example is the editable board built by the tutorial', () => {
   const path = new URL('../examples/nes.logic.json', import.meta.url)
   assert.deepEqual(JSON.parse(readFileSync(path)), nesCircuit())
+})
+
+test('the printed main-board wiring table connects each input to the correct signal and width', () => {
+  const guide = readFileSync(new URL('../docs/nes/README.md', import.meta.url), 'utf8')
+  const table = guide.match(/^\| 출력 \| 연결할 입력 \|\n\|[- |]+\|\n((?:\|[^\n]+\|\n)+)/m)
+  assert.ok(table, 'main-board wiring table')
+  const { document, wireSources } = prepareDocument(nesCircuit())
+  const inputs = new Map(), outputs = new Map()
+  function port(name, node, pin, side, width) {
+    const signal = wireSources.get(terminalKey({ node: node.id, pin }, side))
+    assert.ok(signal, 'No electrical connection for ' + name)
+    const map = side === 'in' ? inputs : outputs
+    map.set(name, { signal, width })
+  }
+  for (const node of document.nodes) {
+    if (node.kind === 'Subcircuit') {
+      const name = node.id === 'divider' ? 'timing' : node.id
+      for (const side of ['in', 'out']) {
+        node[partPorts][side].forEach((p, i) => port(name + '.' + p.label, node, i, side, p.width))
+      }
+    } else if (node.kind === 'ROM') {
+      port(node.label + ' 주소', node, 0, 'in', node.addressBits)
+      port(node.label + ' 데이터', node, 0, 'out', node.width)
+    } else if (node.kind === 'Clock' || node.kind === 'Input') {
+      port(node.kind === 'Clock' ? 'Clock' : node.label, node, 0, 'out', node.width)
+    }
+  }
+  for (const row of table[1].trim().split('\n')) {
+    const [drivers, receivers] = row.slice(1, -1).split('|').map(cell => cell.trim().split(' / '))
+    assert.equal(drivers.length, receivers.length, row)
+    for (const [i, driver] of drivers.entries()) {
+      const typed = driver.match(/^(.+) \((\d+)\)$/)
+      assert.ok(typed, 'Missing width on ' + driver)
+      const source = outputs.get(typed[1])
+      assert.ok(source, 'Unknown output ' + typed[1])
+      assert.equal(source.width, Number(typed[2]), driver)
+      for (const name of receivers[i].split(/,\s*/)) {
+        assert.deepEqual(inputs.get(name), source, driver + ' → ' + name)
+        inputs.delete(name)
+      }
+    }
+  }
+  assert.deepEqual([...inputs.keys()], [], 'Every public input needs a row in the guide')
 })
 
 test('controller holds button order across a live input change and shifts in ones', () => {
@@ -82,31 +129,106 @@ test('$4011 immediately changes the triangle/noise mixer bias even with the chan
 })
 
 test('a new NROM program boots, paints through the PPU and programs the speaker', () => {
-  const bytes = new Uint8Array(16 + 32768 + 8192)
-  bytes.set([0x4e,0x45,0x53,0x1a,2,1,1])
-  const code = []
-  // Each pair emits LDA #value / STA absolute. All register writes go through the CPU.
-  function store(address, value) { code.push(0xa9, value, 0x8d, address & 255, address >> 8) }
-  store(0x0a00, 0xa5) // CPU RAM mirrors $0200
-  store(0x4014, 2)
-  store(0x2006, 0x3f)
-  store(0x2006, 0)
-  store(0x2007, 0x30) // white backdrop
-  store(0x4015, 1)
-  store(0x4000, 0xbf)
-  store(0x4002, 0x40)
-  store(0x4003, 8)
-  const loop = 0x8000 + code.length
-  code.push(0x4c, loop & 255, loop >> 8)
-  bytes.set(code, 16)
-  bytes.set([0,0x80], 16 + 0x7ffc)
-  const doc = importRomImage(nesCircuit(), readRomImage('handmade.nes', bytes), 'prg', 'chr')
-  const { document, circuit, wireSources } = prepareDocument(doc)
-  const sim = compileNetlist(circuit, [], ['pad1'], observerBindings(document.runtime, wireSources))
-  sim.step(2 * 341 * 262, false, true)
-  assert.ok(sim.frames() >= 2)
-  assert.equal(sim.readMemory('@part:["bus","work-ram"]', 0x200), 0xa5)
-  assert.ok(sim.takeFrame().every(pixel => pixel === 0xffffff))
-  const samples = sim.takeAudio()
-  assert.ok(samples.length > 1500 && new Set(samples).size > 1)
+  const board = nesCircuit()
+  board.name = 'My hand-wired console'
+  for (const [i, node] of board.nodes.entries()) {
+    const old = node.id
+    node.id = 'custom-' + i
+    for (const wire of board.wires) {
+      if (wire.from.node === old) wire.from.node = node.id
+      if (wire.to.node === old) wire.to.node = node.id
+    }
+    for (const group of [board.runtime.display, board.runtime.audio, board.runtime.bus])
+      for (const pin of Object.values(group)) if (pin.node === old) pin.node = node.id
+    if (board.runtime.controller === old) board.runtime.controller = node.id
+  }
+  const image = readRomImage('white-tone.nes', workshopRom())
+  assert.equal(image.mirroring, 'vertical')
+  assert.deepEqual([...image.prg.slice(0x7ffc, 0x7ffe)], [0, 0x80])
+  assert.ok(image.chr.every(byte => byte === 0))
+  const result = checkWorkshopBoard(board)
+  assert.ok(result.frames >= 2)
+  assert.ok(result.samples > 750)
+  // Keep all other circuits intact, but disconnect writes to the student's work RAM.
+  const bus = board.parts.find(part => part.id === 'bus').circuit
+  const enable = bus.wires.find(w => w.to.node === 'work-ram' && w.to.pin === 3)
+  enable.from = { node: bus.nodes.find(n => n.kind === 'Switch' && n.value === '0').id, pin: 0 }
+  assert.throws(() => checkWorkshopBoard(board), /RAM/)
+})
+
+test('the video checkpoint runs the diagnostic before the APU exists', () => {
+  const board = nesCircuit()
+  const statusWire = board.wires.find(w => w.from.node === 'apu' && board.nodes.some(node =>
+    node.id === w.to.node && node.kind === 'Tunnel' && node.label === 'APU STATUS'))
+  board.nodes.push({ id: 'temporary-status', kind: 'Input', label: 'Zero byte', width: 8, value: '00000000', x: 0, y: 0 })
+  statusWire.from = { node: 'temporary-status', pin: 0 }
+  board.nodes = board.nodes.filter(n => n.id !== 'apu')
+  board.parts = board.parts.filter(p => p.id !== 'apu')
+  board.wires = board.wires.filter(w => w.to.node !== 'apu' && w.from.node !== 'apu')
+  delete board.runtime.audio
+  assert.ok(checkWorkshopBoard(board, 'video').frames >= 2)
+  assert.throws(() => checkWorkshopBoard(board), /Speaker/)
+})
+
+test('the saved first-program board writes its ROM operand through the bus into RAM', () => {
+  const b = new Sheet('My first program')
+  const bus = instance(b, 'my-bus', busCircuit())
+  const cpuSource = cpuLabCircuit('minimal')
+  b.doc.parts.push({ id: 'my-cpu-part', circuit: cpuSource })
+  const cpu = b.node('my-cpu', 'Subcircuit', 1, { partId: 'my-cpu-part' })
+  const clk = b.node('my-clock', 'Clock', 1)
+  const inspect = b.node('my-inspect', 'Switch', 1, { label: 'Inspect RAM', value: '0' })
+  const prg = b.node('my-program', 'ROM', 8, { label: 'PRG ROM', addressBits: 15, contents: {
+    0: '10101001', 1: '00101010', 2: '10000101', 3: '00010000', 32765: '10000000',
+  } })
+  const read = bus.output('cpuData')
+  b.wire(clk, cpu, 0)
+  b.wire(read, cpu, 1)
+  b.wire(b.constant(1, 0), cpu, 2)
+  b.wire(bus.output('stall'), cpu, 3)
+  bus.input('clk', clk)
+  bus.input('cpuTick', b.constant(1, 1))
+  bus.input('cpuAddr', b.mux(inspect, b.pin(cpu, 0, 16), b.constant(16, 0x10)))
+  bus.input('dataIn', b.pin(cpu, 1, 8))
+  bus.input('write', b.pin(cpu, 2, 1))
+  for (const pin of ['buttons', 'ppuData', 'apuStatus']) bus.input(pin, b.constant(8, 0))
+  b.wire(bus.output('prgAddr'), prg)
+  bus.input('prgData', prg)
+  b.wire(read, b.node('my-probe', 'Probe', 8, { label: 'bus.cpuData' }))
+  assert.equal(checkWorkshopBoard(b.doc, 'ram').ram, 0x2a)
+  for (const [label, pin, width] of [['cpu.addr', 0, 16], ['cpu.write', 2, 1], ['cpu.dataOut', 1, 8]]) {
+    const probe = b.node(b.fresh('test-probe'), 'Probe', width, { label })
+    b.wire(b.constant(width, 0), probe)
+    // Only the probe is mistapped. The CPU still executes and RAM still stores $2A.
+    assert.throws(() => checkWorkshopBoard(b.doc, 'ram'), error => error.message.includes(label))
+    const tap = b.doc.wires.find(w => w.to.node === probe.node)
+    tap.from = { node: cpu.node, pin }
+  }
+  assert.equal(checkWorkshopBoard(b.doc, 'ram').ram, 0x2a)
+  const ram = b.doc.parts[0].circuit
+  ram.wires.find(w => w.to.node === 'work-ram' && w.to.pin === 3).from = { node: 'constant-1-0', pin: 0 }
+  assert.throws(() => checkWorkshopBoard(b.doc, 'ram'), /RAM.*\$0010/)
+})
+
+test('the workshop cartridge must receive the DMA writes before it paints a white frame', () => {
+  const board = nesCircuit()
+  delete board.runtime.bus // The program itself must check OAM on a board without a trace.
+  const put = board.wires.find(w => board.nodes.some(n =>
+    n.kind === 'Tunnel' && n.label === 'OAM PUT' && n.id === w.from.node) && w.to.node === 'ppu')
+  board.nodes.push({ id: 'disconnected-dma', kind: 'Switch', value: '0', label: 'Off', width: 1, x: 0, y: 0 })
+  put.from = { node: 'disconnected-dma', pin: 0 }
+  assert.throws(() => checkWorkshopBoard(board, 'video'), /DMA/)
+})
+
+test('the workshop speaker uses the APU sample divider', () => {
+  const board = nesCircuit()
+  board.runtime.audio.clock = { node: 'dot', pin: 0 }
+  assert.throws(() => checkWorkshopBoard(board), /sampleClock/)
+})
+
+test('a pulse at the right frequency must reach the speaker at both mixer levels', () => {
+  const board = nesCircuit()
+  const apu = board.parts.find(part => part.id === 'apu').circuit
+  apu.nodes.find(node => node.id === 'pulse-mixer').contents[15] = '00000001'
+  assert.throws(() => checkWorkshopBoard(board), /65.*103/)
 })
