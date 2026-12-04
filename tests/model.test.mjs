@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {
   validateDocument, prepareDocument, prepareDocumentEdit, normalizeValue, connectPins, moveComponents, pinWidths, rebasePoint, resizeComponent, rotateComponents,
   topology, defaultComponentProperties, setTransistorType, setGateLocation, terminalKey,
-  formatMemoryImage, parseMemoryImage, resizeMemory, setSelectBits,
+  formatMemoryImage, parseMemoryImage, resizeMemory, setSelectBits, removeComponents,
 } from '../web/model.ts'
 
 const component = (id, kind, width = 1) => ({
@@ -35,6 +35,87 @@ test('Fast clock targets survive import, topology edits and file export while ol
   }
   for (const clockHz of [0, -1, 1.5, 1_000_000_001, '200', null, NaN, Infinity])
     assert.throws(() => validateDocument({ ...circuit(), clockHz }), /clock/i)
+})
+
+test('annotations round-trip on their own sheets without changing the compiled circuit', () => {
+  const plain = { ...circuit(), parts: [{ id: 'child', circuit: circuit() }] }
+  const label = { id: 'title', kind: 'text', start: { x: -12.5, y: 3 }, text: 'ALU <A & B>\n출력' }
+  const line = { id: 'edge', kind: 'line', start: { x: 24, y: 12 }, end: { x: -24, y: -12 } }
+  const box = { ...line, kind: 'rectangle' }
+  const data = { ...plain, annotations: [label, line], parts: [{ id: 'child', circuit: { ...circuit(), annotations: [box] } }] }
+  const loaded = prepareDocument(data)
+  assert.deepEqual(loaded.circuit, prepareDocument(plain).circuit)
+  assert.deepEqual(loaded.document.annotations, [label, line])
+  assert.deepEqual(loaded.document.parts[0].circuit.annotations, [box])
+  assert.notEqual(loaded.document.annotations[0].start, label.start)
+  assert.notEqual(loaded.document.parts[0].circuit.annotations[0].end, box.end)
+  assert.deepEqual(validateDocument(JSON.parse(JSON.stringify(loaded.document))), data)
+  assert.equal(Object.hasOwn(validateDocument(plain), 'annotations'), false)
+})
+
+test('prepared edits keep unchanged annotations and validate new node IDs against them', () => {
+  const label = { id: 'note', kind: 'text', start: { x: 0, y: 0 }, text: 'top' }
+  const data = { ...circuit(), annotations: [label], parts: [{ id: 'child', circuit: { ...circuit(), annotations: [label] } }] }
+  const board = validateDocument(data)
+  const child = board.parts[0].circuit
+  const renamed = prepareDocumentEdit({ ...board, parts: [{ id: 'child', circuit: { ...child, name: 'Renamed' } }] }, board).document
+  assert.deepEqual(renamed.annotations, [label])
+  assert.equal(renamed.annotations, board.annotations)
+  assert.equal(renamed.parts[0].circuit.annotations, child.annotations)
+  assert.throws(() => prepareDocumentEdit({ ...board, nodes: [...board.nodes, component('note', 'LED')] }, board), /unique/i)
+  const next = { ...child, annotations: [{ ...label, text: 'inside' }] }
+  const changed = prepareDocumentEdit({ ...board, parts: [{ id: 'child', circuit: next }] }, board).document
+  assert.equal(validateDocument(JSON.parse(JSON.stringify(changed))).parts[0].circuit.annotations[0].text, 'inside')
+  assert.equal(child.annotations[0].text, 'top')
+})
+
+test('imports and nested edits reject malformed annotations and conflicting sheet IDs', () => {
+  const box = { id: 'box', kind: 'rectangle', start: { x: 0, y: 0 }, end: { x: 2, y: 2 } }
+  const board = validateDocument({ ...circuit(), parts: [{ id: 'child', circuit: circuit() }] })
+  for (const annotations of [
+    null, {}, [null], [{ ...box, id: ' ' }], [box, box], [{ ...box, id: 'i' }],
+    [{ ...box, kind: 'circle' }], [{ ...box, kind: 'text', text: 1 }], [{ ...box, start: null }],
+    [{ ...box, kind: 'line', end: { x: NaN, y: 0 } }], [{ ...box, end: { x: 0, y: Number.MAX_SAFE_INTEGER + 1 } }],
+  ]) {
+    assert.throws(() => validateDocument({ ...circuit(), annotations }), /annotation|coordinates|grid/i)
+    const part = { id: 'child', circuit: { ...board.parts[0].circuit, annotations } }
+    assert.throws(() => prepareDocumentEdit({ ...board, parts: [part] }, board), /annotation|coordinates|grid/i)
+  }
+})
+
+test('selected annotations translate with their components and delete independently', () => {
+  const note = { id: 'note', kind: 'text', start: { x: -5, y: 0 }, text: 'Feedback' }
+  const frame = { id: 'frame', kind: 'rectangle', start: { x: 10, y: 2 }, end: { x: 0, y: 1 } }
+  const board = { ...circuit(), annotations: [note, frame] }
+  board.wires.push(connectPins(board, endpoint('i'), endpoint('s'), [{ x: 60, y: 36 }]))
+  const moved = moveComponents(board, new Set(['i', 'note', 'frame']), 10, -1)
+  assert.deepEqual(moved.annotations, [
+    { ...note, start: { x: 5, y: -1 } },
+    { ...frame, start: { x: 20, y: 1 }, end: { x: 10, y: 0 } },
+  ])
+  assert.equal(moved.nodes[0].x, 50)
+  const drawing = moveComponents(board, new Set(['note']), 4, 3)
+  assert.equal(drawing.nodes, board.nodes)
+  assert.equal(drawing.wires, board.wires)
+  assert.equal(drawing.annotations[1], frame)
+  const trimmed = removeComponents(drawing, new Set(['frame']))
+  assert.equal(trimmed.nodes, board.nodes)
+  assert.equal(trimmed.wires, board.wires)
+  assert.deepEqual(trimmed.annotations, [{ ...note, start: { x: -1, y: 3 } }])
+  const removed = removeComponents(trimmed, new Set(['note', 'i']))
+  assert.equal(Object.hasOwn(removed, 'annotations'), false)
+  assert.deepEqual(removed.nodes, board.nodes.slice(1))
+  assert.deepEqual(removed.wires, [])
+  assert.equal(board.annotations[0], note)
+  assert.equal(board.wires.length, 1)
+})
+
+test('moving annotations past the editable grid cancels the whole group move', () => {
+  const line = { id: 'line', kind: 'line', start: { x: 0, y: 0 }, end: { x: Number.MAX_SAFE_INTEGER, y: 0 } }
+  const board = { ...circuit(), annotations: [line] }
+  const before = structuredClone(board)
+  assert.throws(() => moveComponents(board, new Set(['i', 'line']), 12, 0), /grid/i)
+  assert.deepEqual(board, before)
 })
 
 test('preparing an edit shares validated ROMs and libraries and rechecks changed inputs', () => {

@@ -139,7 +139,7 @@
         <section id="sheet-panel" class="sheet" aria-label="Circuit workspace">
         <canvas
           id="schematic"
-          aria-label="Schematic canvas. Double-click a subcircuit to edit it. Drag to select components, or drag a selected corner to resize. Right-click or press Shift+F10 for editing actions."
+          aria-label="Schematic canvas. Double-click a subcircuit or text annotation to edit it. Drag to select items, or drag a selected component’s corner to resize it. Right-click or press Shift+F10 for editing actions."
           aria-haspopup="menu"
           tabindex="0"
         ></canvas>
@@ -167,6 +167,17 @@
             <button id="undo" class="tool" aria-label="Undo" title="Undo" disabled><i data-icon="undo"></i></button>
             <button id="redo" class="tool" aria-label="Redo" title="Redo" disabled><i data-icon="redo"></i></button>
             <button id="rotate" class="tool" aria-label="Rotate clockwise" title="Rotate clockwise (R), counterclockwise (Shift+R)" disabled><i data-icon="rotate"></i></button>
+          </div>
+          <div class="tools annotation-tools" role="toolbar" aria-label="Diagram annotations">
+            <button class="tool" data-tool="rectangle" aria-label="Rectangle tool" aria-pressed="false" title="Rectangle — drag from one corner to the opposite corner">
+              <i data-icon="rectangle"></i>
+            </button>
+            <button class="tool" data-tool="line" aria-label="Line tool" aria-pressed="false" title="Line — drag between two points">
+              <i data-icon="line"></i>
+            </button>
+            <button class="tool" data-tool="text" aria-label="Text tool" aria-pressed="false" title="Text — click the grid to add a note">
+              <i data-icon="text"></i>
+            </button>
           </div>
           <button
             id="show-inspector"
@@ -295,6 +306,17 @@
         <div class="dialog-actions">
           <button value="cancel" type="button" class="outline">Cancel</button
           ><button value="confirm" class="primary">Rename</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="annotation-text-dialog" aria-labelledby="annotation-text-title">
+      <form>
+        <h2 id="annotation-text-title">Text annotation</h2>
+        <label for="annotation-text">Text</label>
+        <textarea id="annotation-text" rows="5" autofocus required></textarea>
+        <div class="dialog-actions">
+          <button type="button" class="outline">Cancel</button>
+          <button type="submit" class="primary">Apply</button>
         </div>
       </form>
     </dialog>

@@ -1,6 +1,6 @@
 import {
   plexerChannelCount, propertyDefaults, supportsSelectBits, TRANSISTOR_DEFAULTS,
-  type CircuitDocument, type Component, type Endpoint, type GateLocation, type PinSide,
+  type Annotation, type CircuitDocument, type Component, type Endpoint, type GateLocation, type PinSide,
   type Point, type Rotation, type TransistorType, type Wire,
 } from './components.ts'
 import { replaceComponent } from './component-properties.ts'
@@ -9,6 +9,12 @@ import { checkCoordinates, checkGateLocation, checkSelectBits, checkSizePercent,
 
 export function removeComponents(doc: CircuitDocument, ids: ReadonlySet<string>): CircuitDocument {
   if (!ids.size) return doc
+  if (doc.annotations?.some(item => ids.has(item.id))) {
+    const annotations = doc.annotations.filter(item => !ids.has(item.id))
+    doc = { ...doc }
+    if (annotations.length) doc.annotations = annotations
+    else delete doc.annotations
+  }
   const nodes = doc.nodes.filter(node => !ids.has(node.id))
   if (nodes.length === doc.nodes.length) return doc
   const wires = doc.wires.filter(wire => !ids.has(wire.from.node) && !ids.has(wire.to.node))
@@ -119,7 +125,23 @@ export function rebasePoint(point: Point, origin: Point, target: Point): Point {
   return { x: rebaseCoordinate(point.x, origin.x, target.x), y: rebaseCoordinate(point.y, origin.y, target.y) }
 }
 
+export function mapAnnotationPoints(annotation: Annotation, transform: (point: Point) => Point): Annotation {
+  const start = transform(annotation.start)
+  checkCoordinates(start)
+  if (annotation.kind === 'text') return { ...annotation, start }
+  const end = transform(annotation.end)
+  checkCoordinates(end)
+  return { ...annotation, start, end }
+}
+
 export function moveComponents(doc: CircuitDocument, ids: ReadonlySet<string>, dx: number, dy: number): CircuitDocument {
+  if (!ids.size || (dx === 0 && dy === 0)) return doc
+  if (doc.annotations?.some(item => ids.has(item.id))) {
+    const translate = (point: Point) => ({ x: point.x + dx, y: point.y + dy })
+    const annotations = doc.annotations.map(item => ids.has(item.id) ? mapAnnotationPoints(item, translate) : item)
+    doc = { ...doc, annotations }
+  }
+  if (!doc.nodes.some(node => ids.has(node.id))) return doc
   const nodes = doc.nodes.map(node => {
     if (!ids.has(node.id)) return node
     const moved = { ...node, x: node.x + dx, y: node.y + dy }

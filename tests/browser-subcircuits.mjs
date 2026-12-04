@@ -619,4 +619,36 @@ await withBrowser(async (page, _browser, origin) => {
   await active(overlap.name)
   await lateFile.setFiles(file(reordered))
   assert.deepEqual((await save()).parts, scoped.parts, 'a chooser opened in the child cannot replace a same-ID part in the parent')
+
+  // An annotation added to a definition with a library must still compare equal after a file round trip.
+  await openInstance(first)
+  await page.locator('[data-tool="text"]').click()
+  await click(nested.x, nested.y)
+  const note = page.locator('#annotation-text-dialog')
+  await note.getByLabel('Text', { exact: true }).fill('Register bus')
+  await note.getByRole('button', { name: 'Apply' }).click()
+  await tab(overlap.name).click()
+  await click(first.x, first.y)
+  await page.locator('#schematic').focus()
+  await page.keyboard.press(mod + 'c')
+  const annotated = await save()
+  assert.equal(annotated.parts[0].circuit.annotations[0].text, 'Register bus')
+  async function pasteIntoFile(project) {
+    await uploadCircuit(project, 'annotated.logic.json')
+    await page.locator('#project-title').getByText(project.name, { exact: true }).waitFor()
+    await page.locator('#schematic').focus()
+    await page.keyboard.press(mod + 'v')
+    return save()
+  }
+  const pasted = await pasteIntoFile({ ...annotated, name: 'Annotated copy' })
+  assert.equal(pasted.nodes.length, annotated.nodes.length + 1)
+  assert.equal(pasted.nodes.at(-1).partId, annotated.parts[0].id, 'pasted instances share the reopened annotated definition')
+  assert.deepEqual(pasted.parts, annotated.parts)
+
+  const revised = structuredClone(annotated)
+  revised.name = 'Revised drawing'
+  revised.parts[0].circuit.annotations[0].text = 'Different bus'
+  const separate = await pasteIntoFile(revised)
+  assert.notEqual(separate.nodes.at(-1).partId, revised.parts[0].id)
+  assert.deepEqual(separate.parts.map(part => part.circuit.annotations[0].text), ['Different bus', 'Register bus'])
 })

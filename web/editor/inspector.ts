@@ -3,7 +3,7 @@ import {
   BIT_EXTENDER_DEFAULTS, configureExtension, configureFlipFlop, configurePins, extensionTypes, flipFlopTypes, hasMemoryContents, MAX_ADDRESS_BITS, MAX_DATA_BITS, MAX_GATE_INPUTS,
   MAX_SELECT_BITS, MAX_SIZE_PERCENT, MEMORY_DEFAULTS, MIN_SIZE_PERCENT, partPorts, propertyDefaults, replaceComponent, setSelectBits, setTransistorType,
   shiftTypes, supportsInputCount, supportsSelectBits, TRANSISTOR_DEFAULTS,
-  type CircuitDocument, type Component, type GateLocation,
+  type Annotation, type CircuitDocument, type Component, type GateLocation,
 } from '../model'
 import { el, isImeKey } from './dom'
 
@@ -26,6 +26,7 @@ interface InspectorActions {
   resize(id: string, percent: number): void
   input(id: string, value: string): void
   editMemory(id: string): void
+  editText(id: string): void
   openPart(id: string): void
   savePart(id: string): void
   updatePart(id: string): void
@@ -122,8 +123,10 @@ export class ComponentInspector {
     }
   }
 
-  render(node: Component | undefined, selectedCount: number) {
-    const key = JSON.stringify(node ? [node.id, node.kind, node.partId, node.kind === 'Input' && this.actions.nested()] : selectedCount)
+  render(node: Component | undefined, selectedCount: number, drawing?: Annotation) {
+    const singleDrawing = selectedCount === 1 ? drawing : undefined
+    const key = JSON.stringify(node ? [node.id, node.kind, node.partId, node.kind === 'Input' && this.actions.nested()]
+      : singleDrawing ? [singleDrawing.id, singleDrawing.kind] : [selectedCount, !!drawing])
     if (key === this.selectionKey) {
       if (node) this.refreshFields?.(node)
       return
@@ -135,18 +138,43 @@ export class ComponentInspector {
       this.refreshFields = mountComponentFields(panel, node, this.actions, (field, value) => this.displayValue(field, value))
       this.refreshFields(node)
       this.watchDrafts(panel)
+    } else if (singleDrawing) {
+      const { id, kind } = singleDrawing
+      const title = { rectangle: 'Rectangle', line: 'Line', text: 'Text' }[kind]
+      panel.innerHTML = '<div class="selection-title"><i>' + icon(kind, 24) + '</i><h3></h3></div>'
+      panel.querySelector('h3')!.textContent = title
+      if (kind === 'text') {
+        const edit = document.createElement('button')
+        edit.id = 'edit-annotation-text'
+        edit.className = 'outline'
+        edit.innerHTML = icon('edit') + 'Edit text'
+        edit.onclick = () => this.actions.editText(id)
+        const row = document.createElement('div')
+        row.append(edit)
+        panel.append(row)
+      }
+      appendRemoveButton(panel, 'Remove ' + kind, () => this.actions.remove(new Set([id])))
     } else if (selectedCount > 1) {
+      const noun = drawing ? 'item' : 'component'
       panel.innerHTML =
-        '<div class="no-selection"><i>' + icon('select', 24) + '</i><h3>' + selectedCount +
-        ' components selected</h3><p>Drag a selected component to move the group.</p></div>' +
-        '<button id="delete-component">' + icon('trash') + 'Remove selected components</button>'
-      el('delete-component').onclick = () => this.actions.remove()
+        '<div class="no-selection"><i>' + icon('select', 24) + '</i><h3></h3><p>Drag a selected ' + noun + ' to move the group.</p></div>'
+      panel.querySelector('h3')!.textContent = selectedCount + ' ' + noun + 's selected'
+      appendRemoveButton(panel, 'Remove selected ' + noun + 's', () => this.actions.remove())
     } else {
       panel.innerHTML =
         '<div class="no-selection"><i>' + icon('target', 24) +
-        '</i><h3>No selection</h3><p>Click a component to edit it, or drag on the grid to select a group.</p></div>'
+        '</i><h3>No selection</h3><p>Click a component or drawing to select it, or drag on the grid to select a group.</p></div>'
     }
   }
+}
+
+function appendRemoveButton(panel: HTMLElement, label: string, onRemove: () => void) {
+  const remove = document.createElement('button')
+  remove.id = 'delete-component'
+  remove.innerHTML = icon('trash')
+  remove.append(label)
+  remove.onclick = onRemove
+  panel.append(remove)
 }
 
 function mountComponentFields(
@@ -339,10 +367,6 @@ function mountComponentFields(
   }
   numberField('component-size', 'Size (%)', MIN_SIZE_PERCENT, MAX_SIZE_PERCENT,
     n => n.sizePercent ?? 100, value => actions.resize(id, value))
-  const remove = document.createElement('button')
-  remove.id = 'delete-component'
-  remove.innerHTML = icon('trash') + 'Remove component'
-  remove.onclick = () => actions.remove(new Set([id]))
-  panel.append(remove)
+  appendRemoveButton(panel, 'Remove component', () => actions.remove(new Set([id])))
   return n => { for (const update of refresh) update(n) }
 }

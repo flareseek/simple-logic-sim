@@ -44,14 +44,14 @@ export function checkSizePercent(value: unknown): asserts value is number {
 
 export function readPoint(v: unknown): Point {
   if (!isRecord(v) || typeof v.x !== 'number' || typeof v.y !== 'number')
-    throw Error('A component or wire has invalid coordinates.')
+    throw Error('Invalid canvas coordinates.')
   const point = { x: v.x, y: v.y }
   checkCoordinates(point)
   return point
 }
 
 export function checkCoordinates({ x, y }: Point) {
-  if (!Number.isFinite(x) || !Number.isFinite(y)) throw Error('A component or wire has invalid coordinates.')
+  if (!Number.isFinite(x) || !Number.isFinite(y)) throw Error('Invalid canvas coordinates.')
   if (Math.max(Math.abs(x), Math.abs(y)) > Number.MAX_SAFE_INTEGER)
     throw Error('Coordinates exceed the editable grid range.')
 }

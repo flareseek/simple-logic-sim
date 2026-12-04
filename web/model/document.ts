@@ -2,7 +2,7 @@ import { readRuntime } from './runtime.ts'
 import {
   BIT_EXTENDER_DEFAULTS, extensionTypes, flipFlopTypes, hasMemoryContents, kinds, MAX_DATA_BITS,
   MAX_GATE_INPUTS, MEMORY_DEFAULTS, propertyDefaults, shiftTypes, supportsInputCount, supportsSelectBits,
-  TRANSISTOR_DEFAULTS, type CircuitDocument, type Component, type Endpoint, type PartDefinition, partPorts,
+  TRANSISTOR_DEFAULTS, type Annotation, type CircuitDocument, type Component, type Endpoint, type PartDefinition, partPorts,
 } from './components.ts'
 import { checkedContents } from './memory.ts'
 import { checkPartDepth, definitionPorts, interfacePorts } from './subcircuits.ts'
@@ -12,6 +12,19 @@ import {
   checkTransistorType, integerInRange, isOneOf, isRecord, readPoint,
 } from './validation.ts'
 import { checkWires, parseWire } from './wiring.ts'
+
+function readAnnotation(raw: unknown): Annotation {
+  if (!isRecord(raw) || typeof raw.id !== 'string' || !raw.id.trim())
+    throw Error('An annotation needs a nonempty ID.')
+  const { id, kind } = raw
+  const start = readPoint(raw.start)
+  if (kind === 'rectangle' || kind === 'line') return { id, kind, start, end: readPoint(raw.end) }
+  if (kind === 'text') {
+    if (typeof raw.text !== 'string') throw Error('A text annotation must contain a string.')
+    return { id, kind, start, text: raw.text }
+  }
+  throw Error('Unknown annotation kind. Choose rectangle, line, or text.')
+}
 
 function readComponent(raw: unknown, existingNodes: ReadonlyMap<string, Component>, parts: Map<string, PartDefinition>,
   previous?: Component): Component {
@@ -160,7 +173,8 @@ function readDocument(data: unknown, depth = 0, disconnectPorts = false, previou
         parts.set(known.id, known)
         continue
       }
-      const circuit: CircuitDocument = readDocument(entry.circuit, depth + 1).document
+      const circuit: CircuitDocument = readDocument(entry.circuit, depth + 1, false,
+        known?.id === entry.id ? known.circuit : undefined).document
       definitionPorts(circuit)
       parts.set(entry.id, { id: entry.id, circuit })
     }
@@ -179,6 +193,17 @@ function readDocument(data: unknown, depth = 0, disconnectPorts = false, previou
   })
   const wiring = checkWires(nodes, wires, true)
   const document: CircuitDocument = { version: 1, name: data.name, nodes: [...nodes.values()], wires }
+  if (data.annotations !== undefined) {
+    if (!Array.isArray(data.annotations)) throw Error('Sheet annotations must be an array.')
+    const annotations = previous && previous.annotations === data.annotations
+      ? previous.annotations : Array.from(data.annotations, readAnnotation)
+    const ids = new Set<string>()
+    for (const { id } of annotations) {
+      if (ids.has(id) || nodes.has(id)) throw Error('Annotation and component IDs must be unique on each sheet.')
+      ids.add(id)
+    }
+    document.annotations = annotations
+  }
   if (data.clockHz !== undefined) {
     checkClockHz(data.clockHz)
     document.clockHz = data.clockHz

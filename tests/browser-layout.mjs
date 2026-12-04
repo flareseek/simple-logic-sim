@@ -223,6 +223,28 @@ await withBrowser(async (page, _version, origin) => {
   }
   await page.setViewportSize({ width: 320, height: 568 });
 
+  const note = Array.from({ length: 30 }, (_, i) => 'Line ' + (i + 1)).join('\r\n');
+  await open({ version: 1, name: 'Multiline note', nodes: [], wires: [], annotations: [
+    { id: 'note', kind: 'text', start: { x: 48, y: 48 }, text: note },
+  ] });
+  await el('#schematic').focus();
+  await page.keyboard.press(process.platform === 'darwin' ? 'Meta+a' : 'Control+a');
+  await el('#show-inspector').click();
+  const editNote = el('#edit-annotation-text');
+  const noteField = el('#annotation-text');
+  for (let opening = 0; opening < 2; opening++) {
+    await editNote.focus();
+    await page.keyboard.press('Enter');
+    assert.deepEqual(await noteField.evaluate(e => [e === document.activeElement, e.selectionStart, e.scrollTop]),
+      [true, 0, 0], 'Opening a multiline annotation shows its first line for keyboard editing');
+    await noteField.press(process.platform === 'darwin' ? 'Meta+ArrowDown' : 'Control+End');
+    assert(await noteField.evaluate(e => e.scrollTop > 0));
+    if (opening === 0) await page.keyboard.press('Escape');
+    else await el('#annotation-text-dialog').getByRole('button', { name: 'Apply' }).click();
+  }
+  await el('.inspector [data-close]').click();
+  assert.equal((await save()).annotations[0].text, note, 'Opening a note preserves its original line endings');
+
   await open({ version: 1, name: 'Named memory', wires: [], nodes: [
     { id: 'rom', kind: 'ROM', label: 'RegisterBank'.repeat(10), width: 8, x: 192, y: 144,
       contents: Object.fromEntries(Array.from({ length: 64 }, (_, address) => [address, '00000001'])) },

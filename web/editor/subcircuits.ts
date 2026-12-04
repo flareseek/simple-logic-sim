@@ -1,4 +1,5 @@
 import { interfacePorts, replacePartDefinition, validateDocument, type CircuitDocument, type Component, type PartDefinition } from '../model'
+import { isRecord } from '../model/validation'
 import { el } from './dom'
 
 export function bindPartFiles(importFile: (file: File, replaceId?: string) => void) {
@@ -45,6 +46,17 @@ export function refreshCopiedParts(copy: CircuitDocument, owner: CircuitDocument
   return copy
 }
 
+// An edit can append an optional field in a different order from file import.
+// Compare the saved properties, ignoring symbol caches and omitted optional values.
+function sameFileValue(a: unknown, b: unknown): boolean {
+  if (a === b) return true
+  if (Array.isArray(a)) return Array.isArray(b) && a.length === b.length && a.every((item, i) => sameFileValue(item, b[i]))
+  if (!isRecord(a) || !isRecord(b)) return false
+  const keys = Object.keys(a).filter(key => a[key] !== undefined)
+  return keys.length === Object.keys(b).filter(key => b[key] !== undefined).length &&
+    keys.every(key => Object.hasOwn(b, key) && sameFileValue(a[key], b[key]))
+}
+
 /** A clipboard selection can outlive its board. Keep references valid even
  * after a part with the same ID has been edited independently in another file. */
 export function importCopiedParts(
@@ -58,7 +70,7 @@ export function importCopiedParts(
     let id = source.id, copy = 0
     let existing = parts.get(id)
     // A stable fallback ID lets later pastes find the shared definition, even after reopening the board.
-    while (existing && existing.circuit !== source.circuit && JSON.stringify(existing.circuit) !== JSON.stringify(source.circuit)) {
+    while (existing && !sameFileValue(existing.circuit, source.circuit)) {
       do { id = source.id + ' (copy ' + ++copy + ')' } while (sourceIds.has(id))
       existing = parts.get(id)
     }

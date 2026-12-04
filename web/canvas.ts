@@ -1,4 +1,4 @@
-import type { Kind, Endpoint, Wire, WireSource, WireTarget, Point, CircuitDocument, Component } from './model'
+import type { Annotation, Kind, Endpoint, Wire, WireSource, WireTarget, Point, CircuitDocument, Component } from './model'
 import { componentScale, defaultComponentProperties, isArithmetic, partPorts, rebasePoint, samePin, sameWireEndpoints, MIN_SIZE_PERCENT, MAX_SIZE_PERCENT } from './model'
 import { isDeleteShortcut } from './editor/dom'
 import {
@@ -27,12 +27,16 @@ import {
 } from './canvas-geometry'
 import { autoBranch, autoRoute, betweenTaps, fromPin, joinBranch, toPin, toWaypoint } from './wire-routing'
 import { drawNode, drawWire, hitsNodeLabel, ledColor, signalColor } from './canvas-symbols'
+import { annotationBounds, annotationDistance, drawAnnotation } from './canvas-annotations'
 import {
   CanvasLayout, bodyBounds, endpoint, inBox, includeBounds, intersects, lineBounds, routingBounds, signalKey,
   type Line, type Placed, type Trace,
 } from './canvas-layout'
 
-type Tool = 'select' | 'pan' | 'wire' | Kind
+type Tool = 'select' | 'pan' | 'wire' | Annotation['kind'] | Kind
+const annotationTool = (tool: Tool): tool is Annotation['kind'] =>
+  tool === 'rectangle' || tool === 'line' || tool === 'text'
+const snapped = (p: Point): Point => ({ x: snap(p.x), y: snap(p.y) })
 type Overview = {
   image: HTMLCanvasElement
   leds: { id: string; x: number; y: number; side: number }[]
@@ -49,6 +53,8 @@ export type WireSelection = { from: WireContact; to: WireContact }
 
 export interface CanvasCallbacks {
   openPart?(instanceId: string): void
+  drawShape?(kind: 'rectangle' | 'line', start: Point, end: Point): void
+  editText?(start: Point, id?: string): void
   select(ids: ReadonlySet<string>): void
   place(x: number, y: number, kind?: Kind, tap?: WireTap): void
   move(ids: ReadonlySet<string>, dx: number, dy: number): void
@@ -67,6 +73,7 @@ type MoveGesture = {
   type: 'move'
   start: Point
   ids: ReadonlySet<string>
+  pressed: string
   nodes: Component[]
   delta: Point
   moved: boolean
@@ -75,6 +82,7 @@ type ResizeHandle = { node: Component; corner: Point }
 type ResizeGesture = ResizeHandle & { type: 'resize'; start: Point; sizePercent: number }
 type Gesture =
   | { type: 'pan'; start: Point; origin: Point }
+  | { type: 'shape'; kind: 'rectangle' | 'line'; start: Point }
   | { type: 'tap' }
   | MoveGesture
   | ResizeGesture
@@ -104,6 +112,7 @@ export class CircuitCanvas {
   private ctx: CanvasRenderingContext2D
   private callbacks: CanvasCallbacks
   private readonly layout = new CanvasLayout()
+  private annotations = new Map<string, { mark: Annotation; bounds: Bounds }>()
   private tapPreview: { pos: Point; selectedWire: number | null; placement: Placement } | null = null
   private autoWire: { from: Pin; to: Pin; start: Point; axis?: Draft['axis']; path: Point[] } | null = null
   private visibleNodes: Placed[] = []
@@ -163,7 +172,7 @@ export class CircuitCanvas {
     for (const type of ['touchstart', 'touchmove', 'touchend', 'touchcancel'] as const)
       canvas.addEventListener(type, this.touchPinch, { passive: false })
     canvas.addEventListener('gesturestart', this.startPinch, { passive: false })
-    if (callbacks.openPart) canvas.addEventListener('dblclick', e => {
+    canvas.addEventListener('dblclick', e => {
       if (e.button !== 0 || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || this.space ||
           this.draft || this.pinch || this.tool !== 'select') return
       const pos = this.world(this.screen(e))
@@ -171,6 +180,12 @@ export class CircuitCanvas {
       if (node?.kind === 'Subcircuit' && !this.pinAt(pos)) {
         e.preventDefault()
         callbacks.openPart?.(node.id)
+      } else if (!node && !this.pinAt(pos) && !this.wireAt(pos)) {
+        const mark = this.annotationAt(pos)
+        if (mark?.kind === 'text') {
+          e.preventDefault()
+          callbacks.editText?.(mark.start, mark.id)
+        }
       }
     })
     canvas.addEventListener('keydown', this.keyDown)
@@ -209,6 +224,12 @@ export class CircuitCanvas {
         this.cursor()
       }
     })
+    document.fonts.addEventListener('loadingdone', () => {
+      if (!this.annotations.size) return
+      for (const item of this.annotations.values())
+        if (item.mark.kind === 'text') item.bounds = annotationBounds(this.ctx, item.mark)
+      this.render()
+    })
     new ResizeObserver(() => this.render()).observe(canvas)
     this.cursor()
     this.render()
@@ -229,6 +250,20 @@ export class CircuitCanvas {
 
   setCircuit(doc: CircuitDocument, preserveInteraction = false, wireSources?: ReadonlyMap<string, Endpoint>,
     tabWire?: WireSelection) {
+    const previous = this.layout.doc
+    const changedAnnotations = doc.annotations !== previous.annotations
+    if (changedAnnotations) {
+      this.annotations = new Map(doc.annotations?.map(mark => [mark.id, { mark, bounds: annotationBounds(this.ctx, mark) }]))
+    }
+    // A drawing edit leaves wire routes, including any active wire draft, intact.
+    if (changedAnnotations && preserveInteraction && !wireSources && doc.nodes === previous.nodes && doc.wires === previous.wires) {
+      this.layout.doc = doc
+      this.selection = this.presentIds(this.selection)
+      const drag = this.gesture
+      if (drag?.type === 'move' && this.presentIds(drag.ids).size !== drag.ids.size) this.cancelGesture()
+      this.render()
+      return
+    }
     const selected = preserveInteraction ? this.getWireSelection() : tabWire
     const changed = this.layout.setDocument(doc, preserveInteraction, wireSources)
     this.selectedWire = null
@@ -240,11 +275,10 @@ export class CircuitCanvas {
       if (index >= 0) this.selectedWire = index
     }
     if (preserveInteraction) {
-      if ([...this.selection].some(id => !this.layout.items.has(id)))
-        this.selection = new Set([...this.selection].filter(id => this.layout.items.has(id)))
+      this.selection = this.presentIds(this.selection)
       const g = this.gesture
       if (g?.type === 'move') {
-        if (g.nodes.some(node => !this.layout.items.has(node.id))) this.releaseGesture()
+        if (this.presentIds(g.ids).size !== g.ids.size) this.releaseGesture()
         else {
           g.nodes = g.nodes.map(node => this.layout.items.get(node.id)!.node)
           if (g.moved) this.previewNodes(g)
@@ -320,12 +354,16 @@ export class CircuitCanvas {
   }
 
   setSelection(ids: ReadonlySet<string>) {
-    this.selection = new Set([...ids].filter(id => this.layout.items.has(id)))
+    this.selection = this.presentIds(ids)
     const g = this.gesture
     if (g?.type === 'resize' && (this.selection.size !== 1 || !this.selection.has(g.node.id)))
       this.cancelGesture()
     if (this.selection.size) this.selectedWire = null
     this.render()
+  }
+
+  private presentIds(ids: ReadonlySet<string>) {
+    return new Set([...ids].filter(id => this.layout.items.has(id) || this.annotations.has(id)))
   }
 
   private selectNodes(ids: ReadonlySet<string>) {
@@ -395,9 +433,13 @@ export class CircuitCanvas {
 
   restoreViewport(view?: CanvasViewport) {
     this.cancelActiveGestures()
-    view ??= this.layout.items.size
-      ? fitViewport(this.layout.bounds(), this.canvas.clientWidth, this.canvas.clientHeight)
-      : { scale: 1, origin: { x: 0, y: 0 } }
+    if (!view) {
+      const bounds = this.layout.bounds()
+      for (const item of this.annotations.values()) includeBounds(bounds, item.bounds)
+      view = this.layout.items.size || this.annotations.size
+        ? fitViewport(bounds, this.canvas.clientWidth, this.canvas.clientHeight)
+        : { scale: 1, origin: { x: 0, y: 0 } }
+    }
     this.scale = view.scale
     this.origin = { ...view.origin }
     this.callbacks.zoom(Number((this.scale * 100).toPrecision(3)))
@@ -536,6 +578,19 @@ export class CircuitCanvas {
   private get visibleSelection() {
     const drag = this.gesture
     return drag?.type === 'move' && drag.moved ? drag.ids : this.selection
+  }
+
+  private annotationAt(pos: Point, touch = false) {
+    let distance = (touch ? 10 : 5) / this.scale
+    let hit: Annotation | null = null
+    for (const { mark, bounds } of this.annotations.values()) {
+      const next = annotationDistance(mark, bounds, pos, distance)
+      if (next <= distance) {
+        hit = mark
+        distance = next
+      }
+    }
+    return hit
   }
 
   private resizableNode() {
@@ -698,7 +753,7 @@ export class CircuitCanvas {
     const apply = () => {
       // A queued paste or undo can change the selection before the next command runs.
       if (ids)
-        this.selectNodes(doc === this.layout.doc ? ids : new Set([...ids].filter(id => this.layout.items.has(id))))
+        this.selectNodes(doc === this.layout.doc ? ids : this.presentIds(ids))
       const current = line && (doc === this.layout.doc ? line : this.layout.lines.find(({ wire }) => sameWireEndpoints(wire, line.wire)))
       this.selectedWire = current?.index ?? null
       if (current) this.callbacks.message('Wire selected. Press Delete to remove it.')
@@ -726,6 +781,10 @@ export class CircuitCanvas {
     this.pointerScreen = screen
     if (this.tool === 'pan' || this.space || e.button === 1 || e.altKey) {
       this.gesture = { type: 'pan', start: screen, origin: { ...this.origin } }
+    } else if (this.tool === 'rectangle' || this.tool === 'line') {
+      this.gesture = { type: 'shape', kind: this.tool, start: pos }
+    } else if (this.tool === 'text') {
+      this.gesture = { type: 'tap' }
     } else if ((this.tool !== 'select' && this.tool !== 'wire') || this.draft) {
       // A second finger can turn this contact into a pinch. Commit touch edits on release.
       if (e.pointerType === 'touch') this.gesture = { type: 'tap' }
@@ -748,25 +807,27 @@ export class CircuitCanvas {
       } else {
         const node = this.nodeAt(pos)
         const hit = node ? null : this.wireAt(pos)
+        const item = node ?? (!hit && this.tool === 'select' ? this.annotationAt(pos, e.pointerType === 'touch') : null)
         if (hit && (this.tool === 'wire' || e.shiftKey)) {
           this.draft = this.branch(hit)
           this.selectOnPress(e)
           this.gesture = { type: 'startWire', start: screen }
           this.callbacks.message('Branch started. Choose a pin or wire.')
-        } else if (this.tool === 'select' && node) {
+        } else if (this.tool === 'select' && item) {
           if (e.shiftKey) {
             const ids = new Set(this.selection)
-            if (!ids.delete(node.id)) ids.add(node.id)
+            if (!ids.delete(item.id)) ids.add(item.id)
             this.selectOnPress(e, ids)
           } else {
-            const ids = this.selection.has(node.id) ? this.selection : new Set([node.id])
+            const ids = this.selection.has(item.id) ? this.selection : new Set([item.id])
             this.selectOnPress(e, ids)
-            const nodes = [node]
+            const nodes: Component[] = []
             for (const id of ids) {
-              if (id !== node.id) nodes.push(this.layout.items.get(id)!.node)
+              const placed = this.layout.items.get(id)
+              if (placed) nodes.push(placed.node)
             }
             this.gesture = {
-              type: 'move', start: pos, ids, nodes, delta: { x: 0, y: 0 }, moved: false,
+              type: 'move', start: pos, ids, pressed: item.id, nodes, delta: { x: 0, y: 0 }, moved: false,
             }
           }
         } else if (hit && this.tool === 'select') {
@@ -784,7 +845,9 @@ export class CircuitCanvas {
   }
 
   private commitTap(pos: Point, shift: boolean) {
-    if (this.tool !== 'select' && this.tool !== 'wire' && this.tool !== 'pan') {
+    if (this.tool === 'text') {
+      this.callbacks.editText?.(snapped(pos))
+    } else if (!annotationTool(this.tool) && this.tool !== 'select' && this.tool !== 'wire' && this.tool !== 'pan') {
       this.placeComponent(this.placement(this.tool, pos))
     } else if (this.draft) {
       this.hover = this.pinAt(pos)
@@ -822,12 +885,12 @@ export class CircuitCanvas {
     const started = !g.moved
     g.moved = true
     // A group keeps every relative offset, even when imported parts came off-grid.
-    const anchor = g.nodes.length === 1 ? g.nodes[0] : { x: 0, y: 0 }
+    const anchor = g.ids.size === 1 ? g.nodes[0] ?? this.annotations.get(g.pressed)!.mark.start : { x: 0, y: 0 }
     const delta = { x: snap(anchor.x + dx) - anchor.x, y: snap(anchor.y + dy) - anchor.y }
     if (!same(delta, g.delta)) {
       g.delta = delta
       this.previewNodes(g)
-      this.rebuildLines(g.ids)
+      if (g.nodes.length) this.rebuildLines(new Set(g.nodes.map(node => node.id)))
       return true
     }
     return started
@@ -852,7 +915,7 @@ export class CircuitCanvas {
     if (g?.type === 'move' || g?.type === 'marquee' || g?.type === 'resize') {
       repaint = this.updateDrag(g, pos)
     } else {
-      const pin = this.pinAt(pos)
+      const pin = annotationTool(this.tool) ? null : this.pinAt(pos)
       repaint = pin !== this.hover || this.draft !== null ||
         (this.tool !== 'select' && this.tool !== 'pan' && this.tool !== 'wire')
       this.hover = pin
@@ -874,15 +937,18 @@ export class CircuitCanvas {
     // Pointer capture also delivers releases over toolbar buttons. Only a drag can finish there.
     const onCanvas = document.elementFromPoint(e.clientX, e.clientY) === this.canvas
     if (onCanvas || (g?.type === 'move' && g.moved)) pick?.()
-    if (g?.type === 'tap') {
+    if (g?.type === 'shape') {
+      const shape = this.draggedShape(g, pos)
+      if (onCanvas && shape) this.callbacks.drawShape?.(shape.kind, shape.start, shape.end)
+    } else if (g?.type === 'tap') {
       if (onCanvas) this.commitTap(pos, e.shiftKey)
     } else if (g?.type === 'move' && (g.moved || onCanvas)) {
-      const node = g.nodes[0]
+      const node = this.layout.items.get(g.pressed)?.node
       if (g.moved) {
         if (g.delta.x || g.delta.y) this.callbacks.move(g.ids, g.delta.x, g.delta.y)
       } else if (g.ids.size > 1) {
-        this.selectNodes(new Set([node.id]))
-      } else if (node.kind === 'Switch' || (node.kind === 'Input' && node.width === 1)) {
+        this.selectNodes(new Set([g.pressed]))
+      } else if (node?.kind === 'Switch' || (node?.kind === 'Input' && node.width === 1)) {
         this.callbacks.toggle(node.id)
       }
     } else if (g?.type === 'resize') {
@@ -893,8 +959,11 @@ export class CircuitCanvas {
     } else if (g?.type === 'marquee' && (g.box || onCanvas)) {
       this.selectedWire = null
       const ids = new Set(g.additive ? this.selection : [])
-      if (g.box)
+      if (g.box) {
         for (const { node } of this.layout.items.values()) if (inBox(node, g.box)) ids.add(node.id)
+        for (const [id, { bounds }] of this.annotations)
+          if (this.encloses(g.box, bounds)) ids.add(id)
+      }
       this.selectNodes(ids)
     } else if (g?.type === 'startWire' && this.draft && !same(screen, g.start) && onCanvas) {
       const pin = this.pinAt(pos)
@@ -916,7 +985,7 @@ export class CircuitCanvas {
     this.releaseGesture()
     if (g?.type === 'move' && g.moved) {
       for (const node of g.nodes) this.layout.placeNode(node)
-      this.rebuildLines(g.ids)
+      if (g.nodes.length) this.rebuildLines(new Set(g.nodes.map(node => node.id)))
     } else if (g?.type === 'resize') {
       const node = this.layout.doc.nodes.find(node => node.id === g.node.id)
       if (node) this.layout.placeNode(node)
@@ -934,16 +1003,17 @@ export class CircuitCanvas {
       e.preventDefault()
       const selected = this.selection.values().next().value
       const node = selected ? this.layout.items.get(selected)?.node : undefined
+      const annotation = selected ? this.annotations.get(selected)?.mark : undefined
       const line = this.selectedWire === null ? undefined : this.layout.lines.find(l => l.index === this.selectedWire)
       const path = line?.path
       const middle = path && path.length > 1 && {
         x: (path[0].x + path[1].x) / 2, y: (path[0].y + path[1].y) / 2,
       }
       const wire = line && middle ? { line, at: middle, segment: 0 } : undefined
-      const anchor = node || middle
+      const anchor = node ?? annotation?.start ?? middle
       this.openContextMenu(anchor
         ? { x: anchor.x * this.scale + this.origin.x, y: anchor.y * this.scale + this.origin.y }
-        : this.pointerScreen ?? { x: this.width / 2, y: this.height / 2 }, anchor ? { node, wire } : undefined)
+        : this.pointerScreen ?? { x: this.width / 2, y: this.height / 2 }, anchor ? { node, annotation, wire } : undefined)
       return
     }
     if (e.key === 'Shift' && this.draft && !this.shiftDown) {
@@ -977,7 +1047,7 @@ export class CircuitCanvas {
     })
   }
 
-  private openContextMenu(screen: Point, selected?: { node?: Component; wire?: Hit }) {
+  private openContextMenu(screen: Point, selected?: { node?: Component; annotation?: Annotation; wire?: Hit }) {
     if (!this.callbacks.contextMenu) return
     this.cancelActiveGestures()
     this.draft = null
@@ -987,10 +1057,11 @@ export class CircuitCanvas {
     const pin = selected ? null : this.pinAt(pos)
     const node = selected ? selected.node : pin ? this.layout.items.get(pin.node)?.node : this.nodeAt(pos)
     const hit = selected ? selected.wire : node ? null : this.wireAt(pos)
+    const item = node ?? (selected ? selected.annotation : !hit && this.annotationAt(pos))
     this.selectedWire = hit?.line.index ?? null
-    this.selectNodes(node ? (this.selection.has(node.id) ? this.selection : new Set([node.id])) : new Set())
+    this.selectNodes(item ? (this.selection.has(item.id) ? this.selection : new Set([item.id])) : new Set())
     let target: CanvasMenuTarget
-    if (node) {
+    if (item) {
       const probe = pin && this.placement('Probe', pos)
       target = { kind: 'components', addProbe: probe?.branch ? () => this.placeComponent(probe) : undefined }
     } else if (hit) {
@@ -1213,14 +1284,16 @@ export class CircuitCanvas {
     if (this.gesture?.type === 'resize') style = resizeCursor(this.gesture)
     else if (this.gesture?.type === 'pan' || (this.gesture?.type === 'move' && this.gesture.moved)) style = 'grabbing'
     else if (this.tool === 'pan' || this.space) style = 'grab'
+    else if (this.tool === 'text') style = 'text'
     else if (this.tool !== 'select' || this.draft || this.gesture?.type === 'marquee') style = 'crosshair'
     else if (this.pointer) {
       const handle = this.resizeHandleAt(this.pointer, this.hover)
       if (handle) style = resizeCursor(handle)
       else if (this.hover) style = 'crosshair'
       else {
-        const node = this.nodeAt(this.pointer)
-        if (node) style = this.selection.size > 1 && this.selection.has(node.id) ? 'grab' : 'pointer'
+        const item = this.nodeAt(this.pointer) ?? this.annotationAt(this.pointer)
+        if (item && (!annotationTool(item.kind) || !this.wireAt(this.pointer)))
+          style = this.selection.size > 1 && this.selection.has(item.id) ? 'grab' : 'pointer'
       }
     }
     this.canvas.style.cursor = style
@@ -1362,6 +1435,45 @@ export class CircuitCanvas {
     drawWire(this.ctx, path, this.values[line.source.node]?.[line.source.pin], true)
   }
 
+  private encloses(outer: Bounds, inner: Bounds) {
+    return inner.left >= outer.left && inner.top >= outer.top && inner.right <= outer.right && inner.bottom <= outer.bottom
+  }
+
+  private draggedShape(g: Extract<Gesture, { type: 'shape' }>, pos: Point) {
+    if (Math.hypot(pos.x - g.start.x, pos.y - g.start.y) * this.scale <= 4) return
+    const start = snapped(g.start), end = snapped(pos)
+    if (same(start, end) || (g.kind === 'rectangle' && (start.x === end.x || start.y === end.y))) return
+    return { id: '', kind: g.kind, start, end }
+  }
+
+  private drawAnnotations(pointer: Point | null) {
+    const g = this.gesture
+    if (!this.annotations.size && g?.type !== 'shape') return
+    const ctx = this.ctx
+    ctx.save()
+    ctx.translate(this.origin.x, this.origin.y)
+    ctx.scale(this.scale, this.scale)
+    for (const [id, { mark, bounds }] of this.annotations) {
+      const selected = g?.type === 'marquee' && g.box
+        ? this.encloses(g.box, bounds) || (g.additive && this.selection.has(id)) : this.visibleSelection.has(id)
+      const moving = g?.type === 'move' && g.moved && g.ids.has(id)
+      if (moving) {
+        ctx.save()
+        ctx.translate(g.delta.x, g.delta.y)
+      }
+      drawAnnotation(ctx, mark, bounds, selected, this.scale)
+      if (moving) ctx.restore()
+    }
+    if (g?.type === 'shape' && pointer) {
+      const shape = this.draggedShape(g, pointer)
+      if (shape) {
+        ctx.setLineDash([5 / this.scale, 4 / this.scale])
+        drawAnnotation(ctx, shape, lineBounds([shape.start, shape.end]), true, this.scale)
+      }
+    }
+    ctx.restore()
+  }
+
   render() {
     const w = this.canvas.clientWidth,
       h = this.canvas.clientHeight
@@ -1391,10 +1503,11 @@ export class CircuitCanvas {
       this.overview = this.makeOverview()
       this.viewDirty = false
       if (!this.gesture && pointer) {
-        this.hover = this.pinAt(pointer)
+        this.hover = annotationTool(this.tool) ? null : this.pinAt(pointer)
         this.cursor()
       }
     }
+    this.drawAnnotations(pointer)
     if (this.overview) this.drawOverview(this.overview)
     else this.drawSchematic()
     this.drawEditPreview(pointer)
@@ -1484,7 +1597,7 @@ export class CircuitCanvas {
       }
       const value = this.pinValue(source) ?? 'X'.repeat(source.width)
       this.drawWirePreview(path, value, tap)
-    } else if (pointer && this.tool !== 'pan' && this.tool !== 'select' && this.tool !== 'wire') {
+    } else if (pointer && !annotationTool(this.tool) && this.tool !== 'pan' && this.tool !== 'select' && this.tool !== 'wire') {
       const { node, branch } = this.placement(this.tool, pointer)
       ctx.save()
       ctx.globalAlpha = 0.52

@@ -56,6 +56,10 @@ export interface Point {
   y: number
 }
 
+export type Annotation =
+  | { id: string; kind: 'rectangle' | 'line'; start: Point; end: Point }
+  | { id: string; kind: 'text'; start: Point; text: string }
+
 export interface Endpoint {
   node: string
   pin: number
@@ -113,6 +117,7 @@ export interface CircuitDocument {
   name: string
   nodes: Component[]
   wires: Wire[]
+  annotations?: Annotation[]
   parts?: PartDefinition[]
 }
 

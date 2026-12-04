@@ -4,18 +4,20 @@ import { icon } from './icons'
 import { memoryDialog, openMemoryEditor } from './memory-editor'
 import { exampleDocument } from './examples'
 import {
-  canPlacePart, createWire, defaultComponentProperties, emptyCircuit, instantiatePart, kinds, moveComponents,
+  canPlacePart, createWire, defaultComponentProperties, emptyCircuit, instantiatePart, kinds, mapAnnotationPoints, moveComponents,
   normalizeValue, pinWidths, prepareDocument, prepareDocumentEdit, rebasePoint, removeComponents, removePartDefinition,
   replaceComponent, replacePartDefinition, replaceSheet,
   resizeComponent, rotateComponents, sameSheetPath, sameWireEndpoints, setGateLocation, sheetAt, sheetDefinitionPath,
   sheetInputIds, sheetInstancePath, sheetSignals, topology, visibleLoopNodes,
 } from './model'
-import type { Component, CircuitDocument, Endpoint, Kind, PartDefinition, Point, SheetPath } from './model'
+import type { Annotation, Component, CircuitDocument, Endpoint, Kind, PartDefinition, Point, SheetPath } from './model'
 import { nodesById } from './model/components'
+import { checkCoordinates } from './model/validation'
 import { Simulation, type Result, type RunOperation } from './simulation'
 
 import { DocumentCommands, type EditEffect } from './editor/commands'
 import { CircuitAutosave } from './editor/autosave'
+import { annotationTextHasDraft, closeAnnotationText, editAnnotationText } from './editor/annotation-text'
 import type { DraftRecord, ProjectInfo } from './editor/draft-store'
 import { bindProjectPicker } from './editor/project-picker'
 import { cartridgeDialog, openRomImporter } from './editor/cartridge'
@@ -51,10 +53,15 @@ let selected: ReadonlySet<string> = new Set()
 // their position in the command queue, even while a Worker reply is pending.
 let commandSelection = selected
 let selectionVersion = 0
-type ComponentCopy = { circuit: CircuitDocument; library?: SheetPath; origin: Point; lastPaste: Point }
-let clipboard: ComponentCopy | undefined
+type SelectionCopy = {
+  circuit: CircuitDocument
+  library?: { path: SheetPath; inactiveProjectId?: string }
+  origin: Point
+  lastPaste: Point
+}
+let clipboard: SelectionCopy | undefined
 let pendingCopy: Promise<boolean> | undefined
-let tool: 'select' | 'wire' | 'pan' | Kind | DeviceTool = 'select'
+let tool: 'select' | 'wire' | 'pan' | Annotation['kind'] | Kind | DeviceTool = 'select'
 let selectedPart: PartDefinition | undefined
 let displayedParts: PartDefinition[] | undefined
 let boardSources = initialCircuit.wireSources
@@ -172,15 +179,26 @@ function setSheet(next: CircuitDocument) {
   tabs.reconcile(board)
 }
 
+function sheetItemIds(sheet: CircuitDocument) {
+  const ids = new Set(sheet.nodes.map(node => node.id))
+  for (const item of sheet.annotations ?? []) ids.add(item.id)
+  return ids
+}
+
+function sheetHasItems() {
+  return doc.nodes.length > 0 || !!doc.annotations?.length
+}
+
 function enterSheet() {
   ++selectionVersion
   closeCanvasMenu()
   partFiles.cancel()
   newSubcircuit.close()
+  closeAnnotationText()
   if (memoryDialog.open) memoryDialog.close()
   if (cartridgeDialog.open) cartridgeDialog.close()
   doc = sheetAt(board, tabs.active.path)!
-  const present = new Set(doc.nodes.map(n => n.id))
+  const present = sheetItemIds(doc)
   selected = new Set([...tabs.active.selection].filter(id => present.has(id)))
   commandSelection = selected
   // Unmounting an inspector may commit a draft. Its controls still belong to the outgoing tab.
@@ -219,6 +237,10 @@ const inspector = new ComponentInspector({
   resize: setComponentSize,
   rename: renameComponent,
   editMemory,
+  editText(id) {
+    const item = doc.annotations?.find(annotation => annotation.id === id)
+    if (item?.kind === 'text') editCanvasText(item.start, id)
+  },
   openPart,
   savePart(id) {
     saveCircuit(inspector.captureEdits(), { path: displayedTab.path, id })
@@ -328,7 +350,7 @@ function travelHistory(direction: -1 | 1, drafts = inspector.captureEdits()) {
     if (sameSheetPath(target.path, tabs.active.path)) commandSelection = target.selection
     if ((effect === 'topology' || effect === 'layout') && (!sameSheet || version !== selectionVersion) && selected.size) {
       // History can remove nodes while a newer selection or a sibling instance is visible.
-      const present = new Set(doc.nodes.map(n => n.id))
+      const present = sheetItemIds(doc)
       if ([...selected].some(id => !present.has(id))) setSelection(new Set([...selected].filter(id => present.has(id))))
       if (!sameSheet) commandSelection = selected
     }
@@ -359,6 +381,8 @@ function availableLabel(base: string, labels: Set<string>, nextSuffix?: Map<stri
 const view = new CircuitCanvas(el<HTMLCanvasElement>('schematic'), {
   select: selectNodes,
   openPart,
+  drawShape: (kind, start, end) => addAnnotation({ id: newId(), kind, start, end }),
+  editText: editCanvasText,
   contextMenu: showCanvasActions,
   resize: setComponentSize,
   place(x, y, kind, tap) {
@@ -369,7 +393,7 @@ const view = new CircuitCanvas(el<HTMLCanvasElement>('schematic'), {
     const type = kind ?? (kinds.includes(tool as Kind) ? (tool as Kind) : undefined)
     if (!type) return
     const id = newId(), partId = selectedPart?.id
-    insertComponents(async () => {
+    insertItems(async () => {
       const part = type === 'Subcircuit' ? doc.parts?.find(p => p.id === partId) : undefined
       if (type === 'Subcircuit' && !part) throw Error('Choose a subcircuit from the current library.')
       const label = type === 'Tunnel' ? '' : availableLabel(part?.circuit.name ?? type, existingLabels())
@@ -400,7 +424,7 @@ const view = new CircuitCanvas(el<HTMLCanvasElement>('schematic'), {
     const moving = new Set(ids)
     void editSheet(() => {
       try {
-        if (doc.nodes.some(node => moving.has(node.id))) setSheet(moveComponents(doc, moving, dx, dy))
+        setSheet(moveComponents(doc, moving, dx, dy))
       } finally {
         view.setCircuit(doc, true)
       }
@@ -422,18 +446,18 @@ const view = new CircuitCanvas(el<HTMLCanvasElement>('schematic'), {
     const target = doc.wires[index]
     if (!target) return
     void editSheet(async () => {
-      // Paste or Undo may have selected components since the key was pressed.
+      // Paste or Undo may have changed the selection since the key was pressed.
       if (source === 'keyboard' && commandSelection.size) return deleteComponents(commandSelection)
       const wires = doc.wires.filter(wire => !sameWireEndpoints(wire, target))
       if (wires.length === doc.wires.length) return
       await loadTopology({ ...doc, wires })
       notice('')
-    }, 'topology')
+    }, () => source === 'keyboard' && commandSelection.size ? removalEffect(commandSelection) : 'topology')
   },
 })
 
 function placeRuntimePorts(device: DeviceTool, point: Point) {
-  insertComponents(async () => {
+  insertItems(async () => {
     const key = deviceInfo[device].binding
     if (doc.runtime?.[key]) throw Error('This device is already connected. Use Runtime I/O to change its signals.')
     const labels = existingLabels()
@@ -458,7 +482,7 @@ function chooseTool(next: typeof tool, part?: PartDefinition) {
     button.classList.toggle('active', active)
     button.setAttribute('aria-pressed', String(active))
   })
-  el('empty').hidden = !!doc.nodes.length || tool !== 'select'
+  el('empty').hidden = sheetHasItems() || tool !== 'select'
   if (isDeviceTool(next) || kinds.includes(next as Kind)) {
     if (isDeviceTool(next)) notice(deviceInfo[next].description + ' by clicking the grid.')
     else if (next === 'Tunnel') notice('Click a wire to attach a tunnel, or click the grid to place one.')
@@ -470,20 +494,26 @@ function chooseTool(next: typeof tool, part?: PartDefinition) {
     }
   } else if (next === 'wire') notice('Click a pin to wire it, or click a wire to branch.')
   else if (next === 'pan') notice('Drag the grid to pan.')
+  else if (next === 'rectangle') notice('Drag between opposite corners to draw a rectangle.')
+  else if (next === 'line') notice('Drag from the start of the line to its end.')
+  else if (next === 'text') notice('Click the grid to add text.')
   else notice('')
 }
 
-function selectNodes(ids: ReadonlySet<string>, allComponents = false) {
+function selectNodes(ids: ReadonlySet<string>, allItems = false) {
   const version = ++selectionVersion
   const generation = commands.generation
   const tab = tabs.active
-  const visibleNodes = doc.nodes
+  const visible = doc
   setSelection(ids)
   void commands.enqueue(() => {
     const source = sheetAt(generation.closed?.doc ?? board, tab.path)
-    const nodes = source?.nodes ?? []
-    const next = visibleNodes === nodes ? ids
-      : new Set(nodes.filter(node => allComponents || ids.has(node.id)).map(node => node.id))
+    let next = ids
+    if (!source) next = new Set()
+    else if (visible.nodes !== source.nodes || visible.annotations !== source.annotations) {
+      const present = sheetItemIds(source)
+      next = allItems ? present : new Set([...ids].filter(id => present.has(id)))
+    }
     tab.selection = next
     if (generation.closed || tab !== tabs.active) return
     commandSelection = next
@@ -498,7 +528,8 @@ function setSelection(ids: ReadonlySet<string>) {
   updateEditControls()
 }
 
-function insertComponents(create: () => Promise<ReadonlySet<string> | undefined>) {
+function insertItems(create: () => ReadonlySet<string> | undefined | Promise<ReadonlySet<string> | undefined>,
+  effect: EditEffect | (() => EditEffect) = 'topology') {
   const version = ++selectionVersion
   chooseTool('select')
   void editSheet(async () => {
@@ -508,7 +539,41 @@ function insertComponents(create: () => Promise<ReadonlySet<string> | undefined>
     } finally {
       if (version === selectionVersion) setSelection(commandSelection)
     }
-  }, 'topology')
+  }, effect)
+}
+
+function displayAnnotations() {
+  view.setCircuit(doc, true)
+  el('empty').hidden = sheetHasItems() || tool !== 'select'
+}
+
+function setAnnotations(annotations: Annotation[]) {
+  setSheet({ ...doc, annotations })
+  displayAnnotations()
+}
+
+function addAnnotation(annotation: Annotation) {
+  insertItems(() => {
+    checkCoordinates(annotation.start)
+    if (annotation.kind !== 'text') checkCoordinates(annotation.end)
+    setAnnotations([...doc.annotations ?? [], annotation])
+    return new Set([annotation.id])
+  }, 'layout')
+}
+
+function editCanvasText(start: Point, id?: string) {
+  void inCurrentSheet(() => {
+    const item = doc.annotations?.find(annotation => annotation.id === id)
+    if (id && item?.kind !== 'text') return
+    editAnnotationText(item?.kind === 'text' ? item.text : '', text => {
+      if (!id) return addAnnotation({ id: newId(), kind: 'text', start, text })
+      void editSheet(() => {
+        const current = doc.annotations?.find(annotation => annotation.id === id)
+        if (current?.kind !== 'text' || current.text === text) return
+        setAnnotations(doc.annotations!.map(annotation => annotation === current ? { ...current, text } : annotation))
+      })
+    })
+  })
 }
 
 function setComponentSize(id: string, percent: number, center?: Point) {
@@ -526,7 +591,8 @@ function setComponentSize(id: string, percent: number, center?: Point) {
 function renderProperties() {
   const node = selected.size === 1 ? doc.nodes.find(node => selected.has(node.id)) : undefined
   monitor.showSelected(unplaced ? undefined : node, wireSources)
-  inspector.render(node, selected.size)
+  const drawing = doc.annotations?.find(item => selected.has(item.id))
+  inspector.render(node, selected.size, drawing)
 }
 
 function renameComponent(node: Component, raw: string) {
@@ -721,7 +787,11 @@ async function installPreparedCircuit(
     }
     initialPlaceholder = !!project.placeholder
     commands.generation.closed = { projectId: autosave.projectId, doc: board, path: previousTab.path, selection: commandSelection }
-    if (clipboard) delete clipboard.library
+    if (clipboard?.library) {
+      // A concurrent save can fork the active project's storage ID. Capture it when leaving.
+      const sourceId = clipboard.library.inactiveProjectId ?? autosave.projectId
+      clipboard.library.inactiveProjectId = sourceId === project.id ? undefined : sourceId
+    }
     tabs.reset(checked, project.session?.sheets)
     if (fileControls.renameDialog.open) fileControls.renameDialog.close('cancel')
   } else tabs.reconcile(checked)
@@ -771,7 +841,7 @@ function displayDocument(preserveInteraction: boolean) {
   updateDeviceButtons()
   view.setCircuit(doc, preserveInteraction, wireSources, tabs.active.wire)
   view.setSelection(selected)
-  el('empty').hidden = !!doc.nodes.length || tool !== 'select'
+  el('empty').hidden = sheetHasItems() || tool !== 'select'
   el('project-title').textContent = board.name
   el('counts').textContent =
     doc.nodes.length +
@@ -785,8 +855,13 @@ function displayDocument(preserveInteraction: boolean) {
   renderProperties()
 }
 
+function removalEffect(ids: ReadonlySet<string>): EditEffect {
+  return doc.nodes.some(node => ids.has(node.id)) ? 'topology' : 'layout'
+}
+
 function removeNodes(ids?: ReadonlySet<string>) {
-  void editSheet(() => deleteComponents(ids ?? commandSelection), 'topology')
+  void editSheet(() => deleteComponents(ids ?? commandSelection),
+    () => removalEffect(ids ?? commandSelection))
 }
 
 function deleteComponents(removing: ReadonlySet<string>) {
@@ -796,12 +871,12 @@ function deleteComponents(removing: ReadonlySet<string>) {
 async function applyRemoval(next: CircuitDocument) {
   if (next === doc) return
   if (next.nodes === doc.nodes) {
+    const drawingsChanged = next.annotations !== doc.annotations
     setSheet(next)
-    displayDocument(true)
-    return
-  }
-  await loadTopology(next)
-  const present = new Set(next.nodes.map(node => node.id))
+    if (drawingsChanged) displayAnnotations()
+    else displayDocument(true)
+  } else await loadTopology(next)
+  const present = sheetItemIds(doc)
   commandSelection = new Set([...commandSelection].filter(id => present.has(id)))
   setSelection(new Set([...selected].filter(id => present.has(id))))
 }
@@ -910,7 +985,7 @@ const fileControls = bindFileControls(inspector, {
   name: () => board.name,
   hasUnsavedChanges: () => commands.pendingChanges > 0 || (board !== savedDocument && !autosave.isSaved(board))
     || [...sessions.values()].some(session => session.localOnly && session.document !== session.savedDocument)
-    || fastClock.hasDraft() || runtime.hasDraft() || newSubcircuit.hasDraft(),
+    || fastClock.hasDraft() || runtime.hasDraft() || newSubcircuit.hasDraft() || annotationTextHasDraft(),
   rename(name) {
     void commands.edit(() => {
       if (board.name === name) return
@@ -1126,7 +1201,7 @@ window.addEventListener('keydown', (event) => {
     } else if (key === 'v' && !event.shiftKey) {
       event.preventDefault()
       pasteSelection()
-    } else if (key === 'a' && !event.shiftKey && (doc.nodes.length || commands.pending)) {
+    } else if (key === 'a' && !event.shiftKey && (sheetHasItems() || commands.pending)) {
       event.preventDefault()
       selectAll()
     }
@@ -1176,18 +1251,32 @@ window.addEventListener('keydown', (event) => {
 
 function selectAll() {
   chooseTool('select')
-  selectNodes(new Set(doc.nodes.map(node => node.id)), true)
+  selectNodes(sheetItemIds(doc), true)
   view.focusForEditing()
+}
+
+function canRotate(ids: ReadonlySet<string>) {
+  return ids.size > 0 && !doc.annotations?.some(item => ids.has(item.id))
 }
 
 function rotateSelection(degrees: 90 | -90) {
   if (selected.size) chooseTool('select')
   void editSheet(() => {
-    if (!commandSelection.size) return
+    if (!canRotate(commandSelection)) return
     setSheet(rotateComponents(doc, commandSelection, degrees))
     view.setCircuit(doc, true)
     renderProperties()
   })
+}
+
+function clipboardPoints(nodes: Component[], annotations: Annotation[] | undefined): readonly Point[] {
+  if (!annotations?.length) return nodes
+  const points: Point[] = [...nodes]
+  for (const annotation of annotations) {
+    points.push(annotation.start)
+    if (annotation.kind !== 'text') points.push(annotation.end)
+  }
+  return points
 }
 
 function copySelection() {
@@ -1200,18 +1289,22 @@ function copySelection() {
     const ids = generation.closed || tabs.active !== tab ? tab.selection : commandSelection
     if (!ids.size) return
     const nodes = source.nodes.filter(n => ids.has(n.id))
-    if (nodes.length !== ids.size) return
+    const annotations = source.annotations?.filter(item => ids.has(item.id))
+    if (nodes.length + (annotations?.length ?? 0) !== ids.size) return
     const wires = source.wires.filter(w => ids.has(w.from.node) && ids.has(w.to.node))
-    const origin = { x: nodes[0].x, y: nodes[0].y }
-    for (const n of nodes) {
-      origin.x = Math.min(origin.x, n.x)
-      origin.y = Math.min(origin.y, n.y)
+    const points = clipboardPoints(nodes, annotations)
+    const origin = { x: points[0].x, y: points[0].y }
+    for (const point of points) {
+      origin.x = Math.min(origin.x, point.x)
+      origin.y = Math.min(origin.y, point.y)
     }
     const usedParts = new Set(nodes.map(n => n.partId))
     const parts = source.parts?.filter(p => usedParts.has(p.id))
-    clipboard = { circuit: { version: 1, name: source.name, nodes, wires, parts }, origin, lastPaste: origin,
-      library: parts?.length && !generation.closed ? sheetDefinitionPath(root, tab.path) : undefined }
-    notice(nodes.length === 1 ? 'Component copied.' : nodes.length + ' components copied.')
+    const path = parts?.length ? sheetDefinitionPath(root, tab.path) : undefined
+    clipboard = { circuit: { version: 1, name: source.name, nodes, wires, parts, annotations }, origin, lastPaste: origin,
+      library: path ? { path, inactiveProjectId: generation.closed?.projectId } : undefined }
+    notice(annotations?.length ? (ids.size === 1 ? 'Drawing copied.' : ids.size + ' items copied.') :
+      nodes.length === 1 ? 'Component copied.' : nodes.length + ' components copied.')
   })
   pendingCopy = request
   void request.then(() => { if (pendingCopy === request) pendingCopy = undefined })
@@ -1219,14 +1312,16 @@ function copySelection() {
 
 function pasteSelection(at?: Point) {
   if (!pendingCopy && !clipboard) return
-  insertComponents(async () => {
+  insertItems(async () => {
     const contents = clipboard
     if (!contents) return
-    const library = sheetDefinitionPath(board, tabs.active.path)
-    const source = contents.library && library && sameSheetPath(contents.library, library)
+    const library = contents.library
+    const sameProject = library && (library.inactiveProjectId === undefined || library.inactiveProjectId === autosave.projectId)
+    const destination = sameProject && sheetDefinitionPath(board, tabs.active.path)
+    const source = destination && sameSheetPath(library.path, destination)
       ? refreshCopiedParts(contents.circuit, doc) : contents.circuit
     const copies = new Map(source.nodes.map(node => [node.id, newId()]))
-    const target = at ?? view.keyboardPasteAnchor(source.nodes, source.wires, contents.origin, contents.lastPaste)
+    const target = at ?? view.keyboardPasteAnchor(clipboardPoints(source.nodes, source.annotations), source.wires, contents.origin, contents.lastPaste)
     const labels = existingLabels()
     const nextSuffix = new Map<string, number>()
     const place = (point: Point) => rebasePoint(point, contents.origin, target)
@@ -1238,18 +1333,23 @@ function pasteSelection(at?: Point) {
       from: { ...w.from, node: copies.get(w.from.node)! }, to: { ...w.to, node: copies.get(w.to.node)! },
       points: w.points.map(place),
     }))
-    const shared = importCopiedParts(doc, nodes, source.parts ?? [])
-    await loadTopology({ ...shared.doc, nodes: [...doc.nodes, ...shared.nodes], wires: [...doc.wires, ...wires] })
+    const annotations = source.annotations?.map(item => ({ ...mapAnnotationPoints(item, place), id: newId() })) ?? []
+    if (nodes.length) {
+      const shared = importCopiedParts(doc, nodes, source.parts ?? [])
+      const withDrawings = annotations.length ? { ...shared.doc, annotations: [...shared.doc.annotations ?? [], ...annotations] } : shared.doc
+      await loadTopology({ ...withDrawings,
+        nodes: [...doc.nodes, ...shared.nodes], wires: [...doc.wires, ...wires] })
+    } else setAnnotations([...doc.annotations ?? [], ...annotations])
     contents.lastPaste = target
-    return new Set(copies.values())
-  })
+    return new Set([...copies.values(), ...annotations.map(item => item.id)])
+  }, () => clipboard?.circuit.nodes.length ? 'topology' : 'layout')
 }
 
 const modKey = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl+'
 function updateEditControls() {
   el<HTMLButtonElement>('undo').disabled = !canUndo()
   el<HTMLButtonElement>('redo').disabled = !commands.canRedo
-  el<HTMLButtonElement>('rotate').disabled = !selected.size
+  el<HTMLButtonElement>('rotate').disabled = !canRotate(selected)
   for (const action of ['Undo', 'Redo']) {
     const entry = el('canvas-menu').querySelector<HTMLButtonElement>(`[aria-label="${action}"]`)
     if (entry) entry.disabled = action === 'Undo' ? !canUndo() : !commands.canRedo
@@ -1261,8 +1361,8 @@ function showCanvasActions(client: Point, target: CanvasMenuTarget) {
   const actions: MenuAction[] = []
   if (target.kind === 'components') {
     actions.push(
-      { label: 'Rotate clockwise', icon: 'rotate', shortcut: 'R', run: () => rotateSelection(90) },
-      { label: 'Rotate counterclockwise', icon: 'rotateBack', shortcut: 'Shift+R', run: () => rotateSelection(-90) },
+      { label: 'Rotate clockwise', icon: 'rotate', shortcut: 'R', run: () => rotateSelection(90), disabled: !canRotate(selected) },
+      { label: 'Rotate counterclockwise', icon: 'rotateBack', shortcut: 'Shift+R', run: () => rotateSelection(-90), disabled: !canRotate(selected) },
       { label: 'Copy', icon: 'copy', shortcut: modKey + 'C', run: copySelection },
       { label: 'Delete', icon: 'trash', shortcut: 'Del', run: () => removeNodes(selected) },
     )
@@ -1273,8 +1373,8 @@ function showCanvasActions(client: Point, target: CanvasMenuTarget) {
   } else {
     actions.push({ label: 'Paste', icon: 'paste', shortcut: modKey + 'V', run: () => pasteSelection(target.point), disabled: !pendingCopy && !clipboard },
       { label: 'Place input', icon: 'Input', run: target.placeInput },
-      { label: 'Select all', icon: 'select', shortcut: modKey + 'A', run: selectAll, disabled: !doc.nodes.length },
-      { label: 'Fit circuit', icon: 'fit', shortcut: 'F', run: () => view.fit(), disabled: !doc.nodes.length })
+      { label: 'Select all', icon: 'select', shortcut: modKey + 'A', run: selectAll, disabled: !sheetHasItems() },
+      { label: 'Fit circuit', icon: 'fit', shortcut: 'F', run: () => view.fit(), disabled: !sheetHasItems() })
   }
   openCanvasMenu(client, [actions, [
     { label: 'Undo', icon: 'undo', shortcut: modKey + 'Z', run: undoEdit, disabled: !canUndo() },
@@ -1291,6 +1391,6 @@ updateEditControls()
 refreshPalette()
 playback.render()
 displayDocument(false)
-if (doc.nodes.length) view.fit()
+if (sheetHasItems()) view.fit()
 const initialLoad = commands.enqueue(() => installPreparedCircuit(initialCircuit, 'initial'))
 document.querySelectorAll<HTMLElement>('body > [inert]').forEach(surface => { surface.inert = false })

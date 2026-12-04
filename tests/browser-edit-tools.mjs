@@ -4,7 +4,7 @@ import { workbench } from './workbench.mjs';
 import latch from '../examples/d-latch.logic.json' with { type: 'json' };
 
 await withBrowser(async (page, _version, origin) => {
-  const { canvas, click, save, uploadCircuit } = workbench(page);
+  const { canvas, click, save, uploadCircuit, switchProject } = workbench(page);
   await page.setViewportSize({ width: 1600, height: 960 });
   page.setDefaultTimeout(5000);
   await page.goto(origin);
@@ -40,6 +40,16 @@ await withBrowser(async (page, _version, origin) => {
     await page.locator('#toast').getByText('Subcircuit definition updated.').waitFor();
   }
   await updateAdapter([...source.nodes].reverse());
+  // Visiting another project with the same part ID must preserve the source library link.
+  const otherSource = { ...source, annotations: [{ id: 'note', kind: 'text', start: { x: 48, y: 72 }, text: 'Other board' }] };
+  await open({ ...owner, name: 'Receiver', parts: [{ id: 'adapter', circuit: otherSource }] });
+  await canvas.focus();
+  await page.keyboard.press(mod + '+v');
+  await counts('4 components · 2 wires');
+  const foreign = await save();
+  assert.notEqual(foreign.nodes.at(-1).partId, unit.partId);
+  assert.deepEqual(foreign.parts.find(p => p.id === foreign.nodes.at(-1).partId).circuit, source);
+  await switchProject(owner.name);
   await canvas.focus();
   await page.keyboard.press(mod + '+v');
   await counts('4 components · 2 wires');

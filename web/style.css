@@ -665,9 +665,6 @@ kbd {
   margin: 3px 5px;
   border-top: 1px solid var(--line);
 }
-@media (max-width: 380px) {
-  .canvas-top .tool { width: 28px; }
-}
 .canvas-top > .tool {
   height: 38px;
   width: 38px;
@@ -982,7 +979,7 @@ dialog input,
 #edit-memory, .import-rom {
   margin-top: 10px;
 }
-#memory-dialog, #cartridge-dialog {
+#memory-dialog, #cartridge-dialog, #annotation-text-dialog {
   width: min(440px, 92vw);
   max-height: 90dvh;
 }
@@ -994,13 +991,17 @@ dialog input,
   font-size: 12px;
   color: var(--muted);
 }
-#memory-words {
+#memory-words, #annotation-text {
   width: 100%;
   padding: 8px;
   border: 1px solid #cfd9ce;
   border-radius: 4px;
   font: 13px/1.5 var(--mono);
   resize: vertical;
+}
+#annotation-text {
+  color: var(--ink);
+  font: 14px/1.5 Geist, system-ui, sans-serif;
 }
 #memory-dialog [role='alert'], #cartridge-error {
   margin-top: 6px;
@@ -1344,6 +1345,21 @@ dialog h2 {
     right: 12px;
   }
 }
+@media (max-width: 436px) {
+  .canvas-top {
+    display: grid;
+    grid-template-columns: auto auto auto minmax(0, 1fr);
+    gap: 4px 6px;
+  }
+  .annotation-tools {
+    grid-column: 2;
+    grid-row: 2;
+  }
+  #show-inspector {
+    grid-column: 4;
+    grid-row: 1;
+  }
+}
 @media (max-width: 410px) {
   .brand span {
     position: absolute;
@@ -1354,6 +1370,7 @@ dialog h2 {
   }
 }
 @media (max-width: 380px) {
+  .canvas-top .tool { width: 28px; }
   .examples-btn > i:first-child,
   .control-divider {
     display: none;

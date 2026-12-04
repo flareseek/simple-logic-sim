@@ -361,6 +361,8 @@ await withBrowser(async (page, _version, origin) => {
     window.events = []
     window.view = new CircuitCanvas(document.querySelector('canvas'), {
       openPart: id => events.push({ action: 'open part', id }),
+      drawShape: (kind, start, end) => events.push({ action: 'draw shape', kind, start, end }),
+      editText: (start, id) => events.push({ action: 'edit text', start, id }),
       select: (ids) => {
         view.setSelection(ids)
         events.push({ action: 'select', ids: [...ids] })
@@ -389,6 +391,97 @@ await withBrowser(async (page, _version, origin) => {
   const pointOf = pin => [pin.x, pin.y]
   const click = (x, y) => page.mouse.click(x, y)
   const latest = (type) => page.evaluate((type) => events.filter((e) => e.action === type).at(-1), type)
+
+  await page.evaluate(() => {
+    window.markup = [
+      { id: 'frame', kind: 'rectangle', start: { x: 96, y: 72 }, end: { x: 552, y: 216 } },
+      { id: 'diagonal', kind: 'line', start: { x: 360, y: 360 }, end: { x: 480, y: 240 } },
+      { id: 'note', kind: 'text', start: { x: 540, y: 300 }, text: 'Status\nlines' },
+    ]
+    view.setCircuit({ ...doc, annotations: markup })
+  })
+  await click(300, 72)
+  assert.deepEqual((await latest('select')).ids, ['frame'], 'clicking a rectangle border selects it')
+  await click(300, 84)
+  assert.deepEqual((await latest('select')).ids, [], 'the interior of a rectangle remains available for marquee selection')
+  await click(420, 300)
+  assert.deepEqual((await latest('select')).ids, ['diagonal'])
+  await page.keyboard.press('Shift+F10')
+  assert.equal((await latest('menu')).target, 'components', 'keyboard actions apply to the selected drawing')
+  await click(418, 270)
+  assert.deepEqual((await latest('select')).ids, [], 'a diagonal only hits near its stroke')
+  await page.mouse.dblclick(548, 323)
+  assert.deepEqual(await latest('edit text'), { action: 'edit text', start: { x: 540, y: 300 }, id: 'note' })
+  await page.keyboard.down('Shift')
+  await click(432, 132)
+  await page.keyboard.up('Shift')
+  await page.mouse.move(548, 323)
+  await page.mouse.down()
+  await page.mouse.move(573, 348)
+  await page.mouse.up()
+  assert.deepEqual(await latest('move'), { action: 'move', ids: ['note', 'u'], dx: 24, dy: 24 })
+  await page.mouse.move(348, 228)
+  await page.mouse.down()
+  await page.mouse.move(624, 372)
+  await page.mouse.up()
+  assert.deepEqual((await latest('select')).ids, ['v', 'diagonal', 'note'], 'a marquee also selects enclosed drawings')
+  await page.evaluate(() => view.setTool('line'))
+  await page.mouse.move(120, 132)
+  await page.mouse.down()
+  await page.mouse.move(204, 181)
+  await page.mouse.up()
+  assert.deepEqual(await latest('draw shape'),
+    { action: 'draw shape', kind: 'line', start: { x: 120, y: 132 }, end: { x: 204, y: 180 } })
+  await page.evaluate(() => view.setTool('rectangle'))
+  await click(120, 132)
+  await page.mouse.move(120, 132)
+  await page.mouse.down()
+  await page.mouse.move(240, 216)
+  await page.keyboard.press('Escape')
+  await page.mouse.up()
+  assert.equal(await page.evaluate(() => events.filter(e => e.action === 'draw shape').length), 1,
+    'a click or cancelled drag creates no shape')
+  await page.evaluate(() => {
+    view.setTool('select')
+    view.setCircuit({ ...doc, nodes: [], wires: [], annotations: markup })
+    view.fit()
+  })
+  const annotationFit = await page.evaluate(() => view.getViewport())
+  assert(annotationFit.scale > 1 && annotationFit.origin.x !== 0, 'Fit centers an annotation-only sheet')
+  await page.evaluate(() => {
+    const line = { id: 'guide', kind: 'line', start: { x: 120, y: 120 }, end: { x: 552, y: 120 } }
+    const frame = { id: 'box', kind: 'rectangle', start: { x: 120, y: 132 }, end: { x: 552, y: 240 } }
+    view.setCircuit({ ...doc, nodes: [], wires: [], annotations: [line, frame] })
+    view.restoreViewport({ scale: 0.25, origin: { x: 0, y: 0 } })
+  })
+  await click(60, 30)
+  assert.deepEqual((await latest('select')).ids, ['guide'], 'clicking a visible line picks it beside a nearby rectangle')
+  await click(60, 33)
+  assert.deepEqual((await latest('select')).ids, ['box'], 'the adjacent rectangle border still selects the rectangle')
+  const lastLetter = await page.evaluate(async () => {
+    // Give the delayed font distinct metrics on every platform.
+    const font = new FontFace('Geist', 'url(/node_modules/@fontsource/geist/files/geist-latin-400-normal.woff2)',
+      { sizeAdjust: '150%' })
+    document.fonts.add(font)
+    const note = { id: 'late-font', kind: 'text', start: { x: 48, y: 72 }, text: 'w'.repeat(36) }
+    view.restoreViewport({ scale: 1, origin: { x: 0, y: 0 } })
+    view.setCircuit({ ...doc, nodes: [], wires: [], annotations: [note] })
+    await font.load()
+    await document.fonts.ready
+    view.ctx.save()
+    view.ctx.font = '16px Geist'
+    const x = note.start.x + view.ctx.measureText(note.text).width - 5
+    view.ctx.restore()
+    return x
+  })
+  await page.mouse.dblclick(lastLetter, 84)
+  assert.equal((await latest('edit text')).id, 'late-font', 'the last letters of a note remain editable after its font loads')
+  await page.evaluate(() => {
+    document.fonts.clear()
+    view.restoreViewport({ scale: 1, origin: { x: 0, y: 0 } })
+    view.setCircuit(doc)
+    events.length = 0
+  })
 
   const partPin = await page.evaluate(async () => {
     const { instantiatePart } = await import('/web/model/subcircuits.ts')
@@ -886,6 +979,19 @@ await withBrowser(async (page, _version, origin) => {
   await contact('touchStart', ...await screenPoint(v.x, v.y))
   await contact('touchEnd')
   assert.deepEqual((await latest('select')).ids, ['v'], 'a single touch still selects the component')
+  await page.evaluate(() => {
+    view.setCircuit({ ...doc, annotations: markup })
+    view.restoreViewport({ scale: 1, origin: { x: 0, y: 0 } })
+  })
+  await contact('touchStart', 420, 300)
+  await contact('touchEnd')
+  assert.deepEqual((await latest('select')).ids, ['diagonal'], 'touch follows the diagonal through its center')
+  await page.evaluate(() => view.setTool('rectangle'))
+  await contact('touchStart', 372, 240)
+  await contact('touchMove', 240, 180)
+  await contact('touchEnd')
+  assert.deepEqual(await latest('draw shape'),
+    { action: 'draw shape', kind: 'rectangle', start: { x: 372, y: 240 }, end: { x: 240, y: 180 } })
   await page.evaluate(() => { view.setCircuit({ version: 1, name: '', nodes: [], wires: [] }); view.fit() })
   await touch.send('Emulation.setTouchEmulationEnabled', { enabled: false })
   await touch.detach()
@@ -1692,6 +1798,18 @@ await withBrowser(async (page, _version, origin) => {
   })
   assert.deepEqual(overviewColors, [[112, 229, 107, 255], [36, 53, 45, 255], [197, 139, 67, 255]],
     'a fitted large circuit displays live LED values down to a single screen pixel')
+
+  const overviewAnnotation = await page.evaluate(() => {
+    const doc = view.layout.doc
+    const pixel = () => [...view.ctx.getImageData(400, 150, 1, 1).data]
+    const before = pixel()
+    const line = { id: 'guide', kind: 'line', start: view.world({ x: 350, y: 150.5 }), end: view.world({ x: 450, y: 150.5 }) }
+    view.setCircuit({ ...doc, annotations: [line] }, true)
+    const after = pixel()
+    view.setCircuit(doc, true)
+    return { before, after }
+  })
+  assert.notDeepEqual(overviewAnnotation.after, overviewAnnotation.before, 'annotations show over the grid in overview')
 
   const overviewPicks = await page.evaluate(() => {
     const original = view.layout.doc, viewport = view.getViewport()
