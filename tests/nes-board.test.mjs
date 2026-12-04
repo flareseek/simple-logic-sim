@@ -11,6 +11,7 @@ import { compileNetlist } from '../web/compiled/netlist.ts'
 import { readRomImage } from '../web/model/cartridge.ts'
 import { checkWorkshopBoard, workshopRom } from '../scripts/nes/workshop.mjs'
 import { prepareDocument } from '../web/model/document.ts'
+import { replacePartDefinition } from '../web/model/subcircuits.ts'
 import { partPorts } from '../web/model/components.ts'
 import { terminalKey } from '../web/model/wiring.ts'
 
@@ -170,9 +171,37 @@ test('the video checkpoint runs the diagnostic before the APU exists', () => {
   assert.throws(() => checkWorkshopBoard(board), /Speaker/)
 })
 
-test('the saved first-program board writes its ROM operand through the bus into RAM', () => {
+// The memory bus at the end of the first lab has no controller, DMA or APU pins.
+function firstMemoryBus() {
+  const b = new Sheet('My memory bus')
+  const clk = b.input('clk', 1), tick = b.input('cpuTick', 1)
+  const address = b.input('cpuAddr', 16), data = b.input('dataIn', 8), write = b.input('write', 1)
+  const ppu = b.input('ppuData', 8), prg = b.input('prgData', 8)
+  const busy = b.constant(1, 0)
+  const access = b.gate('AND', tick, b.gate('NOT', busy))
+  const reading = b.gate('AND', access, b.gate('NOT', write)), writing = b.gate('AND', access, write)
+  const region = b.slice(address, 13, 3)
+  const ramSelect = b.eq(region, b.constant(3, 0)), ppuSelect = b.eq(region, b.constant(3, 1))
+  const ram = b.node('work-ram', 'RAM', 8, { addressBits: 11 })
+  b.wire(b.slice(address, 0, 11), ram)
+  b.wire(data, ram, 1)
+  b.wire(clk, ram, 2)
+  b.wire(b.gate('AND', writing, ramSelect), ram, 3)
+  const low = b.mux(ramSelect, b.mux(ppuSelect, b.constant(8, 0), ppu), ram)
+  b.output('cpuData', b.mux(b.slice(address, 15), low, prg))
+  b.output('stall', b.gate('NOT', access))
+  b.output('ppuReg', b.slice(address, 0, 3))
+  b.output('ppuRead', b.gate('AND', ppuSelect, reading))
+  b.output('ppuWrite', b.gate('AND', ppuSelect, writing))
+  b.output('prgAddr', b.slice(address, 0, 15))
+  b.output('cpuAccess', access)
+  return b.doc
+}
+
+test('the saved first program writes RAM before and after the pad and DMA are added', () => {
   const b = new Sheet('My first program')
-  const bus = instance(b, 'my-bus', busCircuit())
+  const memoryBus = firstMemoryBus()
+  const bus = instance(b, 'my-bus', memoryBus)
   const cpuSource = cpuLabCircuit('minimal')
   b.doc.parts.push({ id: 'my-cpu-part', circuit: cpuSource })
   const cpu = b.node('my-cpu', 'Subcircuit', 1, { partId: 'my-cpu-part' })
@@ -191,7 +220,8 @@ test('the saved first-program board writes its ROM operand through the bus into 
   bus.input('cpuAddr', b.mux(inspect, b.pin(cpu, 0, 16), b.constant(16, 0x10)))
   bus.input('dataIn', b.pin(cpu, 1, 8))
   bus.input('write', b.pin(cpu, 2, 1))
-  for (const pin of ['buttons', 'ppuData', 'apuStatus']) bus.input(pin, b.constant(8, 0))
+  const zero = b.constant(8, 0)
+  bus.input('ppuData', zero)
   b.wire(bus.output('prgAddr'), prg)
   bus.input('prgData', prg)
   b.wire(read, b.node('my-probe', 'Probe', 8, { label: 'bus.cpuData' }))
@@ -205,8 +235,14 @@ test('the saved first-program board writes its ROM operand through the bus into 
     tap.from = { node: cpu.node, pin }
   }
   assert.equal(checkWorkshopBoard(b.doc, 'ram').ram, 0x2a)
-  const ram = b.doc.parts[0].circuit
-  ram.wires.find(w => w.to.node === 'work-ram' && w.to.pin === 3).from = { node: 'constant-1-0', pin: 0 }
+  // Update all instances keeps existing wires when the full bus adds public pins.
+  const fullBus = busCircuit()
+  b.doc = replacePartDefinition(b.doc, memoryBus.name, fullBus)
+  const inputs = fullBus.nodes.filter(n => n.kind === 'Input')
+  for (const name of ['buttons', 'apuStatus'])
+    b.wire(zero, { node: 'my-bus' }, inputs.findIndex(n => n.label === name))
+  assert.equal(checkWorkshopBoard(b.doc, 'ram').ram, 0x2a)
+  fullBus.wires.find(w => w.to.node === 'work-ram' && w.to.pin === 3).from = { node: 'constant-1-0', pin: 0 }
   assert.throws(() => checkWorkshopBoard(b.doc, 'ram'), /RAM.*\$0010/)
 })
 

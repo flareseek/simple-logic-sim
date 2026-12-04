@@ -50,12 +50,17 @@ function checkPPU(source) {
   assert.equal(read(0), 16, 'the final DMA write to OAMDATA drives the PPU I/O bus')
   write(3, 0xfe); assert.equal(read(4), 0x20, 'unused OAM attribute bits read as zero after DMA')
   assert.equal(read(5), 0x20, 'the OAM byte remains on the I/O bus')
-  // Sprite zero overlaps tile zero at (16, 1). Blue backdrop, white BG, red sprite.
+  // Each opaque tile spans eight pixels. Neighbors overlap by two pixels
+  // and use different palettes so either missing slots or reversed priority show up.
+  const spriteStarts = [16, 22, 28, 34, 40, 46, 52, 58]
   write(3, 0)
-  for (const byte of [0, 0, 0, 16]) write(4, byte)
+  for (const [slot, left] of spriteStarts.entries()) {
+    for (const byte of [0, 0, slot % 2, left]) write(4, byte)
+  }
   address(0x2000); write(7, 0)
   address(0x3f01); write(7, 0x30)
   address(0x3f11); write(7, 0x16)
+  address(0x3f15); write(7, 0x21)
   write(0, 0); write(5, 0); write(5, 0)
   address(0x2000); write(1, 0x1e)
   let dots = 0
@@ -66,9 +71,13 @@ function checkPPU(source) {
     assert.ok(distance >= 0, 'checkpoints advance in raster order')
     cycle(distance)
   }
+  const spriteColors = [0xc72e00, 0x53aeff]
   seek(3, 15)
-  for (let x = 15; x <= 24; x++) {
-    assert.equal(value('rgb'), x >= 16 && x < 24 ? 0xc72e00 : 0xffffff, 'sprite extent at column ' + x)
+  for (let x = 15; x <= 66; x++) {
+    const first = spriteStarts.findIndex(left => x >= left && x < left + 8)
+    const expected = first < 0 ? 0xffffff : spriteColors[first % 2]
+    const source = first < 0 ? 'background' : 'OAM slot ' + first
+    assert.equal(value('rgb'), expected, source + ' should be visible on line 3 at x=' + x)
     cycle()
   }
   assert.equal(value('pixel'), 1, 'visible pixel strobe at low clock')
@@ -111,7 +120,7 @@ function checkPPU(source) {
     cycle()
   }
   bench.close()
-  console.log('PPU gate circuit verified mirrored and buffered VRAM, OAM DMA, sprite pixels, sprite-zero hit, vblank NMI, and fine scrolling across nametables.')
+  console.log('PPU gate circuit verified mirrored and buffered VRAM, OAM DMA, all eight sprite slots and their overlap priority, sprite-zero hit, vblank NMI, and fine scrolling across nametables.')
 }
 
 function checkTiming(source) {

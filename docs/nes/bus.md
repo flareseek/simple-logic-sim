@@ -1,10 +1,10 @@
 # CPU 버스 만들기
 
-마리오가 패드의 오른쪽 버튼을 읽을 때도, 스프라이트 256바이트를 PPU로 보낼 때도 CPU는 메모리 주소를 사용한다. 주소를 보고 어떤 부품이 응답해야 하는지 결정하는 회로가 **CPU memory map**이다. 이 장에서는 숫자 하나를 RAM에 써 본 뒤 같은 배선으로 패드와 DMA를 연결한다.
+마리오가 패드의 오른쪽 버튼을 읽을 때도, 스프라이트 256바이트를 PPU로 보낼 때도 CPU는 메모리 주소를 사용한다. 주소를 보고 어떤 부품이 응답해야 하는지 결정하는 회로가 **CPU memory map**이다. 먼저 2절에서 RAM에 한 바이트를 쓰고 PRG ROM을 읽을 버스를 만든다. 이 버스로 첫 프로그램을 실행한 뒤 3~5절에서 패드와 DMA를 연결한다.
 
 ## 1. 네 실습판 준비하기
 
-시작 안내서에서 분주기를 완성했다면 **New**로 빈 보드를 열고 바로 2절로 간다. 배선을 대조할 독립 실습판은 아래 명령으로 만들 수 있다.
+분주기를 완성했다면 [2절](#2-주소에-따라-읽을-부품-고르기)부터 시작한다. 완성 부품과 배선을 대조하려면 아래 명령으로 독립 실습판을 만든다.
 
 ```sh
 mkdir -p /tmp/nes-lab
@@ -14,13 +14,21 @@ node scripts/nes/build.mjs pad /tmp/nes-lab/pad.logic.json
 node scripts/nes/build.mjs dma /tmp/nes-lab/dma.logic.json
 ```
 
-1. **Open**으로 `timing.logic.json`을 연다. 단독 실습판에서는 `clk` 자리에 **Clock**이 있고 초기값은 0이다. **Step**을 한 번 누르면 상승 에지, 다시 한 번 누르면 하강 에지가 된다. 아래에서 **한 사이클**은 Step 두 번이다.
+1. **Open**으로 `timing.logic.json`을 연다. 생성한 단독 실습판에서는 `clk` 자리에 **Clock**이 있고 초기값은 0이다. **Step**을 한 번 누르면 상승 에지, 다시 한 번 누르면 하강 에지가 된다.
 2. 2비트 Register `phase`가 한 사이클마다 `00 → 01 → 10 → 00`으로 바뀌는지 본다. `phase = 10`일 때만 `cpuTick = 1`이다. 다음 상승 에지에서 CPU가 이 1을 샘플하고, 분주기는 동시에 `phase`를 0으로 되돌린다. 분주기를 손으로 배선하는 순서는 시작 안내서 2절에 있다. [첫 세 사이클 만들기](README.md#2-빈-작업대에서-첫-세-사이클-만들기)
-3. 버스·패드·DMA를 직접 만들 때는 처음부터 **1비트 Input**을 놓고 이름을 `clk`로 한다. 이 부품 파일에서 **한 사이클**은 **Select** 모드로 clk를 두 번 클릭해 `0 → 1 → 0`으로 만드는 것이다. 이렇게 두면 같은 파일을 부모 보드에 바로 가져올 수 있다. 1비트 입력은 클릭으로, 여러 비트 입력은 Inspector의 값에 `0x0200`처럼 입력해 바꾼다. 신호 목록에서 같은 이름의 출력을 읽는다.
 
 ## 2. 주소에 따라 읽을 부품 고르기
 
-직접 조립할 보드에는 [5절의 버스 입출력표](#5-내-버스-시트-완성하기)대로 핀을 놓는다. 먼저 RAM·PPU·PRG를 선택하는 부분을 만들고, 패드와 DMA를 완성한 뒤 같은 보드로 돌아온다. 주소 버스는 16비트, 데이터 버스는 8비트다. 편지의 주소로 받는 사람을 찾는 것처럼 CPU도 같은 8비트 데이터 핀을 쓰면서 매번 주소로 상대 부품을 고른다.
+**New**로 빈 최상위 보드를 열고 아래 핀을 놓는다. 괄호는 각 핀의 비트 수다. CPU는 16비트 주소로 상대 부품을 고르고 8비트 데이터 선으로 한 바이트를 주고받는다.
+
+| 방향 | 지금 만들 핀 |
+| --- | --- |
+| Input | `clk(1), cpuTick(1), cpuAddr(16), dataIn(8), write(1), ppuData(8), prgData(8)` |
+| Output | `cpuData(8), stall(1), ppuReg(3), ppuRead(1), ppuWrite(1), prgAddr(15), cpuAccess(1)` |
+
+**여기서 한 사이클**은 **Select**(V)로 1비트 Input `clk`를 두 번 클릭해 `0 → 1 → 0`으로 만드는 것이다. 부모 보드에 이 버스를 꽂으면 부모의 Clock이 이 입력을 구동한다. 지금은 입력 하나씩 직접 클릭하고, 여러 비트인 값은 Inspector에 `0x0200`처럼 입력한다. 하위 시트로 시작했다면 부모에서 부품을 배치하고 **Save part source**로 꺼낸 파일을 **Open**해 단독으로 시험한다.
+
+첫 프로그램은 아래 표의 작업 RAM과 카트리지 PRG ROM을 사용한다. PPU 레지스터 주소까지 먼저 구분해 놓고, `$4000`번대 장치는 3~5절에서 추가한다.
 
 | CPU 주소와 동작 | 선택할 장치 | 실제 부품에 전달할 값 |
 |---|---|---|
@@ -32,7 +40,7 @@ node scripts/nes/build.mjs dma /tmp/nes-lab/dma.logic.json
 | `$4016` 읽기 또는 쓰기 | 컨트롤러 1 | 읽을 때 bit 0에 버튼, 쓸 때 bit 0에 strobe |
 | `$8000–$FFFF` | 카트리지 PRG ROM | `prgAddr`에 하위 15비트 |
 
-1. 빈 회로에 **Input** `cpuAddr`와 **Splitter**를 놓는다. **두 부품 모두 Data Bits = 16**으로 바꾼 뒤 연결한다. 새 Splitter의 기본 폭은 4다. **Joiner**를 놓고 **Data Bits = 3**으로 바꾼다. Splitter의 출력 13, 14, 15를 Joiner의 입력 0, 1, 2에 차례로 연결한다. 기본 방향에서 맨 위가 비트 0이다.
+1. **Splitter**를 놓고 기본 4비트인 **Data Bits**를 16으로 바꾼 뒤 위에서 만든 `cpuAddr`를 연결한다. **Joiner**를 놓고 **Data Bits = 3**으로 바꾼다. Splitter의 출력 13, 14, 15를 Joiner의 입력 0, 1, 2에 차례로 연결한다. 기본 방향에서 맨 위가 비트 0이다.
 2. 3비트 **Comparator** 두 개로 Joiner의 값이 0인지, 1인지 검사한다. 0이면 RAM을 선택하고, 1이면 PPU를 선택한다. 예를 들어 `$2006`은 상위 세 비트가 `001`이고 하위 세 비트가 `110`이다. 따라서 PPU의 6번 레지스터다.
 3. 8비트 **RAM**을 놓고 **Address Bits**를 11로 설정한다. 주소 Input의 아래 11비트를 RAM의 주소 입력에 연결한다. 이 핀은 **Bit Extender**의 Input Bits를 16, Output Bits를 11로 설정하여 만들 수도 있다. 주소가 11비트이므로 RAM은 2¹¹ = 2,048개의 서로 다른 바이트를 담는다.
 4. Off인 Switch를 임시 `busy`로 놓는다. `cpuAccess = cpuTick AND NOT busy`, `stall = NOT cpuAccess`, `reading = cpuAccess AND NOT write`, `writing = cpuAccess AND write`를 만든다. RAM의 WE에 `writing AND RAM선택`, CLK에 `clk`, D에 8비트 `dataIn`을 연결한다. `cpuAccess`와 `stall`은 같은 이름의 Output에도 잇는다.
@@ -41,26 +49,26 @@ node scripts/nes/build.mjs dma /tmp/nes-lab/dma.logic.json
 
 ### 같은 RAM을 다른 주소에서 읽어 보기
 
-1. 방금 만든 시트에서 `cpuTick=1`, `write=1`, `cpuAddr=0x0200`, `dataIn=0xA5`로 놓는다. 한 사이클 진행한다. 상승 에지에서 RAM이 바이트를 저장했다.
-2. `write=0`으로 내린다. `cpuData`에 `10100101`이 보여야 한다. 주소를 `0x0A00`, `0x1200`, `0x1A00`으로 차례로 바꾼다. 값을 읽을 때는 Step을 누를 필요가 없다. 네 주소의 하위 11비트가 모두 `$200`이라 같은 바이트가 나온다. 이를 *미러링*이라고 한다.
+1. `clk=0`, `cpuTick=1`, `write=1`, `cpuAddr=0x0200`, `dataIn=0xA5`로 놓는다. **Select**(V)로 **`clk` Input 몸체**를 한 번 클릭한다. `clk`가 1이 되는 순간 RAM에 `$A5`가 저장된다. 같은 Input을 한 번 더 클릭해 0으로 내린다.
+2. `write=0`으로 내린다. `cpuData`에 `10100101`이 보여야 한다. `$00`이라면 `cpuAccess=1`인지 본 뒤 1번을 반복하면서 RAM의 WE가 1일 때 CLK가 0에서 1로 바뀌는지 확인한다. 주소를 `0x0A00`, `0x1200`, `0x1A00`으로 차례로 바꾼다. 클록을 그대로 두어도 네 주소의 하위 11비트가 모두 `$200`이라 같은 바이트가 나온다. 이를 *미러링*이라고 한다.
 3. `ppuData=0x77`, `cpuAddr=0x200E`로 바꾼다. `ppuReg=110`, `ppuRead=1`, `cpuData=01110111`이 된다. 주소를 `0x2006`으로 바꿔도 결과가 같다. `write=1`로 올리면 `ppuRead=0`, `ppuWrite=1`로 바뀐다.
 4. `write=0`, `prgData=0x5A`, `cpuAddr=0xFFFC`를 입력한다. `prgAddr=$7FFC`, `cpuData=$5A`를 확인한다. 이 주소에서 CPU가 시작 위치의 하위 바이트를 읽는다. 완성 NES에서는 카트리지 PRG ROM의 출력이 `prgData`로 들어온다.
 5. `cpuTick`을 0으로 바꾼다. `cpuAccess=0`, `stall=1`이다. CPU의 Register가 다음 상승 에지에서 대기하는 조건이다.
 
-이 시트를 `My bus`로 **Save**한다. 이제 **New**로 패드와 DMA를 각각 만들고, 5절에서 이 파일에 두 부품을 가져온다.
+이 시트를 `My memory bus`로 이름 붙여 **Save**한다. 이제 [CPU 1~3절](cpu.md)에서 두 명령을 실행하는 CPU를 만든다. [첫 ROM 1절](first-rom.md#1-cpu와-버스로-ram-한-칸에-42-쓰기)에서 이 버스와 CPU를 연결해 RAM의 `$0010`에서 42를 읽었으면 아래 3절로 돌아온다.
 
 ## 3. 패드의 버튼 여덟 개를 선 하나로 읽기
 
 패드는 현재 버튼을 8비트 값으로 제공한다. CPU가 `$4016`에 1, 이어서 0을 쓰면 그 순간의 버튼이 보관된다. CPU는 `$4016`을 여덟 번 읽어 A부터 Right까지 차례로 받는다. 버튼이 눌렸으면 1이다.
 
-1. 빈 서브회로에 Input `clk(1), buttons(8), read(1), write(1), d0(1)`와 Output `serial(1)`을 만든다. 괄호는 핀의 폭이다. 1비트 Register `strobe`, 8비트 Register `latched-buttons`를 놓는다. `strobe`의 D에 `d0`, EN에 `write`를 연결한다. 클록은 공통 `clk`를 쓴다.
+1. **New**로 빈 최상위 보드를 열고 Input `clk(1), buttons(8), read(1), write(1), d0(1)`와 Output `serial(1)`을 만든다. 1비트 Register `strobe`, 8비트 Register `latched-buttons`를 놓는다. `strobe`의 D에 `d0`, EN에 `write`를 연결한다. 클록은 공통 `clk`를 쓴다.
 2. 8비트 Register 앞에 MUX를 둔다. 입력 1에는 `buttons`를 연결한다. 입력 0에는 `latched-buttons`의 비트 1–7을 새 비트 0–6으로 한 칸씩 옮기고 새 비트 7에 상수 1을 붙인 값을 연결한다. 이 배선은 **Splitter**와 **Joiner**로 만들 수 있다.
 3. MUX 선택은 `strobe OR (write AND d0)`다. 이것이 1이면 여덟 비트를 한꺼번에 저장한다. 0일 때 `read=1`이면 한 칸 옮긴 값을 저장한다. 따라서 8비트 Register의 EN에는 `선택 OR read`를 연결한다.
 4. `serial` 출력은 `strobe=1`일 때 현재 `buttons`의 bit 0, `strobe=0`일 때 저장한 Register의 bit 0을 보낸다. 버스 회로에서는 이 1비트를 8비트로 0 확장하여 `$40`과 OR한다. 그래서 CPU는 버튼을 하나 읽을 때 `$40` 또는 `$41`을 받는다.
 
 ### 버튼 조합 $89 검사하기
 
-1. 내 패드 시트에서 `buttons=0x89`(`10001001`), `write=1`, `d0=1`을 설정하고 한 사이클 진행한다.
+1. 내 패드 시트에서 `buttons=0x89`(`10001001`), `write=1`, `d0=1`을 설정한다. **Select**로 `clk`를 두 번 클릭해 한 사이클(`0 → 1 → 0`) 진행한다.
 2. `write`는 1인 채 `d0=0`으로 바꾸고 한 사이클 진행한다. 이제 `write=0`, `buttons=0x42`, `read=1`로 바꾼다. 새 버튼을 눌렀어도 앞에서 보관한 `$89`를 다 읽을 수 있다.
 3. **지금 보이는 serial을 먼저 기록한 다음** 한 사이클 진행한다. 이를 여덟 번 반복한다. 첫 사이클부터 누르고 기록하면 두 번째 버튼부터 읽게 된다.
 
@@ -74,7 +82,7 @@ node scripts/nes/build.mjs dma /tmp/nes-lab/dma.logic.json
 
 OAM은 PPU가 스프라이트 위치와 모양을 기억하는 메모리다. CPU가 `$4014`에 `$02`를 쓰면 DMA가 `$0200–$02FF`의 256바이트를 PPU로 복사한다. 그동안 CPU의 `stall`은 1이 되고 DMA가 주소 버스를 사용한다.
 
-1. 빈 시트에 Input `clk(1), cpuTick(1), start(1), pageIn(8), busData(8)`와 Output `busy(1), address(16), put(1), byte(8)`를 만든다. 다음 표 왼쪽의 Register 일곱 개를 놓고 모든 CLK에 `clk`를 연결한다. CLR은 기본 0으로 둔다. 표에서 이름만 쓴 레지스터는 그 Q 출력을 뜻한다.
+1. 패드 파일을 저장한 뒤 **New**로 빈 최상위 보드를 열고 Input `clk(1), cpuTick(1), start(1), pageIn(8), busData(8)`와 Output `busy(1), address(16), put(1), byte(8)`를 만든다. 다음 표 왼쪽의 Register 일곱 개를 놓고 모든 CLK에 `clk`를 연결한다. CLR은 기본 0으로 둔다. 표에서 이름만 쓴 레지스터는 그 Q 출력을 뜻한다.
 2. 2비트 Comparator로 `ready = (alignment = 0)`를 만든다. 1비트 게이트를 사용해 `transfer = active AND cpuTick AND ready`, `get = transfer AND NOT put-phase`, `put = transfer AND put-phase`를 만든다. GET은 RAM의 바이트를 읽는 주기, PUT은 보관한 바이트를 PPU로 보내는 주기다. 8비트 Comparator로 마지막 번호를 찾아 `end = put AND (byte-index = $FF)`를 만든다.
 3. 아래 표대로 각 Register의 D와 EN에 연결한다. 덧셈은 해당 레지스터와 같은 폭의 **Adder**로 한다. 2비트에서 3을 더하면 1을 뺀 값과 같아서 정렬 대기를 한 주기 줄일 수 있다.
 
@@ -114,7 +122,7 @@ node tests/nes-bus.mjs dma /tmp/nes-lab/my-dma.logic.json
 
 ## 5. 내 버스 시트 완성하기
 
-2절의 버스에 방금 만든 패드와 DMA를 배치한다. 각 모듈의 저장·가져오기 순서는 [부품 파일 보관하기](README.md#부품-파일-보관하기)에 있다. 버스 바깥으로 노출할 핀의 **Label**과 **Data Bits**를 다음과 같이 지정한다.
+2절에서 저장한 **버스 부품 파일** `My memory bus`를 **Open**하고 `My full bus`로 이름을 바꾼다. 왼쪽 **Import**로 패드와 DMA 파일을 하나씩 가져와 놓는다. Input 두 개 `buttons(8), apuStatus(8)`와 Output 여섯 개 `dmaWrite(1), dmaData(8), apuReg(5), apuWrite(1), traceData(8), readCycle(1)`를 추가한다. 2절에서 만든 핀은 그대로 사용한다. 아래 표는 완성한 버스의 핀 목록이다. 부모에서 배선할 때는 각 핀의 Label을 확인한다.
 
 | 방향 | 핀 이름과 폭 |
 | --- | --- |
@@ -141,4 +149,4 @@ node tests/nes-bus.mjs bus /tmp/nes-lab/my-bus.logic.json
 node scripts/nes/recipe.mjs bus /
 ```
 
-다음 [CPU 장](cpu.md)에서 만든 CPU의 주소와 데이터 출력을 이 버스에 꽂으면, 지금까지 손으로 설정했던 `cpuAddr`, `write`, `dataIn`을 프로그램이 구동한다.
+검사를 마친 `My full bus` 파일을 보관하고 [CPU 4절](cpu.md#4-마리오가-화면을-기다리는-데까지-확장하기)에서 부팅 명령을 추가한다. PPU를 만든 뒤에는 [첫 ROM 2절](first-rom.md#2-ppu를-추가해-흰-화면-한-장-그리기)에서 이 버스로 첫 메인 보드를 갱신한다.

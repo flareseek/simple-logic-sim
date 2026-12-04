@@ -5,7 +5,7 @@
 ## 1. 회로의 전원 켜기
 
 1. **Open**으로 직접 조립해 저장한 메인 보드를 연다. PRG ROM에서 **Import ROM image**를 열고 각자 준비한 카트리지의 PRG·CHR 소켓을 고른다. **Reset and pause at Edge 0**을 켜고 가져오면 NES가 **Paused · Edge 0**이 된다. 다음 **Run**에서 새 카트리지의 시작 주소를 읽는다. [카트리지 가져오기](README.md#게임-카트리지-넣기)
-2. 오른쪽 **Inspector**를 열고 아래로 스크롤한다. **Runtime I/O**에 작은 화면이 있는지 확인한다. 화면이 없으면 **Configure**에서 **Pixel display**를 켜고 `ppu.rgb`, `ppu.pixel`, `ppu.frame`을 각각 Pixel data, Pixel strobe, Frame sync에 지정한 뒤 **Apply**한다.
+2. 오른쪽 **Inspector**를 열고 아래로 스크롤한다. **Runtime I/O**에 작은 화면이 있는지 확인한다. 화면이 없으면 **Configure**에서 **Pixel display**를 켠다. 목록에는 부품 이름, 핀 이름, 폭이 함께 표시된다. 예를 들어 화면에 놓은 PPU의 Label이 `My PPU`라면 Pixel data에서 `My PPU · rgb · 24b`를 고른다. 같은 부품의 `pixel · 1b`를 Pixel strobe에, `frame · 1b`를 Frame sync에 지정한 뒤 **Apply**한다.
 3. 상단 속도를 **Fast**로 두고 **Clock (Hz)**에 `5369318`을 입력한 뒤 Enter와 **Run**을 누른다. 이 칸을 비워 **Auto**로 두어도 게임이 실행된다. Auto에서는 프레임 동기 신호와 켜 둔 오디오의 출력에 맞춰 재생한다.
 4. 상단 상태가 **Running**이고 하단의 **Edge** 숫자가 올라가는지 확인한다. 이 마리오 카트리지는 부팅 초기에 검은 프레임을 여러 번 보낸다. 리셋부터 약 588만 에지가 지나면 오른쪽 화면에 타이틀 글자가 보인다.
 

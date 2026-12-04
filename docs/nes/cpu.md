@@ -109,7 +109,7 @@ npm run wasm
 node tests/nes-cpu.mjs --circuit "/경로/My CPU.logic.json" --stage minimal
 ```
 
-여기서 잠시 [첫 ROM의 1절](first-rom.md#1-cpu와-버스로-ram-한-칸에-42-쓰기)로 가서 같은 동작을 내 버스와 실제 RAM으로 확인한다. 단독 실습판에서 부품을 꺼낼 때는 Clock을 1비트 Input `clk`로 바꿔 모든 기존 CLK 핀에 다시 잇고 별도 파일로 저장한다. RAM의 `$0010`에서 42를 읽었으면 이 장 4절로 돌아온다. 배선이 다를 때는 `node scripts/nes/recipe.mjs cpu-minimal /`로 부품과 핀을 대조한다.
+여기서 잠시 [첫 ROM의 1절](first-rom.md#1-cpu와-버스로-ram-한-칸에-42-쓰기)로 가서 같은 동작을 내 버스와 실제 RAM으로 확인한다. 단독 실습판에서 부품을 꺼낼 때는 Clock을 1비트 Input `clk`로 바꿔 모든 기존 CLK 핀에 다시 잇고 별도 파일로 저장한다. RAM의 `$0010`에서 42를 읽었으면 [버스 3~5절](bus.md#3-패드의-버튼-여덟-개를-선-하나로-읽기)에서 패드와 DMA를 연결하고, 완성된 버스를 저장한 뒤 이 장 4절로 돌아온다. 배선이 다를 때는 `node scripts/nes/recipe.mjs cpu-minimal /`로 부품과 핀을 대조한다.
 
 ## 4. 마리오가 화면을 기다리는 데까지 확장하기
 
@@ -181,7 +181,7 @@ node tests/nes-cpu.mjs --circuit "/경로/My boot CPU.logic.json" --stage boot
 
 검사 프로그램은 `$80F2`에서 시작해 `$2000`에 `$24`를 쓴다. 분기 직전 세 번의 `$2002` 읽기에 `$00, $00, $80`을 공급한다. 첫 두 번은 `$8101`에서 이전 페이지의 `$80FC`로 돌아간다. 마지막에는 루프를 벗어나 `$0030`에 `$80`을 쓴다. 분기 방향과 주기 수를 모두 검사한다. X, S, I, D를 직접 보려면 Register를 선택해 Inspector의 출력값을 본다. 비교용 배선은 `node scripts/nes/recipe.mjs cpu-boot /`에 있다.
 
-이제 같은 CPU에 **자기가 준비한 게임의 PRG**를 연결해 위 표의 부팅 구간을 실행한다. 마지막 인자는 본인 파일의 경로다. 검사기가 PPU의 `$2002` 읽기에 두 번씩 `$00 → $80`을 돌려줘서 각 대기 루프를 한 번씩 되돌아가게 한다.
+게임 파일을 준비했다면 같은 CPU에서 **게임의 PRG**로 부팅 구간도 시험할 수 있다. 위 부팅 검사를 통과했다면 바로 5절로 진행해도 된다. 마지막 인자는 본인 파일의 경로다. 검사기가 PPU의 `$2002` 읽기에 두 번씩 `$00 → $80`을 돌려줘서 각 대기 루프를 한 번씩 되돌아가게 한다.
 
 ```sh
 node tests/nes-cpu.mjs --circuit "/경로/My boot CPU.logic.json" --stage boot --rom "/경로/Super Mario Bros. (World).nes"
@@ -195,7 +195,7 @@ node tests/nes-cpu.mjs --circuit "/경로/My boot CPU.logic.json" --stage boot -
 
 6502의 공식 명령 이름은 56가지다. 같은 `LDA`도 숫자를 바로 읽으면 `$A9`, 두 바이트짜리 주소에서 읽으면 `$AD`다. 주소를 지정하는 방법까지 구분한 첫 바이트가 총 151가지다. 한 opcode를 실행하는 데에는 여러 클록이 걸린다. 그중 **한 클록에 어느 주소를 내보내고 어느 레지스터를 바꿀지** 정하는 것이 마이크로명령 한 행이다. 앞에서 r5 하나로 주소·write·다음 상태를 함께 결정했던 일을 이제 여러 제어 ROM이 같은 행을 읽으며 나누어 맡는다.
 
-### 시트와 제어 ROM 채우기
+### 세 하위 시트 배선하기
 
 저장소 루트에서 다음 명령을 실행한다. `recipe.mjs cpu`는 시트 경로 목록을 보여 준다. 뒤의 명령들은 **부품, Inspector 설정, 출력 핀 → 입력 핀**과 제어 ROM 한 개의 초기값을 텍스트 파일에 저장한다.
 
@@ -212,32 +212,89 @@ node scripts/nes/recipe.mjs cpu /control n2 > /tmp/nes-lab/opcode-entry.txt
 1. **ALU**부터 만든다. **New**로 `8-bit arithmetic and logic` 시트를 만들고 `alu.txt`에 따라 입출력을 놓는다. 첫 8비트 MUX의 선택은 `lhs`다. 채널 0에 data, 1에 A, 2에 X, 3에 Y, 4에 S를 잇는다. 이 출력과 data를 쓰는 Adder에서 합·캐리를 꺼내고, 나머지 논리·시프트 채널은 표대로 `alu select` MUX에 잇는다. `result`에서 bit 7을 빼내면 negative, 0과 비교하면 zero다. **Save**하고 아래 표 첫 줄을 확인한다.
 2. **주소 회로**는 새 `PC and addressing modes` 시트에 만든다. 앞에서 만든 PC, L과 16비트 word 배선을 `address.txt`에서 찾는다. `lo`는 L에 저장할 값을, `ea`는 유효 주소 레지스터에 저장할 값을, `address`는 밖으로 보낼 주소를 고른다. 예를 들어 `$12FF + X`에서 X=1이면 16비트 합은 `$1300`이고, 하위 8비트 Adder의 캐리 `XC=1`이 추가 읽기 주기를 요청한다. 각 MUX의 채널·폭을 표대로 배선하고 **Save**한다.
 3. **제어 ROM**은 새 `Microcode control store` 시트에 만든다. 먼저 `control.txt`의 n2(Opcode entry)와 n3(Sequential address)만 놓고 두 입력과 두 출력을 잇는다. n2에 입력할 `A9: 0F1`은 “즉시 LDA를 읽으면 다음 행은 $0F1”, n3에 입력할 `0F1: 001`은 “그 행이 끝나면 fetch 행 1”이라는 뜻이다. 직접 입력하고 opcode를 `0xA9`, state를 `0x0F1`로 바꿔 `dispatch=$0F1, next=$001`을 확인한다.
-4. 나머지 제어 ROM을 놓고 모든 ROM의 **Edit contents**를 전체 초기값으로 채운다. n2에는 `opcode-entry.txt`를 열어 그 내용을 붙여 넣는다. 다른 ROM은 마지막 명령의 경로와 ID를 해당 시트·부품 것으로 바꿔 같은 방식으로 출력한다. n2는 **주소 8비트·데이터 9비트**, n3부터는 모두 **주소 9비트**이고 각 데이터 폭은 제어할 MUX에 맞춘다. 시트를 **Save**한다. 생략된 행의 값은 0이다.
+4. `control.txt`대로 나머지 제어 ROM과 Output을 배선한다. n2는 **주소 8비트·데이터 9비트**, n3부터는 모두 **주소 9비트**다. `state`가 정해지면 모든 ROM이 동시에 같은 행을 내보낸다. 다음 실습에서 이 빈 행들 중 한 명령에 필요한 값부터 입력한다.
 
-같은 state를 모든 제어 ROM이 동시에 읽는다. 실제로 `$0F1`에서 `dest control=1`(A), `pc control=1`(증가), N·Z는 ALU 결과를 고른다. `$85`(STA)의 진입 행 `$0C5`는 L을 받은 뒤 `$0C4`로 간다. 그 행에서만 A를 버스에 쓴다. 전체 353개 행 중 리셋은 0과 8, fetch는 1, 정지는 9다. 각 필드의 값 0, 1, 2 등이 고르는 채널은 생성기의 `fields` 순서다. [제어 필드와 배선](../../scripts/nes/cpu.mjs) · [명령별 제어 행](../../scripts/nes/cpu-microcode.mjs)
-
-각 하위 시트를 완성할 때마다 **부품 파일을 단독으로 열어** 아래 값을 시험한다. 표에 없는 입력은 0으로 둔다. 세 실험은 입력을 바꾸는 즉시 출력이 정해지므로 Step을 누를 필요가 없다.
+**저장한 ALU와 주소 시트**를 각각 단독으로 열어 다음 값을 확인한다. 표에 없는 입력은 0으로 둔다. 입력을 바꾸는 즉시 출력이 정해진다.
 
 | 시트 | 바꿀 입력 | 출력에서 읽을 값 |
 |---|---|---|
-| `/alu` 연산 회로 | `lhs=001`(A 선택), `alu=0100`(덧셈), `A=0x7F`, `data=0x01` | `result=0x80, negative=1, overflow=1, carry=0`. A만 `0xFF`로 바꾸면 `result=0x00, zero=1, carry=1, overflow=0` |
-| `/address` 주소 회로 | `S=0xFF`, `address=0101`(스택의 현재 위치) | `addr=$01FF`. 주소 선택을 `0110`(스택의 다음 위치)으로 바꾸면 하위 8비트가 0으로 돌아가 `addr=$0100` |
-| `/control` 제어 ROM | `state=0x001`(fetch), `opcode=0xA9` | `fetch=1, dispatch=$0F1`. 이제 `state=0x0F1`을 입력하면 `dest=1, pc=1, next=1`. A에 데이터를 저장하고 다음 fetch로 돌아가는 행이다. |
+| `/alu` | `lhs=001`(A 선택), `alu=0100`(덧셈), `A=0x7F`, `data=0x01` | `result=0x80, negative=1, overflow=1, carry=0`. A만 `0xFF`로 바꾸면 `result=0x00, zero=1, carry=1, overflow=0` |
+| `/address` | `S=0xFF`, `address=0101`(스택의 현재 위치) | `addr=$01FF`. 주소 선택을 `0110`(스택의 다음 위치)으로 바꾸면 하위 8비트가 0으로 돌아가 `addr=$0100` |
 
-**저장한 각 시트**를 다음처럼 검사한다. 주소 회로 검사는 L에 `$FF`를 저장한 후 data에 `$12`, X에 1을 주고 실제로 클록을 보낸다. 캐리 `XC=1`, 보정 전 주소 `$1200`, 보정 후 `$1300`이 순서대로 맞아야 한다. 제어 회로 검사는 위 두 opcode의 모든 실행 행에서 실제 저장·쓰기 신호를 확인한다.
+아래 주소 회로 검사는 L에 `$FF`를 저장하고 data에 `$12`, X에 1을 준다. 클록을 보내면 캐리 `XC=1`, 보정 전 주소 `$1200`, 보정 후 `$1300`이 순서대로 맞아야 한다.
 
 ```sh
 node tests/nes-cpu.mjs --stage alu --circuit "/경로/My ALU.logic.json"
 node tests/nes-cpu.mjs --stage address --circuit "/경로/My address.logic.json"
-node tests/nes-cpu.mjs --stage control --circuit "/경로/My control.logic.json"
 ```
 
-### 세 부품으로 다시 LDA와 STA 실행하기
+### INC $0200 한 명령의 제어행 설계하기
 
-1. 새 CPU 시트에 2절 표대로 Input·Output을 놓고 **Import subcircuit**으로 세 파일을 배치한다. `cpu.txt`의 각 서브회로 연결은 핀 Label로 찾는다. `stall`을 반전한 `run`을 만들고, 제어 주소를 저장하는 **9비트 Register**의 EN에 잇는다. Q를 제어 회로의 state에, dataIn을 opcode에 준다.
-2. ALU의 A·X·Y·S 입력은 각각의 레지스터 Q, data 입력은 dataIn을 받는다. ALU의 result를 A·X·Y의 D로 나눈 뒤 `dest = 1, 2, 3`을 각각 검사해 run과 AND한 결과를 해당 EN에 준다. 주소 회로의 addr가 CPU의 addr이고, 제어 회로의 write 값이 1이면 데이터 MUX가 A를 골라 dataOut으로 보낸다. 나머지 상태·플래그·쓰기 선택은 `cpu.txt`의 결선표를 따른다.
+`INC $0200`은 메모리 한 칸의 값을 1 증가시킨다. 프로그램은 `$8000`부터 `EE 00 02`이고 RAM의 `$0200`에는 `$42`가 있다. CPU는 `$00`, `$02`를 낮은 바이트부터 차례로 읽어 주소 `$0200`을 만든다. 그곳에서 원본 `$42`를 읽고, 같은 주소에 원본 `$42`와 결과 `$43`을 한 번씩 쓴다. 두 쓰기의 값을 따로 보관할 레지스터가 `RMW original`과 `Operand temporary`다.
+
+1. 제어 시트에서 리셋과 fetch부터 준비한다. 아래 표의 한 행은 여러 ROM의 **같은 주소**를 가리킨다. 예를 들어 첫 줄의 `address=8`은 **address control → Edit contents**에 `000: 8` 한 줄을 추가하라는 뜻이다. `next`는 **Sequential address**, 나머지 이름은 `이름 control` ROM이다. 편집할 때 기존 줄을 보존하고, 새 줄을 추가한 뒤 **Apply**한다. 모든 주소와 값은 16진수다. 생략한 칸은 기본값 0이다.
+
+   | state | 각 ROM에 넣을 값 | 이 에지에서 하는 일 |
+   |---|---|---|
+   | `000` | `address=8, lo=1, sp=1, I=3, next=008` | 리셋 벡터 하위 바이트를 L에 보관하고 스택 포인터와 I 플래그를 초기화 |
+   | `008` | `address=9, pc=2, next=001` | 상위 바이트와 L을 합쳐 PC에 시작 주소를 저장 |
+   | `001` | `pc=4, fetch=1` | PC에서 opcode를 읽고 해당 진입 행으로 이동 |
+
+2. **Opcode entry**에 `EE: 14F`를 추가한다. 이제 다섯 행이 남았다. 아래 선택표를 참고해 각 행에서 켤 제어값과 다음 행(`next`)을 먼저 종이에 적는다.
+
+   | 할 일 | 제어값 |
+   |---|---|
+   | 버스에 주소 내보내기 | `address=0`은 PC, `address=1`은 유효 주소 레지스터(EA)를 선택한다. |
+   | 명령에서 주소 두 바이트 읽기 | `pc=1`은 PC를 1 늘린다. `lo=1`은 읽은 하위 바이트를 L에 저장한다. `ea=1`은 이번에 읽은 상위 바이트와 L을 합쳐 EA에 저장한다. |
+   | 읽은 값에 1 더하고 보관하기 | `lhs=0, alu=5`는 읽은 바이트에 1을 더한다. `original=1`은 원본을, `tmp=2`는 계산 결과를 각각 저장한다. `N=2, Z=2`는 결과의 부호와 0 여부를 기록한다. |
+   | 읽기 또는 쓰기 선택하기 | **write control**은 4비트다. 0이면 읽고, 8이면 원본을, 9이면 결과를 데이터 버스로 내보낸다. CPU 바깥의 **write** 핀은 1비트여서 두 쓰기 모두 1이다. |
+
+   | state | 상승 에지 직전 버스 | 스스로 결정할 것 |
+   |---|---|---|
+   | `14F` | `$8001`에서 `$00` 읽기 | 하위 바이트를 어디에 담고 PC를 어떻게 바꿀까? |
+   | `14E` | `$8002`에서 `$02` 읽기 | 두 바이트를 어디에 합치고 다음 명령 주소를 어떻게 준비할까? |
+   | `14D` | `$0200`에서 `$42` 읽기 | 같은 에지에서 원본·결과를 어떻게 따로 보관하고 플래그를 갱신할까? |
+   | `022` | `$0200`에 `$42` 쓰기 | 첫 쓰기에 어느 레지스터를 고를까? |
+   | `021` | `$0200`에 `$43` 쓰기 | 마지막 쓰기 뒤 어느 행에서 다음 opcode를 읽을까? |
+
+3. 종이에 적은 값을 각 ROM에 입력한다. `state`에 한 행씩 주고 해당 시트의 Output에서 설계한 값이 보이는지 확인한다. 특히 `022`와 `021`에서는 같은 주소를 선택하며 `write`와 `next`가 각각 달라야 한다.
+
+<details>
+<summary>다섯 행을 입력한 뒤 기준값과 대조하기</summary>
+
+| state | 0이 아닌 제어값 |
+|---|---|
+| `14F` | `lo=1, pc=1, next=14E` |
+| `14E` | `ea=1, pc=1, next=14D` |
+| `14D` | `address=1, alu=5, original=1, tmp=2, N=2, Z=2, next=022` |
+| `022` | `address=1, write=8, next=021` |
+| `021` | `address=1, write=9, next=001` |
+
+</details>
+
+### 세 부품으로 INC 실행하기
+
+1. 제어 시트를 **Save**한다. 새 CPU 시트에 2절 표대로 Input·Output을 놓고 **Import subcircuit**으로 ALU·주소·제어 파일을 배치한다. `cpu.txt`의 각 서브회로 연결은 핀 Label로 찾는다. `stall`을 반전한 `run`을 만들고, 제어 주소를 저장하는 **9비트 Register**의 EN에 잇는다. Q를 제어 회로의 state에, dataIn을 opcode에 준다.
+2. ALU의 A·X·Y·S 입력은 각각의 레지스터 Q, data 입력은 dataIn을 받는다. ALU의 result를 A·X·Y의 D로 나눈 뒤 `dest = 1, 2, 3`을 각각 검사해 run과 AND한 결과를 해당 EN에 준다. `RMW original`은 `original AND run`일 때 dataIn을 저장하고, `tmp=2`일 때 `Operand temporary`에 ALU의 result를 저장한다. 주소 회로의 addr를 CPU의 addr에, 쓰기 MUX의 8·9번 채널을 각각 원본·결과 레지스터 Q에 잇는다. 나머지 연결은 `cpu.txt`를 따른다.
 3. 다음 상태는 먼저 분기 조건으로 `next`와 `alternate` 중 하나를 고른다. fetch에서는 opcode가 고른 `dispatch`를 사용하고, 대기 중인 NMI가 있으면 대신 행 7을 사용한다. 이 결과를 제어 주소 Register의 D에 잇는다. NMI의 두 Register 결선은 아래에 있다.
-4. 이 CPU를 저장하고 3절의 42 쓰기를 다시 실행한다. 9비트 제어 주소 Register를 선택해 상승 에지마다 Q를 읽으면 `000 → 008 → 001 → 0F1 → 001 → 0C5 → 0C4 → 001`(16진수)이다. `0C4`에서 `addr=$0010, dataOut=$2A, write=1`가 되어야 한다. 행이 맞고 A가 0이면 ALU의 `lhs=0`(data)과 A.EN을 확인한다. A가 42인데 주소가 0이면 앞 행 `0C5`의 `lo=1`과 L의 CLK를 확인한다. `--stage minimal`과 `--stage boot`도 이 CPU 파일에 그대로 쓸 수 있다.
+4. CPU 전체를 `My INC CPU`로 **Save**한다. 아래 검사는 그 파일의 CPU 핀에 메모리를 연결한다. 리셋 뒤 `$8000`에서 시작하여 위 표의 읽기·쓰기 주소, 두 번의 쓰기 데이터, 다음 fetch 주소 `$8003`을 확인한다. 두 번째로 피연산자를 `$12AB`, 원본을 `$FF`로 바꿔 결과가 `$00`이 되는지도 확인한다. 이 단계는 리셋·fetch·INC 제어행만으로 실행할 수 있다.
+
+```sh
+node tests/nes-cpu.mjs --stage inc --circuit "/경로/My INC CPU.logic.json"
+```
+
+`cycle 6 address`가 다르면 `14E`에서 유효 주소를 저장했는지, `14D`에서 EA를 골랐는지 본다. `cycle 7 write data`에서 `$43`이 나오면 첫 쓰기에 결과를 고른 것이다. `022`의 `write` 값과 쓰기 MUX의 8번 채널을 확인한다.
+
+### 나머지 제어행 채우고 첫 프로그램 다시 실행하기
+
+1. INC 시험판을 보관하고 CPU 이름을 `My full CPU`로 바꾼다. 부모에서 **제어 부품을 더블클릭**해 그 시트의 ROM을 편집한다. n2의 **Edit contents**에서 전체 텍스트를 `opcode-entry.txt`의 내용으로 교체한다. 나머지 ROM도 `node scripts/nes/recipe.mjs cpu /control n3`처럼 해당 ID로 출력한 전체 초기값을 붙여 넣는다. 이 표에는 방금 작성한 INC와 다른 명령들이 공유하는 행도 들어 있다. 총 353개 행에서 리셋은 0과 8, fetch는 1, 정지는 9다. [필드별 선택값](../../scripts/nes/cpu.mjs) · [명령별 제어행](../../scripts/nes/cpu-microcode.mjs)
+2. 부모 탭에서 **Save**로 전체 CPU를 저장한다. 제어 부품을 선택해 **Save part source**로 새 제어 시트도 꺼낸다. 이 파일을 단독으로 열고 `state=0x001`, `opcode=0xA9`를 주면 `fetch=1, dispatch=$0F1`이다. `state=0x0F1`로 바꾸면 `dest=1, pc=1, next=1`이다. 아래 명령은 이 제어 파일의 리셋·LDA·STA 신호와 INC의 원본·결과 저장 및 플래그 선택을 점검한다.
+
+   ```sh
+   node tests/nes-cpu.mjs --stage control --circuit "/경로/My control.logic.json"
+   ```
+
+3. 전체 CPU를 단독으로 열고 3절의 42 쓰기를 다시 실행한다. `clk`가 Input이면 3절 표의 dataIn을 넣은 뒤 **Select**에서 `clk`를 `0 → 1 → 0`으로 두 번 클릭해 한 주기를 보낸다. 9비트 제어 주소 Register의 Q는 상승 에지마다 `000 → 008 → 001 → 0F1 → 001 → 0C5 → 0C4 → 001`(16진수) 순서로 이동한다. `0C4`에서는 `addr=$0010, dataOut=$2A, write=1`이다. 행이 맞고 A가 0이면 ALU의 `lhs=0`(data)과 A.EN을 확인한다. A가 42인데 주소가 0이면 앞 행 `0C5`의 `lo=1`과 L의 CLK를 확인한다. `--stage minimal`, `--stage boot`, `--stage inc`를 모두 이 CPU 파일에 쓸 수 있다.
 
 ### 명령 계열마다 배선 점검하기
 
@@ -258,7 +315,7 @@ NMI는 화면 회로에서 언제든 올라올 수 있다. 공통 clk로 `past �
 node tests/nes-cpu.mjs --circuit "/경로/My full CPU.logic.json" --stage full
 ```
 
-검사기는 **최상위 공개 핀의 Label과 폭**으로 회로를 찾아 리셋, stall, NMI, 스택, BRK, RTI를 시험한다. 이어서 공식 opcode 151개를 각각 플래그가 서로 반대인 두 초기 상태에서 실행한다. 명령 시작 주기와 주소, 쓰기 주기·주소·데이터를 기준 CPU와 대조하고, 상태 P와 A·X·Y·S도 스택과 메모리에 쓰게 해서 외부 핀에서 결과를 본다. 마지막 줄은 `All 151 official encodings matched the reference fetches, write cycles and register dumps`다. 주소·데이터 불일치는 메시지에 나온 opcode와 읽기/쓰기 단계를 위 표에서 찾는다.
+검사기는 **최상위 공개 핀의 Label과 폭**으로 회로를 찾아 리셋, stall, NMI, 스택, BRK, RTI를 시험한다. 이어서 공식 opcode 151개를 각각 플래그가 서로 반대인 두 초기 상태에서 실행한다. 모든 주기의 주소를 읽기·쓰기 양쪽에서 대조한다. 페이지를 넘을 때의 보정 전 읽기도 포함한다. 명령 시작 신호와 쓰기 데이터도 기준 CPU와 대조하고, 상태 P와 A·X·Y·S도 스택과 메모리에 쓰게 해서 외부 핀에서 결과를 본다. 마지막 줄은 `All 151 official encodings matched the reference bus addresses, fetches, writes and register dumps`다. 주소·데이터 불일치는 메시지에 나온 opcode와 읽기/쓰기 단계를 위 표에서 찾는다.
 
 검사를 통과한 뒤 내부 Clock을 사용했다면 **1비트 Input**으로 교체하고 `clk`로 이름을 붙인다. 기존 clk가 가던 모든 CLK 핀에 이 Input을 연결한다. 서브회로 몸체의 핀은 Input을 놓은 순서에 따르므로 Inspector에서 이름을 보고 결선한다. **Save**한 뒤 메인 보드에 가져간다. 메인 보드에서는 CPU가 세 도트마다 한 주기를 쓰고 DMA 동안 멈추도록 bus.stall을 cpu.stall에 연결한다. [메인 보드 결선](README.md#4-부품을-메인-보드에-연결하기)
 

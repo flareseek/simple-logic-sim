@@ -17,7 +17,7 @@ const { values, positionals } = parseArgs({ allowPositionals: true, options: {
   circuit: { type: 'string' }, stage: { type: 'string', default: 'full' }, rom: { type: 'string' },
 } });
 const units = { alu: testAlu, address: testAddress, control: testControl };
-const stages = ['minimal', 'boot', 'full', ...Object.keys(units)];
+const stages = ['minimal', 'boot', 'inc', 'full', ...Object.keys(units)];
 if (!stages.includes(values.stage) ||
     (values.rom && values.stage !== 'boot') ||
     (positionals.length && (positionals.length !== 2 || values.circuit || values.stage !== 'full')))
@@ -59,6 +59,8 @@ function testControl(b) {
   expectPins(b, 'Dispatch STA zero page', { state: 1, opcode: 0x85 }, { dispatch: 0xc5 });
   expectPins(b, 'Latch the zero-page address', { state: 0xc5 }, { pc: 1, lo: 1, write: 0, next: 0xc4 });
   expectPins(b, 'Write A to the zero page', { state: 0xc4 }, { address: 2, write: 1, next: 1 });
+  expectPins(b, 'Save both INC operands and update N/Z from the result', { state: 0x14d },
+    { address: 1, lhs: 0, alu: 5, original: 1, tmp: 2, N: 2, Z: 2, write: 0, next: 0x22 });
 }
 
 function testUnit(stage, referenceCpu, student) {
@@ -225,6 +227,32 @@ function testMinimal(drawing) {
   console.log('Minimal CPU passed reset, immediate load, stalled zero-page write and next fetch');
 }
 
+function testInc(drawing) {
+  for (const [operand, before] of [[0x0200, 0x42], [0x12ab, 0xff]]) {
+    const memory = new Uint8Array(65536);
+    memory.set([0x00, 0x80], 0xfffc);
+    memory.set([0xee, operand & 255, operand >> 8], 0x8000);
+    memory[operand] = before;
+    const cpu = rig(memory, drawing);
+    const after = (before + 1) & 255;
+    // Inspect the external pins before each rising edge, including the write of the old byte.
+    const cycles = [
+      [0xfffc, 0], [0xfffd, 0], [0x8000, 1], [0x8001, 0], [0x8002, 0],
+      [operand, 0], [operand, 0, before], [operand, 0, after], [0x8003, 1],
+    ];
+    for (const [index, [addr, sync, written]] of cycles.entries()) {
+      const context = 'INC $' + operand.toString(16).padStart(4, '0') + ' cycle ' + (index + 1);
+      assert.equal(cpu.output('addr'), addr, context + ' address');
+      assert.equal(cpu.output('sync'), sync, context + ' fetch');
+      assert.equal(cpu.output('write'), Number(written !== undefined), context + ' write enable');
+      if (written !== undefined) assert.equal(cpu.output('dataOut'), written, context + ' write data');
+      cpu.clockCycle();
+    }
+    assert.equal(memory[operand], after, 'INC result in memory');
+  }
+  console.log('INC absolute passed operand reads, original and incremented writes, and next fetch');
+}
+
 function testBoot(drawing) {
   // Original test program. The backward branch crosses from $8101 to $80FC.
   const memory = new Uint8Array(65536);
@@ -312,7 +340,7 @@ function testAllEncodings(drawing) {
       const addr = reference.output('addr');
       assert.equal(student.output('sync'), sync, context + ' fetch at cycle ' + cycle);
       assert.equal(student.output('write'), write, context + ' write enable at cycle ' + cycle);
-      if (sync || write) assert.equal(student.output('addr'), addr, context + ' bus address');
+      assert.equal(student.output('addr'), addr, context + (write ? ' write' : ' read') + ' address at cycle ' + cycle);
       if (write) assert.equal(student.output('dataOut'), reference.output('dataOut'), context + ' write data');
       if (sync && addr === dumpEnd) break;
       if (sync && dispatched && dumpEnd === undefined) {
@@ -334,19 +362,22 @@ function testAllEncodings(drawing) {
     compareCase(opcode, name, 0xe9);
     compareCase(opcode, name, 0x26);
   }
-  console.log('All 151 official encodings matched the reference fetches, write cycles and register dumps');
+  console.log('All 151 official encodings matched the reference bus addresses, fetches, writes and register dumps');
 }
 
 const referenceCpu = cpuCircuit();
 const student = values.circuit ? JSON.parse(await readFile(values.circuit, 'utf8')) : undefined;
 if (Object.hasOwn(units, values.stage)) {
   testUnit(values.stage, referenceCpu, student);
+} else if (values.stage === 'inc') {
+  testInc(student ?? referenceCpu);
 } else {
   const drawing = student ?? referenceCpu;
   testMinimal(drawing);
   if (values.stage !== 'minimal') testBoot(drawing);
   if (values.rom) await testMarioBoot(drawing, values.rom);
   if (values.stage === 'full') {
+    testInc(drawing);
     testInterruptsAndStack(drawing);
     if (student) testAllEncodings(drawing);
     else {
