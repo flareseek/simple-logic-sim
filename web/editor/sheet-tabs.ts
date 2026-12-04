@@ -46,9 +46,14 @@ export class SheetTabs {
     return this.reconcile(root)
   }
 
-  reset(root: CircuitDocument) {
-    this.active = tabFor([])
-    this.tabs = [this.active]
+  snapshot() {
+    return { active: this.active, tabs: this.tabs }
+  }
+
+  reset(root: CircuitDocument, state?: ReturnType<SheetTabs['snapshot']>) {
+    this.active = state?.active ?? tabFor([])
+    this.tabs = state?.tabs ?? [this.active]
+    this.rendered = ''
     return this.reconcile(root)
   }
 

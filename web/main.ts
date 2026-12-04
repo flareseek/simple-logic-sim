@@ -16,6 +16,8 @@ import { Simulation, type Result, type RunOperation } from './simulation'
 
 import { DocumentCommands, type EditEffect } from './editor/commands'
 import { CircuitAutosave } from './editor/autosave'
+import type { DraftRecord, ProjectInfo } from './editor/draft-store'
+import { bindProjectPicker } from './editor/project-picker'
 import { cartridgeDialog, openRomImporter } from './editor/cartridge'
 import { el, isDeleteShortcut, newId } from './editor/dom'
 import { bindFileControls, downloadCircuit } from './editor/files'
@@ -62,7 +64,25 @@ let engineLoops: string[] = []
 let projection: ReturnType<typeof sheetSignals> | undefined
 let unplaced = false
 const monitor = new SignalMonitor(id => selectNodes(new Set([id])))
-let pendingOpen: CircuitDocument | undefined
+interface ProjectSession {
+  document: CircuitDocument
+  savedDocument?: CircuitDocument
+  revision: string
+  localOnly: boolean
+  recoveryRevision?: string
+  sheets: ReturnType<SheetTabs['snapshot']>
+  history: ReturnType<DocumentCommands['history']>
+}
+interface OpenProject {
+  id: string
+  session?: ProjectSession
+  record?: DraftRecord
+  deletingCurrent?: boolean
+  placeholder?: boolean
+}
+const sessions = new Map<string, ProjectSession>()
+let initialPlaceholder = !restored && !example
+let pendingOpen: (() => Promise<void>) | undefined
 let savedDocument: CircuitDocument | undefined = restored?.needsExport ? undefined : board
 let toastTimer: number | undefined
 const commands = new DocumentCommands(
@@ -657,15 +677,17 @@ async function installBindings(next: CircuitDocument) {
   if (reply) applyResult(reply)
 }
 
-function installCircuit(document: CircuitDocument, mode: 'edit' | 'restart') {
+function installCircuit(document: CircuitDocument, mode: 'edit' | 'restart' | OpenProject) {
   const wireSources = new Map<string, Endpoint>()
   return installPreparedCircuit({ document, wireSources, circuit: topology(document, wireSources) }, mode)
 }
 
 async function installPreparedCircuit(
-  { document: checked, wireSources: nextWireSources, circuit }: ReturnType<typeof prepareDocument>,
-  mode: 'initial' | 'open' | 'edit' | 'restart',
+  prepared: ReturnType<typeof prepareDocument>,
+  mode: 'initial' | 'edit' | 'restart' | OpenProject,
 ) {
+  const { document: checked, wireSources: nextWireSources, circuit } = prepared
+  const project = typeof mode === 'object' ? mode : undefined
   const controller = checked.runtime?.controller
   const liveValue = mode === 'edit' && controller === board.runtime?.controller ? controllerBits : '00000000'
   let result: Result
@@ -674,12 +696,12 @@ async function installPreparedCircuit(
       observers: observerBindings(checked.runtime, nextWireSources),
       ...(controller && { liveInput: { node: controller, value: liveValue } }) })
   } catch (error) {
-    if (!playback.result && mode === 'open') pendingOpen = checked
+    if (!playback.result && project && !project.deletingCurrent) pendingOpen = () => installPreparedCircuit(prepared, project)
     if (!playback.result || (mode === 'restart' && playback.error !== undefined)) playback.unavailable(error)
     throw error
   }
   pendingOpen = undefined
-  if (mode === 'open' || !checked.runtime?.audio) playback.muteSound()
+  if (project || !checked.runtime?.audio) playback.muteSound()
   else playback.clearSound()
   if (mode !== 'edit') {
     playback.reset()
@@ -687,16 +709,25 @@ async function installPreparedCircuit(
   }
   controllerBits = liveValue
   const previousTab = tabs.active
-  if (mode === 'open') {
-    commands.generation.closed = { doc: board, path: previousTab.path, selection: commandSelection }
-    if (clipboard) delete clipboard.library
+  if (project) {
+    previousTab.viewport = view.getViewport()
+    previousTab.wire = view.getWireSelection()
     previousTab.selection = commandSelection
-    tabs.reset(checked)
+    if (!initialPlaceholder) {
+      // Keep the outgoing editor available until its deletion is committed.
+      const draft = project.deletingCurrent ? autosave.snapshot(board) : await autosave.retain(board, board !== savedDocument)
+      if (draft) sessions.set(draft.id, { document: board, savedDocument, ...draft,
+        sheets: tabs.snapshot(), history: commands.history() })
+    }
+    initialPlaceholder = !!project.placeholder
+    commands.generation.closed = { projectId: autosave.projectId, doc: board, path: previousTab.path, selection: commandSelection }
+    if (clipboard) delete clipboard.library
+    tabs.reset(checked, project.session?.sheets)
     if (fileControls.renameDialog.open) fileControls.renameDialog.close('cancel')
   } else tabs.reconcile(checked)
   board = checked
-  if (mode === 'open') fastClock.openBoard(!!board.runtime?.display)
-  const switched = previousTab !== tabs.active || mode === 'open'
+  if (project) fastClock.openBoard(!!board.runtime?.display)
+  const switched = previousTab !== tabs.active || !!project
   if (switched) enterSheet()
   else doc = sheetAt(board, tabs.active.path)!
   runtime.bindDocument(board)
@@ -705,16 +736,21 @@ async function installPreparedCircuit(
   engineLoops = result.loopNodes
   refreshSheetSignals()
   displayDocument(!switched)
-  if (switched && mode !== 'open') restoreSheetViewport()
+  if (switched) restoreSheetViewport()
   // Removing a focused inspector field can synchronously commit its draft.
   // Keep those change handlers in the outgoing document until its controls are gone.
-  if (mode === 'open') commands.generation = {}
+  if (project) commands.generation = {}
   displaySimulation(result)
-  if (mode === 'initial' || mode === 'open') {
-    commands.clearHistory()
-    if (mode === 'open') {
-      savedDocument = board
-      saveBrowserDraft(board)
+  if (mode === 'initial' || project) {
+    commands.restoreHistory(project?.session?.history)
+    if (project) {
+      if (project.record?.needsExport === false) savedDocument = board
+      else if (project.session) savedDocument = project.session.savedDocument
+      else savedDocument = project.record ? undefined : board
+      sessions.delete(project.id)
+      clearExampleLink()
+      if (project.placeholder) autosave.reset(project.id)
+      else await autosave.open(project.id, board, board !== savedDocument, project.record, project.session?.recoveryRevision)
     }
     updateEditControls()
   }
@@ -778,7 +814,7 @@ async function step(operation: RunOperation) {
 el('recover').onclick = () => {
   void commands.inCurrentDocument(async () => {
     if (playback.error === undefined) return
-    if (pendingOpen) await openCircuit(pendingOpen)
+    if (pendingOpen) await pendingOpen()
     else await installCircuit(board, 'restart')
   })
 }
@@ -796,44 +832,42 @@ inspector.onToolbarAction(el('runtime-setup'), drafts => {
   })
 })
 
-async function openCircuit(next: unknown) {
-  // Validate before asking to discard or changing execution state.
-  const prepared = prepareDocument(next)
-  if (board !== savedDocument && !window.confirm('Replace this circuit? Use Save to download a copy first if you want to keep your edits.')) return
-  await installPreparedCircuit(prepared, 'open')
-  chooseTool('select')
-  view.fit()
-}
-
-// Some activations keep focus in the inspector. Queue its edit before the
-// replacement so the unsaved-changes check sees the same revision as Save.
+// Finish the originating inspector's edits before archiving its project.
 let pendingReplacements = 0
-function requestOpen(read: () => unknown, pressDrafts: Promise<boolean>[]) {
+function queueOpen(open: () => Promise<void>, pressDrafts: Promise<boolean>[]) {
   const drafts = [...pressDrafts, ...inspector.captureEdits()]
   // A replacement resets the placement tool and changes the destination sheet.
   // Expose the palette and grid again once the last queued file has settled.
   pendingReplacements++
   el('palette').inert = el('schematic').inert = true
   el('sheet-panel').setAttribute('aria-busy', 'true')
-  void commands.enqueue(async () => {
+  let performed = false
+  return commands.enqueue(async () => {
     try {
-      if (!(await Promise.all(drafts)).includes(false)) await openCircuit(await read())
+      if (!(await Promise.all(drafts)).includes(false)) {
+        await open()
+        performed = true
+      }
     } finally {
       if (--pendingReplacements === 0) {
         el('palette').inert = el('schematic').inert = false
         el('sheet-panel').removeAttribute('aria-busy')
       }
     }
-  })
+  }).then(ok => ok && performed)
 }
 
-function saveBrowserDraft(circuit: CircuitDocument) {
-  // After editing an example, reloading its link should resume the edited circuit.
+function clearExampleLink() {
   const url = new URL(location.href)
   if (url.searchParams.has('example')) {
     url.searchParams.delete('example')
     history.replaceState(history.state, '', url)
   }
+}
+
+function saveBrowserDraft(circuit: CircuitDocument) {
+  initialPlaceholder = false
+  clearExampleLink()
   autosave.save(circuit, circuit !== savedDocument)
 }
 
@@ -849,7 +883,14 @@ function saveCircuit(drafts: Promise<boolean>[], part?: { path: SheetPath; id: s
       return
     }
     downloadCircuit(circuit)
-    if (generation === commands.generation && savedDocument !== circuit) {
+    if (generation.closed) {
+      const id = generation.closed.projectId
+      const session = sessions.get(id)
+      if (session?.document === circuit) {
+        session.savedDocument = circuit
+        if (!session.localOnly) void autosave.markExported(session.revision, id)
+      }
+    } else if (savedDocument !== circuit) {
       savedDocument = circuit
       autosave.exported(circuit)
     }
@@ -863,10 +904,12 @@ function saveCircuit(drafts: Promise<boolean>[], part?: { path: SheetPath; id: s
 }
 
 const fileControls = bindFileControls(inspector, {
-  requestOpen,
+  requestOpen: (read, drafts) => queueOpen(async () =>
+    installPreparedCircuit(prepareDocument(await read()), { id: newId() }), drafts),
   save: saveCircuit,
   name: () => board.name,
   hasUnsavedChanges: () => commands.pendingChanges > 0 || (board !== savedDocument && !autosave.isSaved(board))
+    || [...sessions.values()].some(session => session.localOnly && session.document !== session.savedDocument)
     || fastClock.hasDraft() || runtime.hasDraft() || newSubcircuit.hasDraft(),
   rename(name) {
     void commands.edit(() => {
@@ -878,6 +921,81 @@ const fileControls = bindFileControls(inspector, {
     })
   },
 })
+
+const renderProjects = bindProjectPicker(inspector,
+  (id, drafts) => queueOpen(() => switchProject(id), drafts), refreshProjects,
+  (id, drafts) => queueOpen(() => deleteProject(id), drafts))
+
+let projectListRequest = 0
+async function refreshProjects() {
+  const request = ++projectListRequest
+  await commands.pending
+  await autosave.settled
+  const names = await projectNames()
+  if (request === projectListRequest) renderProjects(Array.from(names, ([id, name]) => ({ id, name })), autosave.projectId)
+}
+
+async function projectNames() {
+  let projects: ProjectInfo[] | undefined
+  try { projects = await autosave.store.list() }
+  catch { notice('Could not read saved projects. Showing projects from this tab.', true) }
+  const names = new Map(projects?.map(project => [project.id, project.name]))
+  for (const [id, session] of sessions) {
+    if (session.localOnly || !projects) names.set(id, session.document.name)
+    else if (!names.has(id)) sessions.delete(id)
+  }
+  if (!initialPlaceholder && (!projects || names.has(autosave.projectId) || autosave.hasLocalRevision))
+    names.set(autosave.projectId, board.name)
+  return names
+}
+
+async function switchProject(id: string, deletingCurrent = false) {
+  if (id === autosave.projectId) return
+  const session = sessions.get(id)
+  let record: DraftRecord | undefined
+  if (!session?.localOnly) {
+    try { record = await autosave.store.read(id) }
+    catch (error) {
+      if (!session) throw error
+      record = { document: session.document, revision: session.revision, needsExport: session.document !== session.savedDocument }
+    }
+  }
+  if (session && (session.localOnly || session.revision === record?.revision)) {
+    await installCircuit(session.document, { id, record, session, deletingCurrent })
+  } else {
+    if (!record) throw Error('The saved project could not be found.')
+    await installPreparedCircuit(prepareDocument(record.document), { id, record, deletingCurrent })
+  }
+}
+
+async function deleteProject(id: string) {
+  await autosave.settled
+  const current = id === autosave.projectId
+  const target = current ? autosave.snapshot(board) : sessions.get(id)
+  const memoryOnly = target?.localOnly && !target.recoveryRevision
+  // A failed local save can share an ID with another tab's newer durable revision.
+  const expectedRevision = target?.localOnly ? target.recoveryRevision : current ? target?.revision : undefined
+  if (current) {
+    const remaining = await projectNames()
+    remaining.delete(id)
+    const next = [...sessions.keys()].reverse().find(key => remaining.has(key)) ?? remaining.keys().next().value
+    if (next) await switchProject(next, true)
+    else await installPreparedCircuit(prepareDocument(emptyCircuit()), { id: newId(), deletingCurrent: true, placeholder: true })
+  }
+  let removed = true
+  try {
+    if (!memoryOnly) removed = await autosave.remove(id, expectedRevision)
+  } catch (error) {
+    if (current) await switchProject(id)
+    throw error
+  }
+  sessions.delete(id)
+  if (!removed && await autosave.store.has(id)) {
+    if (initialPlaceholder) await switchProject(id)
+    notice('Local copy deleted. A newer version was saved in another tab.')
+  }
+}
+
 const newSubcircuit = bindNewSubcircuit()
 inspector.onToolbarAction(newSubcircuit.button, drafts => {
   const owner = displayedTab

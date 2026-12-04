@@ -3,7 +3,7 @@ import { withBrowser } from './browser-session.mjs';
 import { workbench } from './workbench.mjs';
 
 await withBrowser(async (page, _version, origin) => {
-  const { click, save: saved, uploadCircuit } = workbench(page);
+  const { click, save: saved, uploadCircuit, openProjects, switchProject } = workbench(page);
   await page.setViewportSize({ width: 1600, height: 940 });
   await page.goto(origin + '/?example=d-latch');
   const el = selector => page.locator(selector);
@@ -104,11 +104,6 @@ await withBrowser(async (page, _version, origin) => {
   const checkpoint = await saved();
   await undo.click();
   assert.equal(await el('#component-size').inputValue(), '100');
-  let prompts = 0;
-  page.on('dialog', dialog => { prompts++; void dialog.dismiss(); });
-  await el('#new').click();
-  assert.equal(prompts, 1, 'undoing away from a saved revision prompts before opening another file');
-  assert(await redo.isEnabled(), 'a cancelled replacement preserves redo');
   await redo.click();
   assert.equal(await el('#component-size').inputValue(), '175');
 
@@ -132,10 +127,23 @@ await withBrowser(async (page, _version, origin) => {
   assert(await redo.isDisabled());
   await undo.click();
   await textIs('#project-title', checkpoint.name);
+  await undo.click(); // Move away from the exported revision, keeping the size and rename available for Redo.
+  let prompts = 0;
+  page.on('dialog', dialog => { prompts++; void dialog.dismiss(); });
   await el('#new').click();
+  await el('#sheet-panel[aria-busy="true"]').waitFor({ state: 'hidden' });
+  assert.equal(prompts, 0, 'New keeps unexported work without asking to replace it');
   await textIs('#counts', '0 components · 0 wires');
-  assert.equal(prompts, 1, 'returning to the saved revision makes it clean');
-  assert(await undo.isDisabled() && await redo.isDisabled(), 'the new document starts a new history');
+  assert(await undo.isDisabled() && await redo.isDisabled(), 'the new project starts its own history');
+  await switchProject(checkpoint.name);
+  await textIs('#edge-count', 'Edge 0');
+  assert(await redo.isEnabled(), 'returning to the previous project restores its redo branch');
+  await redo.click();
+  assert.deepEqual(await saved(), checkpoint);
+  await redo.click();
+  await textIs('#project-title', 'Held D');
+  await switchProject('Untitled circuit');
+  assert(await undo.isDisabled() && await redo.isDisabled());
   const warnsOnLeave = () => page.evaluate(() =>
     !window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
   await el('#new-part').click();
@@ -189,23 +197,29 @@ await withBrowser(async (page, _version, origin) => {
   await el('#component-value').fill('2');
   await el('#save').click();
   assert.match(await el('#toast').innerText(), /binary digits/i, 'Save keeps the validation error visible');
-  const priorPrompts = prompts;
-  await el('#new').click();
-  assert.equal(prompts, priorPrompts + 1, 'a rejected Save leaves other edits unsaved');
+  assert.equal(exports, 0, 'a rejected Save does not download the project');
   await el('#component-value').fill('0');
   const corrected = await saved(() => el('#save').evaluate(button => button.click()));
   assert.equal(corrected.nodes[0].value, '0', 'Save commits a focused draft even when activation leaves focus in the input');
   assert.equal(exports, 1, 'only the corrected circuit is downloaded');
-  const beforeDraft = prompts;
   await el('#component-label').fill('Unsaved label');
   await el('#new').evaluate(button => button.click());
-  assert.equal(prompts, beforeDraft + 1, 'New checks a focused draft even when activation leaves focus in the inspector');
-  assert.equal(await el('#component-label').inputValue(), 'Unsaved label', 'cancelling keeps the draft available');
-  assert.equal((await saved()).nodes[0].label, 'Unsaved label');
+  await textIs('#project-title', 'Untitled circuit');
+  await switchProject(unnamed.name);
+  assert.equal((await saved()).nodes[0].label, 'Unsaved label', 'New commits a draft even when activation keeps focus in the inspector');
+  await page.getByTitle('Inspect Unsaved label', { exact: true }).click();
   await el('#component-label').fill('Edited again');
-  await Promise.all([page.waitForEvent('dialog'), uploadCircuit({ ...unnamed, name: 'Replacement' }, 'replacement.json')]);
-  assert.equal(prompts, beforeDraft + 2, 'opening a file checks the focused draft too');
-  assert.equal((await saved()).nodes[0].label, 'Edited again', 'the retained draft can still be saved');
+  await uploadCircuit({ ...unnamed, name: 'Replacement' }, 'replacement.json');
+  await textIs('#project-title', 'Replacement');
+  assert.equal((await saved()).nodes[0].label, '', 'a focused edit stays with the outgoing project');
+  await switchProject(unnamed.name);
+  assert.equal((await saved()).nodes[0].label, 'Edited again', 'Open commits the outgoing project’s focused draft');
+  assert.equal(prompts, 0, 'opening and switching projects preserve edits without discard prompts');
+  await page.getByTitle('Inspect Edited again', { exact: true }).click();
+  await el('#component-value').fill('2');
+  await (await openProjects()).filter({ hasText: 'Replacement' }).click();
+  await el('#sheet-panel[aria-busy="true"]').waitFor({ state: 'hidden' });
+  assert.equal(await el('#project-title').textContent(), unnamed.name, 'a rejected inspector edit keeps the current project open');
   await el('#component-label').fill('Temporary label');
   await undo.evaluate(button => button.click());
   const afterDraftUndo = await saved();
@@ -315,6 +329,11 @@ await withBrowser(async (page, _version, origin) => {
   await action('Edit subcircuit').click();
   await page.getByRole('tab', { name: 'sheet', selected: true }).waitFor();
   await click(120, 100);
+  await textIs('.selection-title small', 'B');
+  await switchProject('Replacement');
+  assert(await undo.isDisabled() && await redo.isDisabled());
+  await switchProject('History board');
+  await page.getByRole('tab', { name: 'sheet', selected: true }).waitFor();
   await textIs('.selection-title small', 'B');
   await undo.click();
   await textIs('.selection-title small', 'A');

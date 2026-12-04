@@ -4,7 +4,7 @@ import { readSavedCircuit, workbench } from './workbench.mjs';
 import gatedSr from '../gated-sr-latch.logic.json' with { type: 'json' };
 
 await withBrowser(async (page, _version, origin) => {
-  const { canvas, clickSave, save, screenPoint: screen, uploadCircuit } = workbench(page);
+  const { canvas, clickSave, save, screenPoint: screen, uploadCircuit, openProjects } = workbench(page);
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   await page.setViewportSize({ width: 1600, height: 960 });
@@ -411,8 +411,10 @@ await withBrowser(async (page, _version, origin) => {
   assert(await el('#undo').isDisabled(), 'the replacement file starts with a clean history');
 
   // Include edits issued before Open, even when the old view has not drawn them yet.
+  const openFiles = await openProjects();
+  const outgoingId = await openFiles.and(el('[aria-current="true"]')).getAttribute('data-project-id');
+  await page.keyboard.press('Escape');
   await holdReply(); await click(120,120); await replyHeld();
-  page.once('dialog', dialog => dialog.accept());
   await open({ ...parallels, name: 'Next file' });
   const editedDownload = page.waitForEvent('download');
   await clickSave();
@@ -422,6 +424,9 @@ await withBrowser(async (page, _version, origin) => {
   assert.equal(editedFile.suggestedFilename(), 'Replacement.logic.json');
   assert.equal(editedCircuit.nodes[0].value, '0', 'The outgoing download includes the pending input change');
   await textIs('#project-title', 'Next file');
+  await (await openProjects()).and(el('[data-project-id="' + outgoingId + '"]')).click();
+  await textIs('#project-title', 'Replacement');
+  assert.deepEqual(await save(), editedCircuit, 'switching back restores the input edit queued before Open');
 
   // Properties are edited through the inspector and the canonical bits are
   // saved with the chosen width, including partial unknowns.

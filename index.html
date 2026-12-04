@@ -19,6 +19,9 @@
         <button id="open" title="Open circuit"><i data-icon="open"></i><span>Open</span></button>
         <button id="save" title="Download circuit file"><i data-icon="save"></i><span>Save</span></button>
         <span class="nav-divider"></span>
+        <button id="project-picker" aria-label="Projects" title="Projects" aria-haspopup="dialog" aria-controls="projects-dialog">
+          <i data-icon="copy"></i><span>Projects</span>
+        </button>
         <button id="examples" class="examples-btn" aria-expanded="false">
           <i data-icon="examples"></i>Examples<i data-icon="down"></i>
         </button>
@@ -265,6 +268,14 @@
       ><span class="wasm-label">Rust / WASM</span>
     </footer>
     <div id="canvas-menu" role="menu" aria-label="Canvas actions" hidden></div>
+    <dialog id="projects-dialog" aria-labelledby="projects-title">
+      <h2 id="projects-title" tabindex="-1" autofocus>Projects</h2>
+      <div id="project-list" hidden></div>
+      <p id="projects-status" role="status"></p>
+      <form method="dialog" class="dialog-actions">
+        <button class="outline">Close</button>
+      </form>
+    </dialog>
     <dialog id="new-part-dialog" aria-labelledby="new-part-title">
       <form>
         <h2 id="new-part-title">New subcircuit</h2>

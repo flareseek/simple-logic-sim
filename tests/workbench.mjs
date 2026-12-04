@@ -46,6 +46,19 @@ export function workbench(page) {
     });
   }
 
+  async function openProjects() {
+    await page.locator('#project-picker').click();
+    const choices = page.locator('#projects-dialog button[data-project-id]');
+    await choices.first().waitFor();
+    return choices;
+  }
+
+  async function switchProject(name) {
+    const choices = await openProjects();
+    await choices.filter({ hasText: name }).click();
+    await page.locator('#project-title').getByText(name, { exact: true }).waitFor();
+  }
+
   async function clickSave(activate = () => page.locator('#save').click()) {
     // Chromium drops the eleventh download in one second, including exports of part sources.
     if (recent.length === 10) {
@@ -60,7 +73,7 @@ export function workbench(page) {
     return readSavedCircuit(download);
   }
 
-  return { canvas, click, screenPoint, clickSave, save, uploadCircuit };
+  return { canvas, click, screenPoint, clickSave, save, uploadCircuit, openProjects, switchProject };
 }
 
 export async function readSavedCircuit(download) {

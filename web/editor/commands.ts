@@ -11,7 +11,7 @@ const historyLimit = 100
 // Run commands in issue order and keep outgoing file revisions available to Save and Copy.
 export class DocumentCommands {
   pending?: Promise<boolean>
-  generation: { closed?: Revision; changes?: HistoryAction[] } = {}
+  generation: { closed?: Revision & { projectId: string }; changes?: HistoryAction[] } = {}
   canUndo = false
   canRedo = false
   private edits: Edit[] = []
@@ -99,9 +99,13 @@ export class DocumentCommands {
     })
   }
 
-  clearHistory() {
-    this.edits.length = 0
-    this.index = 0
+  history() {
+    return { edits: this.edits, index: this.index }
+  }
+
+  restoreHistory(history?: ReturnType<DocumentCommands['history']>) {
+    this.edits = history?.edits ?? []
+    this.index = history?.index ?? 0
     this.refreshHistoryControls()
   }
 }
