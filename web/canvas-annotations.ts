@@ -4,17 +4,46 @@ import { lineBounds } from './canvas-layout'
 
 const TEXT_FONT = '16px Geist, Inter, system-ui, sans-serif'
 const LINE_HEIGHT = 21
-const textLines = (text: string) => text.split(/\r\n|[\r\n]/)
 
-export function annotationBounds(ctx: CanvasRenderingContext2D, mark: Annotation): Bounds {
-  if (mark.kind !== 'text') return lineBounds([mark.start, mark.end])
+export interface AnnotationLayout {
+  mark: Annotation
+  bounds: Bounds
+  paintBounds?: Bounds
+  text?: { lines: string[]; width: number; ink?: Bounds }
+}
+
+function measureAnnotationText(ctx: CanvasRenderingContext2D, text: string) {
+  const lines = text.split(/\r\n|[\r\n]/)
   ctx.save()
   ctx.font = TEXT_FONT
-  const lines = textLines(mark.text)
-  let width = 1
-  for (const line of lines) width = Math.max(width, ctx.measureText(line).width)
+  ctx.textAlign = 'left'
+  ctx.textBaseline = 'top'
+  const height = lines.length * LINE_HEIGHT
+  let width = 1, left = 0, right = 0, top = 0, bottom = height
+  for (let i = 0; i < lines.length; i++) {
+    const metrics = ctx.measureText(lines[i]), y = i * LINE_HEIGHT
+    width = Math.max(width, metrics.width)
+    left = Math.min(left, -metrics.actualBoundingBoxLeft)
+    right = Math.max(right, metrics.actualBoundingBoxRight)
+    top = Math.min(top, y - metrics.actualBoundingBoxAscent)
+    bottom = Math.max(bottom, y + metrics.actualBoundingBoxDescent)
+  }
   ctx.restore()
-  return { left: mark.start.x, top: mark.start.y, right: mark.start.x + width, bottom: mark.start.y + lines.length * LINE_HEIGHT }
+  // Keep the advance box for hit tests and fit. Accents and other overhangs also need paint.
+  const ink = left < 0 || right > width || top < 0 || bottom > height
+    ? { left, right: Math.max(width, right), top, bottom } : undefined
+  return { lines, width, ink }
+}
+
+export function layoutAnnotation(ctx: CanvasRenderingContext2D, mark: Annotation, previous?: AnnotationLayout): AnnotationLayout {
+  if (mark.kind !== 'text') return { mark, bounds: lineBounds([mark.start, mark.end]) }
+  const text = previous?.text && previous.mark.kind === 'text' && previous.mark.text === mark.text
+    ? previous.text : measureAnnotationText(ctx, mark.text)
+  const { x, y } = mark.start
+  const bounds = { left: x, top: y, right: x + text.width, bottom: y + text.lines.length * LINE_HEIGHT }
+  const ink = text.ink
+  const paintBounds = ink && { left: x + ink.left, right: x + ink.right, top: y + ink.top, bottom: y + ink.bottom }
+  return { mark, text, bounds, paintBounds }
 }
 
 export function annotationDistance(mark: Annotation, bounds: Bounds, point: Point, tolerance: number) {
@@ -34,7 +63,7 @@ export function annotationDistance(mark: Annotation, bounds: Bounds, point: Poin
   return Math.hypot(x - along * ux, y - along * uy)
 }
 
-export function drawAnnotation(ctx: CanvasRenderingContext2D, mark: Annotation, bounds: Bounds, selected: boolean, scale: number) {
+export function drawAnnotation(ctx: CanvasRenderingContext2D, { mark, bounds, text }: AnnotationLayout, selected: boolean, scale: number) {
   ctx.strokeStyle = selected ? '#147663' : '#687d73'
   ctx.lineWidth = Math.max(selected ? 3 : 2, 1 / scale)
   if (mark.kind === 'line') {
@@ -44,12 +73,12 @@ export function drawAnnotation(ctx: CanvasRenderingContext2D, mark: Annotation, 
     ctx.stroke()
   } else if (mark.kind === 'rectangle') {
     ctx.strokeRect(bounds.left, bounds.top, bounds.right - bounds.left, bounds.bottom - bounds.top)
-  } else if (mark.kind === 'text') {
+  } else if (text) {
     ctx.fillStyle = selected ? '#147663' : '#42554b'
     ctx.textAlign = 'left'
     ctx.textBaseline = 'top'
     ctx.font = TEXT_FONT
-    for (const [i, line] of textLines(mark.text).entries()) ctx.fillText(line, mark.start.x, mark.start.y + i * LINE_HEIGHT)
+    for (let i = 0; i < text.lines.length; i++) ctx.fillText(text.lines[i], mark.start.x, mark.start.y + i * LINE_HEIGHT)
     if (selected) {
       ctx.save()
       ctx.lineWidth = 1 / scale

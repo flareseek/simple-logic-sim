@@ -3,6 +3,104 @@ import { withBrowser } from './browser-session.mjs';
 import { workbench } from './workbench.mjs';
 
 await withBrowser(async (page, _version, origin) => {
+  // The benchmark canvas has a 1024 × 640 CSS-pixel viewport.
+  await page.evaluate(async () => {
+    const { CircuitCanvas } = await import('/web/canvas.ts');
+    const surface = document.querySelector('canvas');
+    const ctx = surface.getContext('2d');
+    const view = new CircuitCanvas(surface, {
+      select() {}, move() {}, zoom() {},
+      editText: (_point, id) => { window.editedAnnotation = id; },
+    });
+    const note = (id, x, y) => ({ id, kind: 'text', text: id, start: { x, y } });
+    view.setCircuit({ version: 1, name: 'Viewport drawings', nodes: [], wires: [], annotations: [
+      note('behind', -216, 120), note('enters', -216, 120), note('fixed', 312, 120),
+      note('handle', 108, 300), note('leaves', 720, 300), note('partially visible', -36, 480),
+    ] });
+    view.setSelection(new Set(['handle', 'leaves', 'enters']));
+    window.annotationView = view;
+    window.annotationFrame = () => {
+      const painted = [];
+      const original = ctx.fillText;
+      ctx.fillText = function (text, x, y, ...rest) {
+        painted.push([text, this.getTransform().transformPoint({ x, y }).x]);
+        original.call(this, text, x, y, ...rest);
+      };
+      try { view.render(); } finally { ctx.fillText = original; }
+      return painted;
+    };
+  });
+  const drawn = () => page.evaluate(() => window.annotationFrame());
+  assert.deepEqual(await drawn(), [['fixed', 312], ['handle', 108], ['leaves', 720], ['partially visible', -36]],
+    'a frame paints notes whose text intersects the viewport, even when their anchor is outside');
+  await page.mouse.move(110, 305);
+  await page.mouse.down();
+  await page.mouse.move(638, 305);
+  assert.deepEqual(await drawn(), [['enters', 312], ['fixed', 312], ['handle', 636], ['partially visible', -36]],
+    'the group preview paints notes at translated positions in document order');
+  await page.mouse.up();
+  await page.evaluate(() => window.annotationView.restoreViewport({ scale: 2, origin: { x: 600, y: 0 } }));
+  assert.deepEqual(await drawn(), [['behind', 168], ['enters', 168], ['handle', 816]],
+    'changing the viewport reveals the culled notes');
+  await page.mouse.dblclick(172, 245);
+  assert.equal(await page.evaluate(() => window.editedAnnotation), 'enters',
+    'the upper overlapping note receives the edit after panning and zooming');
+
+  const { sparse, dense } = await page.evaluate(() => {
+    const view = window.annotationView, ctx = document.querySelector('canvas').getContext('2d');
+    const line = { id: 'stripe', kind: 'line', start: { x: 120, y: 120 }, end: { x: 300, y: 120 } };
+    const led = { id: 'lamp', kind: 'LED', label: '', x: 240, y: 120, width: 1 };
+    const rectangles = Array.from({ length: 1536 }, (_, i) => {
+      const x = 12 + i % 64 * 12, y = 360 + Math.floor(i / 64) * 8;
+      return { id: 'r' + i, kind: 'rectangle', start: { x, y }, end: { x: x + 8, y: y + 6 } };
+    });
+    function exercise(background) {
+      const doc = { version: 1, name: 'Dense drawings', nodes: [led], wires: [], annotations: [...background, line] };
+      const frames = [];
+      // Sample the line and the LED drawn over it at their original and panned positions.
+      const capture = () => frames.push([120, 144].flatMap(y =>
+        [150, 240].map(x => [...ctx.getImageData(x, y, 1, 1).data].join(','))));
+      view.restoreViewport({ scale: 1, origin: { x: 0, y: 0 } });
+      view.setCircuit(doc);
+      view.setValues({ lamp: ['0'] }, []);
+      capture();
+      let strokes = 0;
+      const prototype = CanvasRenderingContext2D.prototype, original = prototype.strokeRect;
+      prototype.strokeRect = function (...args) { strokes++; return original.apply(this, args); };
+      try { view.setValues({ lamp: ['1'] }, []); } finally { prototype.strokeRect = original; }
+      capture();
+      view.setSelection(new Set(['stripe']));
+      capture();
+      view.restoreViewport({ scale: 1, origin: { x: 0, y: 24 } });
+      capture();
+      view.setCircuit({ ...doc, annotations: background }, true);
+      capture();
+      return { frames, strokes };
+    }
+    return { sparse: exercise([]), dense: exercise(rectangles) };
+  });
+  assert.equal(new Set(sparse.frames.map(frame => frame.join('|'))).size, 5,
+    'the sampled pixels distinguish the LED, selection, pan and removal');
+  assert.deepEqual(dense.frames, sparse.frames, 'dense drawings match the direct rendering through every edit');
+  assert.equal(dense.strokes, sparse.strokes, 'updating an LED reuses the dense static drawings');
+
+  // The dense fixture is still panned down by 24 pixels. Sample the first rectangle's top edge.
+  const rectanglePixel = () => page.locator('canvas').evaluate(canvas =>
+    [...canvas.getContext('2d').getImageData(16, 384, 1, 1).data]);
+  const plain = await rectanglePixel();
+  await page.evaluate(() => window.annotationView.setSelection(new Set(['r0'])));
+  const highlighted = await rectanglePixel();
+  assert.notDeepEqual(highlighted, plain);
+  const touch = await page.context().newCDPSession(page);
+  await touch.send('Emulation.setTouchEmulationEnabled', { enabled: true });
+  await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 240, y: 144 }] });
+  await touch.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: 288, y: 144 }] });
+  assert.deepEqual(await rectanglePixel(), plain, 'dragging the LED by touch hides the previous rectangle highlight');
+  await touch.send('Input.dispatchTouchEvent', { type: 'touchCancel', touchPoints: [] });
+  assert.deepEqual(await rectanglePixel(), highlighted, 'canceling the touch drag restores the rectangle highlight');
+  await touch.send('Emulation.setTouchEmulationEnabled', { enabled: false });
+  await touch.detach();
+
   await page.setViewportSize({ width: 1600, height: 960 });
   await page.goto(origin);
   await page.locator('#engine-status').getByText('Engine ready', { exact: true }).waitFor();
@@ -114,4 +212,4 @@ await withBrowser(async (page, _version, origin) => {
   assert.deepEqual(await save(), mixed);
 });
 
-console.log('Drawing tools passed placement, text editing, layout history, clipboard, autosave and nested file round trips.');
+console.log('Drawing tools passed viewport culling, drag previews, placement, text editing, layout history, clipboard, autosave and nested file round trips.');

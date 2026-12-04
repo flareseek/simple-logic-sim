@@ -27,7 +27,7 @@ import {
 } from './canvas-geometry'
 import { autoBranch, autoRoute, betweenTaps, fromPin, joinBranch, toPin, toWaypoint } from './wire-routing'
 import { drawNode, drawWire, hitsNodeLabel, ledColor, signalColor } from './canvas-symbols'
-import { annotationBounds, annotationDistance, drawAnnotation } from './canvas-annotations'
+import { annotationDistance, drawAnnotation, layoutAnnotation, type AnnotationLayout } from './canvas-annotations'
 import {
   CanvasLayout, bodyBounds, endpoint, inBox, includeBounds, intersects, lineBounds, routingBounds, signalKey,
   type Line, type Placed, type Trace,
@@ -93,6 +93,7 @@ const asTarget = (p: Pin): WireTarget => p.side === 'out' ? { ...endpoint(p), si
 const JUNCTION_RADIUS = 3.8
 const OVERVIEW_NODE_COLOR = '#405b50'
 const OVERVIEW_PICK_RADIUS = 2
+const ANNOTATION_LAYER_MIN_ITEMS = 1000
 
 function elbow(a: Point, b: Point, axis: 'h' | 'v'): Point {
   return axis === 'h' ? { x: b.x, y: a.y } : { x: a.x, y: b.y }
@@ -112,13 +113,19 @@ export class CircuitCanvas {
   private ctx: CanvasRenderingContext2D
   private callbacks: CanvasCallbacks
   private readonly layout = new CanvasLayout()
-  private annotations = new Map<string, { mark: Annotation; bounds: Bounds }>()
+  private annotations = new Map<string, AnnotationLayout>()
   private tapPreview: { pos: Point; selectedWire: number | null; placement: Placement } | null = null
   private autoWire: { from: Pin; to: Pin; start: Point; axis?: Draft['axis']; path: Point[] } | null = null
   private visibleNodes: Placed[] = []
   private visibleLines: Line[] = []
   private visibleTraces: Trace[] = []
   private visibleDots: Junction[] = []
+  private viewportBounds: Bounds = { left: 0, top: 0, right: 0, bottom: 0 }
+  private annotationCandidates: AnnotationLayout[] = []
+  private annotationViewDirty = true
+  private annotationDrag?: MoveGesture
+  private annotationLayer?: HTMLCanvasElement
+  private layerSelection?: ReadonlySet<string>
   private overview: Overview | null = null
   private values: Record<string, string[]> = {}
   private loops = new Set<string>()
@@ -226,8 +233,9 @@ export class CircuitCanvas {
     })
     document.fonts.addEventListener('loadingdone', () => {
       if (!this.annotations.size) return
-      for (const item of this.annotations.values())
-        if (item.mark.kind === 'text') item.bounds = annotationBounds(this.ctx, item.mark)
+      for (const [id, item] of this.annotations)
+        if (item.mark.kind === 'text') this.annotations.set(id, layoutAnnotation(this.ctx, item.mark))
+      this.annotationViewDirty = true
       this.render()
     })
     new ResizeObserver(() => this.render()).observe(canvas)
@@ -253,7 +261,17 @@ export class CircuitCanvas {
     const previous = this.layout.doc
     const changedAnnotations = doc.annotations !== previous.annotations
     if (changedAnnotations) {
-      this.annotations = new Map(doc.annotations?.map(mark => [mark.id, { mark, bounds: annotationBounds(this.ctx, mark) }]))
+      const marks = doc.annotations ?? []
+      const sameOrder = marks.length === this.annotations.size && marks.every((mark, i) => mark.id === previous.annotations?.[i].id)
+      const items = sameOrder ? this.annotations : new Map<string, AnnotationLayout>()
+      for (let i = 0; i < marks.length; i++) {
+        const mark = marks[i]
+        if (sameOrder && mark === previous.annotations?.[i]) continue
+        const prior = this.annotations.get(mark.id)
+        items.set(mark.id, prior?.mark === mark ? prior : layoutAnnotation(this.ctx, mark, prior))
+      }
+      this.annotations = items
+      this.annotationViewDirty = true
     }
     // A drawing edit leaves wire routes, including any active wire draft, intact.
     if (changedAnnotations && preserveInteraction && !wireSources && doc.nodes === previous.nodes && doc.wires === previous.wires) {
@@ -583,7 +601,7 @@ export class CircuitCanvas {
   private annotationAt(pos: Point, touch = false) {
     let distance = (touch ? 10 : 5) / this.scale
     let hit: Annotation | null = null
-    for (const { mark, bounds } of this.annotations.values()) {
+    for (const { mark, bounds } of this.annotationCandidates) {
       const next = annotationDistance(mark, bounds, pos, distance)
       if (next <= distance) {
         hit = mark
@@ -1299,8 +1317,7 @@ export class CircuitCanvas {
     this.canvas.style.cursor = style
   }
 
-  private grid() {
-    const ctx = this.ctx
+  private grid(ctx: CanvasRenderingContext2D) {
     ctx.fillStyle = '#fafbf7'
     ctx.fillRect(0, 0, this.width, this.height)
     let step = GRID * this.scale
@@ -1446,32 +1463,72 @@ export class CircuitCanvas {
     return { id: '', kind: g.kind, start, end }
   }
 
-  private drawAnnotations(pointer: Point | null) {
+  private drawAnnotations(ctx: CanvasRenderingContext2D, pointer: Point | null) {
     const g = this.gesture
-    if (!this.annotations.size && g?.type !== 'shape') return
-    const ctx = this.ctx
+    if (!this.annotationCandidates.length && g?.type !== 'shape') return
     ctx.save()
+    ctx.lineCap = 'round'
+    ctx.lineJoin = 'round'
     ctx.translate(this.origin.x, this.origin.y)
     ctx.scale(this.scale, this.scale)
-    for (const [id, { mark, bounds }] of this.annotations) {
+    const selection = this.visibleSelection
+    const drag = this.annotationDrag
+    // Test moving marks in their original coordinates against a translated viewport.
+    const box = this.viewportBounds
+    const dragBox = drag ? { left: box.left - drag.delta.x, right: box.right - drag.delta.x,
+      top: box.top - drag.delta.y, bottom: box.bottom - drag.delta.y } : box
+    for (const item of this.annotationCandidates) {
+      const { bounds, mark: { id } } = item
       const selected = g?.type === 'marquee' && g.box
-        ? this.encloses(g.box, bounds) || (g.additive && this.selection.has(id)) : this.visibleSelection.has(id)
-      const moving = g?.type === 'move' && g.moved && g.ids.has(id)
+        ? this.encloses(g.box, bounds) || (g.additive && selection.has(id)) : selection.has(id)
+      const moving = drag && drag.ids.has(id)
       if (moving) {
+        if (!intersects(item.paintBounds ?? bounds, dragBox)) continue
         ctx.save()
-        ctx.translate(g.delta.x, g.delta.y)
+        ctx.translate(drag.delta.x, drag.delta.y)
       }
-      drawAnnotation(ctx, mark, bounds, selected, this.scale)
+      drawAnnotation(ctx, item, selected, this.scale)
       if (moving) ctx.restore()
     }
     if (g?.type === 'shape' && pointer) {
       const shape = this.draggedShape(g, pointer)
       if (shape) {
         ctx.setLineDash([5 / this.scale, 4 / this.scale])
-        drawAnnotation(ctx, shape, lineBounds([shape.start, shape.end]), true, this.scale)
+        drawAnnotation(ctx, { mark: shape, bounds: lineBounds([shape.start, shape.end]) }, true, this.scale)
       }
     }
     ctx.restore()
+  }
+
+  private drawBackground(pointer: Point | null) {
+    const ctx = this.ctx
+    const gesture = this.gesture
+    if (this.annotationCandidates.length < ANNOTATION_LAYER_MIN_ITEMS || this.annotationDrag ||
+        gesture?.type === 'shape' || gesture?.type === 'marquee' || gesture?.type === 'pan') {
+      this.grid(ctx)
+      this.drawAnnotations(ctx, pointer)
+      return
+    }
+    // Signal updates reuse the grid and dense, stationary drawings at the current device resolution.
+    const layer = this.annotationLayer ??= document.createElement('canvas')
+    const selection = this.visibleSelection
+    if (this.layerSelection !== selection) {
+      if (layer.width !== this.canvas.width) layer.width = this.canvas.width
+      if (layer.height !== this.canvas.height) layer.height = this.canvas.height
+      const background = layer.getContext('2d', ctx.getContextAttributes?.())
+      if (!background) {
+        this.grid(ctx)
+        this.drawAnnotations(ctx, pointer)
+        return
+      }
+      background.setTransform(this.dpr, 0, 0, this.dpr, 0, 0)
+      this.grid(background)
+      this.drawAnnotations(background, pointer)
+      this.layerSelection = selection
+    }
+    ctx.setTransform(1, 0, 0, 1, 0, 0)
+    ctx.drawImage(layer, 0, 0)
+    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0)
   }
 
   render() {
@@ -1486,16 +1543,37 @@ export class CircuitCanvas {
       this.canvas.width = Math.round(w * dpr)
       this.canvas.height = Math.round(h * dpr)
       this.viewDirty = true
+      this.annotationViewDirty = true
     }
     const ctx = this.ctx
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-    this.grid()
     const pointer = this.pointer
     if (this.viewDirty) {
-      this.tapPreview = null
       const tl = this.world({ x: -10, y: -10 }),
         br = this.world({ x: w + 10, y: h + 10 })
-      const box = { left: tl.x, right: br.x, top: tl.y, bottom: br.y }
+      const box = this.viewportBounds
+      if (tl.x !== box.left || tl.y !== box.top || br.x !== box.right || br.y !== box.bottom) {
+        this.viewportBounds = { left: tl.x, right: br.x, top: tl.y, bottom: br.y }
+        this.annotationViewDirty = true
+      }
+    }
+    const gesture = this.gesture
+    const drag = gesture?.type === 'move' && gesture.moved && gesture.ids.size > gesture.nodes.length ? gesture : undefined
+    if (this.annotationViewDirty || drag !== this.annotationDrag) {
+      this.annotationDrag = drag
+      this.annotationViewDirty = false
+      this.annotationCandidates.length = 0
+      // Keep document paint order, including selected items a drag can bring into view.
+      for (const item of this.annotations.values()) {
+        if (intersects(item.paintBounds ?? item.bounds, this.viewportBounds) || drag?.ids.has(item.mark.id))
+          this.annotationCandidates.push(item)
+      }
+      this.layerSelection = undefined
+      if (this.annotationCandidates.length < ANNOTATION_LAYER_MIN_ITEMS) this.annotationLayer = undefined
+    }
+    if (this.viewDirty) {
+      this.tapPreview = null
+      const box = this.viewportBounds
       this.visibleNodes = [...this.layout.items.values()].filter((item) => intersects(item.bounds, box))
       this.visibleTraces = this.layout.traces.filter((trace) => intersects(trace.bounds, box))
       this.visibleLines = this.layout.lines.filter((line) => intersects(line.bounds, box))
@@ -1507,7 +1585,7 @@ export class CircuitCanvas {
         this.cursor()
       }
     }
-    this.drawAnnotations(pointer)
+    this.drawBackground(pointer)
     if (this.overview) this.drawOverview(this.overview)
     else this.drawSchematic()
     this.drawEditPreview(pointer)

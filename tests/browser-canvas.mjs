@@ -392,6 +392,43 @@ await withBrowser(async (page, _version, origin) => {
   const click = (x, y) => page.mouse.click(x, y)
   const latest = (type) => page.evaluate((type) => events.filter((e) => e.action === type).at(-1), type)
 
+  const noteEdits = await page.evaluate(() => {
+    const notes = Array.from({ length: 60 }, (_, i) => ({
+      id: 'note-' + i, kind: 'text', start: { x: 96 + i * 120, y: 72 }, text: 'Note ' + i + '\nOriginal',
+    }))
+    const sheet = { ...doc, nodes: [], wires: [], annotations: notes }
+    view.setCircuit(sheet)
+    const ctx = view.ctx, measureText = ctx.measureText, fillText = ctx.fillText
+    const measured = [], painted = []
+    ctx.measureText = function (text) {
+      measured.push(text)
+      return measureText.call(this, text)
+    }
+    ctx.fillText = function (text, x, y) {
+      if (x === 36) painted.push([text, y])
+      return fillText.call(this, text, x, y)
+    }
+    try {
+      const edited = [...notes]
+      edited[0] = { ...notes[0], text: 'Revised\r\nHeading\rFooter' }
+      view.setCircuit({ ...sheet, annotations: edited }, true)
+      const editMeasurements = measured.splice(0)
+      const moved = [...edited]
+      moved[0] = { ...edited[0], start: { x: 36, y: 120 } }
+      view.setCircuit({ ...sheet, annotations: moved }, true)
+      return { editMeasurements, moveMeasurements: measured, painted }
+    } finally {
+      ctx.measureText = measureText
+      ctx.fillText = fillText
+      view.setCircuit(doc)
+    }
+  })
+  assert.deepEqual(noteEdits.editMeasurements, ['Revised', 'Heading', 'Footer'],
+    'editing one note measures only its new lines')
+  assert.deepEqual(noteEdits.moveMeasurements, [], 'moving a note reuses its measured text')
+  assert.deepEqual(noteEdits.painted, [['Revised', 120], ['Heading', 141], ['Footer', 162]],
+    'a moved multiline note paints its updated lines at the new position')
+
   await page.evaluate(() => {
     window.markup = [
       { id: 'frame', kind: 'rectangle', start: { x: 96, y: 72 }, end: { x: 552, y: 216 } },
@@ -476,6 +513,18 @@ await withBrowser(async (page, _version, origin) => {
   })
   await page.mouse.dblclick(lastLetter, 84)
   assert.equal((await latest('edit text')).id, 'late-font', 'the last letters of a note remain editable after its font loads')
+  const edgeAccent = await page.evaluate(() => {
+    const sheet = { ...doc, nodes: [], wires: [] }
+    view.setCircuit(sheet)
+    view.restoreViewport({ scale: 4, origin: { x: 0, y: 0 } })
+    const edge = () => view.ctx.getImageData(96, 628, 80, 12).data.toString()
+    const blank = edge()
+    // In the enlarged test font the ring extends above the top-aligned text box.
+    const note = { id: 'accent', kind: 'text', start: { x: 24, y: 163 }, text: 'Å' }
+    view.setCircuit({ ...sheet, annotations: [note] }, true)
+    return edge() !== blank
+  })
+  assert(edgeAccent, 'the visible accent still paints when its text box starts below the viewport')
   await page.evaluate(() => {
     document.fonts.clear()
     view.restoreViewport({ scale: 1, origin: { x: 0, y: 0 } })
